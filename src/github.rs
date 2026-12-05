@@ -268,6 +268,8 @@ pub fn offer<'a>(
     }
     match current {
         None => Some(newest),
+        // The player picked their own build on purpose.
+        Some((tag, _)) if crate::own::is_own(tag) => None,
         Some((tag, published)) => {
             let newer = compare(
                 &newest.tag_name,

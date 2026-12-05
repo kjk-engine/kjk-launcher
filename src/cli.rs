@@ -278,7 +278,7 @@ fn lighting(
         .as_deref()
         .and_then(|tag| install::find(paths, tag))
         .ok_or("no version is installed")?;
-    let kjk = install::game_binary(&current.dir);
+    let kjk = current.binary();
     let game = || {
         game.and_then(Game::from_key)
             .filter(|g| lighting::GAMES.contains(g))

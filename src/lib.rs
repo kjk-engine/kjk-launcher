@@ -16,6 +16,7 @@ pub mod launch;
 pub mod lighting;
 pub mod log;
 pub mod notes;
+pub mod own;
 pub mod run;
 pub mod selfupdate;
 pub mod shot;

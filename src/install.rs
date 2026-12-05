@@ -30,6 +30,10 @@ pub struct Installed {
     /// by hand); never removed by itself.
     #[serde(skip)]
     pub adopted: bool,
+    /// The program of a build the player added by hand (`own.rs`), which
+    /// stays where it is. `None` for a version in the install folder.
+    #[serde(skip)]
+    pub program: Option<PathBuf>,
 }
 
 impl Installed {
@@ -40,6 +44,38 @@ impl Installed {
     pub fn key(&self) -> (&str, Option<&str>) {
         (&self.tag, self.published_at.as_deref())
     }
+
+    /// Whether the player added this build by hand.
+    pub fn is_own(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// The game to start: `game_exe` of the folder, or the program of a
+    /// build the player added.
+    pub fn exe(&self) -> PathBuf {
+        self.program.clone().unwrap_or_else(|| game_exe(&self.dir))
+    }
+
+    /// The program that can be run with arguments: `game_binary` of the
+    /// folder, or the program of a build the player added (inside it, when
+    /// it is an app bundle).
+    pub fn binary(&self) -> PathBuf {
+        match &self.program {
+            Some(program) if is_app(program) => program.join("Contents").join("MacOS").join("kjk"),
+            Some(program) => program.clone(),
+            None => game_binary(&self.dir),
+        }
+    }
+
+    /// The save editor beside the game, when there is one.
+    pub fn editor(&self) -> Option<PathBuf> {
+        editor_exe(&self.dir)
+    }
+}
+
+/// Whether `program` is a macOS app bundle, which is started with `open`.
+pub fn is_app(program: &Path) -> bool {
+    program.extension().is_some_and(|ext| ext == "app")
 }
 
 const REMOVING: &str = ".removing";
@@ -91,6 +127,7 @@ pub fn installed(paths: &Paths) -> Vec<Installed> {
                     installed_at: String::new(),
                     dir,
                     adopted: true,
+                    program: None,
                 }),
                 Err(_) => None,
             }
@@ -136,7 +173,13 @@ pub fn clean_leftovers(paths: &Paths) {
     }
 }
 
+/// The installed version or the build the player added with this tag.
 pub fn find(paths: &Paths, tag: &str) -> Option<Installed> {
+    if crate::own::is_own(tag) {
+        return crate::own::installed(paths)
+            .into_iter()
+            .find(|i| i.tag == tag);
+    }
     installed(paths).into_iter().find(|i| i.tag == tag)
 }
 
@@ -276,6 +319,7 @@ pub fn install(paths: &Paths, release: &Release, progress: &Progress) -> Result<
             installed_at: chrono::Local::now().to_rfc3339(),
             dir: target.clone(),
             adopted: false,
+            program: None,
         };
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         write_atomic(&staging.join(META), &json)?;
@@ -496,7 +540,15 @@ fn untar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
 /// Uninstalls a version. The folder is renamed first, which Windows
 /// refuses while the version runs, so a running kjk is never half deleted.
 /// When it was the current version, the newest one left becomes current.
+/// A build the player added is only taken off the list; its files stay.
 pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), String> {
+    if crate::own::is_own(tag) {
+        crate::own::remove(paths, tag)?;
+        if config.current.as_deref() == Some(tag) {
+            config.current = installed(paths).first().map(|i| i.tag.clone());
+        }
+        return Ok(());
+    }
     let version = find(paths, tag).ok_or_else(|| format!("{tag} is not installed"))?;
     delete_folder(&version.dir)
         .map_err(|e| format!("could not uninstall {tag} (is it running?): {e}"))?;

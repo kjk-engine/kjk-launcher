@@ -1,4 +1,5 @@
-//! The dialogs: questions before a change and a typed folder path.
+//! The dialogs: questions before a change, a typed folder path, and adding
+//! a build of the player's own.
 
 use super::*;
 
@@ -269,6 +270,121 @@ impl Ready {
         }
     }
 }
+
+impl Ready {
+    /// Opens the dialog that adds a build of the player's own.
+    pub(super) fn add_build(&mut self) {
+        self.clear_error();
+        self.adding = Some(AddBuild::new(None));
+    }
+
+    /// The dialog that adds a build of the player's own: its program and
+    /// the name it is listed by.
+    pub(super) fn add_build_window(&mut self, ctx: &egui::Context) {
+        let Some(add) = &mut self.adding else { return };
+        let (mut submit, mut cancel, mut choose) = (false, false, false);
+        let escape = dialog(ctx, "Add your own build", |ui, first| {
+            widgets::muted(
+                ui,
+                "Add a build of kjk that you made yourself or got from someone else. \
+                 The launcher starts it where it is. It never copies, changes or deletes it.",
+            );
+            ui.add_space(theme::SPACE_3);
+            widgets::section_label(ui, "Program");
+            ui.horizontal(|ui| {
+                let button = widgets::width(ui, CHOOSE, Text::Label) + 2.0 * theme::SPACE_4;
+                let field = egui::TextEdit::singleline(&mut add.program)
+                    .font(theme::font(Text::Mono))
+                    .hint_text(PROGRAM_HINT)
+                    .desired_width(ui.available_width() - button - theme::SPACE_2);
+                if widgets::add(ui, field).changed() {
+                    add.suggest();
+                }
+                let chooser = widgets::secondary_button(ui, CHOOSE);
+                if first && add.program.is_empty() {
+                    chooser.request_focus();
+                }
+                choose = chooser.clicked();
+            });
+            ui.add_space(theme::SPACE_3);
+            widgets::section_label(ui, "Name");
+            let name = egui::TextEdit::singleline(&mut add.name)
+                .char_limit(crate::own::NAME_MAX)
+                .desired_width(f32::INFINITY);
+            let name = widgets::add(ui, name);
+            if name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit = true;
+            }
+            widgets::muted(
+                ui,
+                "The Play page and the version menu show the build by this name.",
+            );
+            if let Some(problem) = &add.problem {
+                ui.label(widgets::text(problem, Text::Body, theme::ERROR));
+            }
+            ui.add_space(theme::SPACE_3);
+            ui.horizontal(|ui| {
+                submit |= main_button(ui, "Add", first && !add.program.is_empty()).clicked();
+                cancel = widgets::secondary_button(ui, "Cancel").clicked();
+            });
+        });
+        if cancel || escape {
+            self.adding = None;
+            return;
+        }
+        if choose {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose the kjk program")
+                .pick_file();
+            if let (Some(program), Some(add)) = (picked, &mut self.adding) {
+                add.set_program(&program);
+            }
+            return;
+        }
+        if !submit {
+            return;
+        }
+        let program = PathBuf::from(add.program.trim());
+        match crate::own::add(&self.paths, &add.name, &program) {
+            Ok(tag) => {
+                self.adding = None;
+                self.refresh();
+                self.choose(tag.clone());
+                self.notice = Some(Notice::Info(format!(
+                    "Added {}. Play now starts it.",
+                    release_menu::title(&tag)
+                )));
+            }
+            Err(why) => add.problem = Some(why),
+        }
+    }
+
+    /// Takes a build of the player's own off the list. Its files stay.
+    pub(super) fn remove_build(&mut self, tag: &str) {
+        self.notice = Some(match install::remove(&self.paths, &mut self.config, tag) {
+            Ok(()) => Notice::Info(format!(
+                "Removed {} from the list. Its files are where they were.",
+                release_menu::title(tag)
+            )),
+            Err(e) => Notice::Error(e),
+        });
+        self.games = Games::Stale;
+        self.save();
+        self.refresh();
+    }
+}
+
+/// The button that opens the system's file dialog for the program.
+const CHOOSE: &str = "Choose";
+
+/// What the program's field shows while it is empty.
+const PROGRAM_HINT: &str = if cfg!(windows) {
+    "The path of kjk.exe"
+} else if cfg!(target_os = "macos") {
+    "The path of kjk.app or the kjk program"
+} else {
+    "The path of the kjk program"
+};
 
 /// A dialog in the middle of the window: `SURFACE_RAISED`, `RADIUS_LG`
 /// corners and a title in the title style, over a `SCRIM`. While it is
