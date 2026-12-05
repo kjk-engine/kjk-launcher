@@ -1,5 +1,5 @@
-//! The Versions page: the installed versions and the releases on GitHub,
-//! one line each.
+//! The Versions page: the installed versions, the builds the player added,
+//! and the releases on GitHub, one line each.
 
 use super::*;
 
@@ -85,6 +85,8 @@ impl Ready {
         }
         widgets::hairline(ui);
         ui.add_space(theme::SPACE_6);
+        self.own_builds(ui);
+        ui.add_space(theme::SPACE_6);
 
         widgets::section_label(ui, "Available");
         if releases.is_empty() {
@@ -114,5 +116,76 @@ impl Ready {
             });
         }
         widgets::hairline(ui);
+    }
+}
+
+impl Ready {
+    /// The builds the player added by hand: each one's name and program,
+    /// with Remove and Select.
+    fn own_builds(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            widgets::section_label(ui, "Your builds");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::compact_button(ui, "Add a build").clicked() {
+                    self.add_build();
+                }
+            });
+        });
+        if self.own.is_empty() {
+            widgets::muted(
+                ui,
+                "Add a build of kjk that you made yourself or got from someone else, \
+                 such as a fork. The launcher starts it where it is.",
+            );
+            return;
+        }
+        let current = self.config.current.clone();
+        let mut removed = None;
+        let mut chosen = None;
+        for build in &self.own {
+            widgets::hairline(ui);
+            let program = build.exe();
+            let selected = current.as_deref() == Some(build.tag.as_str());
+            widgets::row(
+                ui,
+                |ui| {
+                    ui.label(widgets::text(
+                        release_menu::title(&build.tag),
+                        Text::Mono,
+                        theme::INK,
+                    ));
+                    let color = if program.exists() {
+                        theme::INK_MUTED
+                    } else {
+                        theme::ERROR
+                    };
+                    widgets::wrapped_mono(ui, &program.display().to_string(), color);
+                    if !program.exists() {
+                        ui.label(widgets::text(
+                            "There is no program at this path any more.",
+                            Text::Body,
+                            theme::ERROR,
+                        ));
+                    }
+                },
+                |ui| {
+                    if widgets::compact_button(ui, "Remove").clicked() {
+                        removed = Some(build.tag.clone());
+                    }
+                    if selected {
+                        widgets::state_word(ui, "Selected", theme::INK);
+                    } else if widgets::compact_button(ui, "Select").clicked() {
+                        chosen = Some(build.tag.clone());
+                    }
+                },
+            );
+        }
+        widgets::hairline(ui);
+        if let Some(tag) = removed {
+            self.remove_build(&tag);
+        }
+        if let Some(tag) = chosen {
+            self.choose(tag);
+        }
     }
 }

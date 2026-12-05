@@ -35,7 +35,7 @@ use std::time::Duration;
 pub fn run(args: Vec<String>, steam: Option<String>) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("kjk launcher")
-        .with_inner_size(theme::WINDOW)
+        .with_inner_size(shot::window_size().unwrap_or(theme::WINDOW))
         .with_min_inner_size(theme::WINDOW_MIN);
     if let Some(icon) = theme::app_icon() {
         viewport = viewport.with_icon(icon);
@@ -168,6 +168,52 @@ impl FolderFor {
     }
 }
 
+/// The open dialog that adds a build of the player's own.
+struct AddBuild {
+    /// The path of the program, as chosen or typed.
+    program: String,
+    name: String,
+    /// The name the launcher suggested for the program, so choosing
+    /// another program replaces it but not a name the player typed.
+    suggested: String,
+    /// Why the build cannot be added.
+    problem: Option<String>,
+}
+
+impl AddBuild {
+    fn new(program: Option<PathBuf>) -> AddBuild {
+        let mut add = AddBuild {
+            program: String::new(),
+            name: String::new(),
+            suggested: String::new(),
+            problem: None,
+        };
+        if let Some(program) = program {
+            add.set_program(&program);
+        }
+        add
+    }
+
+    /// Puts `program` in the dialog, and its suggested name too unless the
+    /// player typed a name of their own.
+    fn set_program(&mut self, program: &std::path::Path) {
+        self.program = program.display().to_string();
+        self.suggest();
+    }
+
+    /// Suggests a name for the program in the dialog, unless the player
+    /// typed a name of their own.
+    fn suggest(&mut self) {
+        let program = PathBuf::from(self.program.trim());
+        let suggested = crate::own::suggested_name(&program);
+        if self.name.trim().is_empty() || self.name == self.suggested {
+            self.name = suggested.clone();
+        }
+        self.suggested = suggested;
+        self.problem = None;
+    }
+}
+
 /// The open dialog for a typed folder path.
 struct TypedPath {
     folder_for: FolderFor,
@@ -201,6 +247,8 @@ struct Ready {
     paths: Paths,
     config: Config,
     installed: Vec<Installed>,
+    /// The builds the player added by hand.
+    own: Vec<Installed>,
     sizes: HashMap<PathBuf, u64>,
     releases: Vec<Release>,
     backups: Vec<Backup>,
@@ -241,6 +289,8 @@ struct Ready {
     open_menu: bool,
     /// The dialog for a typed folder path, while it is open.
     typed: Option<TypedPath>,
+    /// The dialog that adds a build of the player's own, while it is open.
+    adding: Option<AddBuild>,
     /// Why the answer to the open question could not be carried out, shown
     /// in the dialog so the player can try again.
     confirm_problem: Option<String>,
@@ -277,6 +327,7 @@ impl App {
                 let mut ready = Ready {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
+                    own: Vec::new(),
                     sizes: HashMap::new(),
                     backups: Vec::new(),
                     paths,
@@ -303,6 +354,7 @@ impl App {
                     show_all_backups: false,
                     open_menu: shot::menu_open(),
                     typed: None,
+                    adding: shot::add_build().map(AddBuild::new),
                     confirm_problem: None,
                     focus_start: true,
                     shot: Shot::from_env(),
@@ -391,6 +443,7 @@ impl Ready {
     /// pointing at an installed version.
     fn refresh(&mut self) {
         self.installed = install::installed(&self.paths);
+        self.own = crate::own::installed(&self.paths);
         // A folder unzipped by hand has no date; GitHub's list knows it.
         for version in self
             .installed
@@ -412,7 +465,7 @@ impl Ready {
             .config
             .current
             .as_deref()
-            .is_some_and(|tag| self.installed.iter().any(|i| i.tag == tag));
+            .is_some_and(|tag| self.versions().any(|i| i.tag == tag));
         if !known {
             let newest = self.installed.first().map(|i| i.tag.clone());
             if newest != self.config.current {
@@ -422,9 +475,14 @@ impl Ready {
         }
     }
 
+    /// The installed versions and the builds the player added.
+    fn versions(&self) -> impl Iterator<Item = &Installed> {
+        self.installed.iter().chain(&self.own)
+    }
+
     fn current(&self) -> Option<&Installed> {
         let tag = self.config.current.as_deref()?;
-        self.installed.iter().find(|i| i.tag == tag)
+        self.versions().find(|i| i.tag == tag)
     }
 
     fn offer(&self) -> Option<Release> {
@@ -436,6 +494,8 @@ impl Ready {
     /// Makes `tag` the version Play starts, asking first when it is older.
     fn choose(&mut self, tag: String) {
         let older = match (self.current(), self.installed.iter().find(|i| i.tag == tag)) {
+            // A build the player added has no place among the releases.
+            (Some(now), _) if now.is_own() => false,
             (Some(now), Some(picked)) => {
                 github::compare(
                     &picked.tag,
@@ -826,7 +886,7 @@ impl Ready {
             })
         });
         // An open dialog takes the focus instead.
-        let dialog = self.confirm.is_some() || self.typed.is_some();
+        let dialog = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
         if pressed || dialog {
             self.focus_start = false;
         }
@@ -900,6 +960,7 @@ impl Ready {
 
         self.confirm_window(ctx);
         self.typed_window(ctx);
+        self.add_build_window(ctx);
         frame::edges(ctx);
         let busy = self.busy();
         self.shot.frame(ctx, busy);

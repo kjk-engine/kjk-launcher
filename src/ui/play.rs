@@ -44,33 +44,22 @@ impl Ready {
         self.progress(ui);
         let blocked = kjk_report::blocked_by(report);
 
-        ui.horizontal(|ui| {
-            self.version_menu(ui, ctx, &current.tag);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // The buttons are laid out first, so a long version name gets only
+        // the room they leave and never runs under them.
+        let can_play = blocked.is_none() && self.job.is_none();
+        let focus = self.focus_start && can_play;
+        let has_editor = current.editor().is_some();
+        let (_, (play, editor)) = egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| self.version_menu(ui, ctx, &current.tag),
+            |ui| {
                 // Play closes the launcher, which would stop a download or
                 // a move half way, so it waits for the job to end.
-                let can_play = blocked.is_none() && self.job.is_none();
                 let play = ui
                     .add_enabled_ui(can_play, |ui| widgets::primary_button(ui, "Play"))
                     .inner;
-                if self.focus_start && can_play {
+                if focus {
                     play.request_focus();
-                }
-                if play.clicked() {
-                    match launch::play(&self.paths, &mut self.config, &self.args) {
-                        Ok(started) if self.from_steam => {
-                            // Steam counts the time while the launcher runs:
-                            // it stays, hidden, until kjk exits.
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                            let mut child = started.child;
-                            std::thread::spawn(move || {
-                                let _ = child.wait();
-                                std::process::exit(0);
-                            });
-                        }
-                        Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.notice = Some(Notice::Error(e)),
-                    }
                 }
                 if let Some(game) = blocked {
                     ui.label(widgets::text(
@@ -79,15 +68,32 @@ impl Ready {
                         theme::INK_MUTED,
                     ));
                 }
-                if install::editor_exe(&current.dir).is_some()
-                    && widgets::secondary_button(ui, "Open the save editor").clicked()
-                {
-                    if let Err(e) = launch::save_editor(&self.paths, &self.config) {
-                        self.notice = Some(Notice::Error(e));
-                    }
+                let editor =
+                    has_editor && widgets::secondary_button(ui, "Open the save editor").clicked();
+                (play.clicked(), editor)
+            },
+        );
+        if play {
+            match launch::play(&self.paths, &mut self.config, &self.args) {
+                Ok(started) if self.from_steam => {
+                    // Steam counts the time while the launcher runs: it
+                    // stays, hidden, until kjk exits.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    let mut child = started.child;
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                        std::process::exit(0);
+                    });
                 }
-            });
-        });
+                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.notice = Some(Notice::Error(e)),
+            }
+        }
+        if editor {
+            if let Err(e) = launch::save_editor(&self.paths, &self.config) {
+                self.notice = Some(Notice::Error(e));
+            }
+        }
         if !self.config.launched.contains(&current.tag) && self.config.backup_before_new_version {
             ui.label(widgets::text(
                 "This version has not started before. Your saves are backed up when it starts.",
@@ -110,9 +116,18 @@ impl Ready {
     /// scrolls inside itself.
     fn release_notes(&mut self, ui: &mut egui::Ui, current: &Installed, fill: bool) {
         ui.add_space(theme::SPACE_6);
-        widgets::section_label(
-            ui,
-            &format!("What is new in {}", release_menu::number(&current.tag)),
+        if let Some(program) = &current.program {
+            self.own_build(ui, program);
+            return;
+        }
+        // A long tag wraps here rather than widening the page.
+        ui.add(
+            egui::Label::new(widgets::text(
+                format!("What is new in {}", release_menu::number(&current.tag)),
+                Text::Label,
+                theme::INK_FAINT,
+            ))
+            .wrap_mode(egui::TextWrapMode::Wrap),
         );
         ui.add_space(theme::SPACE_2);
         let notes = self
@@ -139,6 +154,26 @@ impl Ready {
         });
     }
 
+    /// In place of the release notes, for a build the player added: where
+    /// its program is.
+    fn own_build(&mut self, ui: &mut egui::Ui, program: &std::path::Path) {
+        widgets::section_label(ui, "Your build");
+        ui.add_space(theme::SPACE_2);
+        widgets::panel(ui, |ui| {
+            widgets::muted(
+                ui,
+                "You added this build yourself, so it has no release notes. \
+                 Play starts this program:",
+            );
+            ui.add_space(theme::SPACE_2);
+            widgets::wrapped_mono(ui, &program.display().to_string(), theme::INK);
+            ui.add_space(theme::SPACE_3);
+            if widgets::compact_button(ui, "Open its folder").clicked() {
+                launch::open_folder(&crate::own::folder_of(program));
+            }
+        });
+    }
+
     /// Asks the selected version for its report on a background thread,
     /// unless it was asked already.
     pub(super) fn ask_kjk(&mut self, ctx: &egui::Context, current: &Installed) {
@@ -150,7 +185,7 @@ impl Ready {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(kjk_report::ask(&kjk));
@@ -262,7 +297,7 @@ impl Ready {
             return;
         };
         self.clear_error();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let settings = self.paths.settings();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -368,11 +403,13 @@ impl Ready {
         let menu = release_menu::menu(
             &self.releases,
             &self.installed,
+            &self.own,
             Some(current),
             self.config.prereleases,
         );
         let mut picked = None;
         let mut show_all = false;
+        let mut add = false;
         let busy = self.job.is_some();
         // A click, or Enter or Space while the title has the focus, opens
         // and closes the menu.
@@ -390,6 +427,7 @@ impl Ready {
                     .max_height(theme::MENU_HEIGHT)
                     .show(ui, |ui| {
                         for (label, rows) in [
+                            ("Your builds", &menu.own),
                             ("Releases", &menu.releases),
                             ("Pre-releases", &menu.prereleases),
                         ] {
@@ -400,6 +438,12 @@ impl Ready {
                             for row in rows {
                                 let state = match (row.state, row.newest) {
                                     (release_menu::State::Selected, _) => "Selected",
+                                    // Your own builds were never installed.
+                                    (release_menu::State::Installed, _)
+                                        if crate::own::is_own(&row.tag) =>
+                                    {
+                                        ""
+                                    }
                                     (release_menu::State::Installed, _) => "Installed",
                                     (release_menu::State::NotInstalled, true) => {
                                         "Newest. Not installed"
@@ -411,7 +455,12 @@ impl Ready {
                                     !busy || row.state != release_menu::State::NotInstalled;
                                 let clicked = ui
                                     .add_enabled_ui(enabled, |ui| {
-                                        widgets::menu_row(ui, &row.tag, Text::Mono, state)
+                                        widgets::menu_row(
+                                            ui,
+                                            release_menu::shown_tag(&row.tag),
+                                            Text::Mono,
+                                            state,
+                                        )
                                     })
                                     .inner
                                     .clicked();
@@ -423,12 +472,18 @@ impl Ready {
                         }
                     });
                 widgets::hairline(ui);
+                if widgets::menu_row(ui, "Add your own build", Text::Body, "").clicked() {
+                    add = true;
+                }
                 if widgets::menu_row(ui, "Show all versions", Text::Body, "").clicked() {
                     show_all = true;
                 }
             });
         if show_all {
             self.tab = Tab::Versions;
+        }
+        if add {
+            self.add_build();
         }
         match picked {
             Some(row) if row.state == release_menu::State::NotInstalled => {

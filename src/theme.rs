@@ -63,6 +63,8 @@ pub const COMPACT: f32 = 24.0;
 pub const NUMBER_WIDTH: f32 = 40.0;
 /// The room a row keeps free for its controls at the right end.
 pub const ROW_CONTROLS: f32 = 240.0;
+/// The widest a column of a list can be, such as the tag on the Versions page.
+pub const COLUMN_MAX: f32 = 300.0;
 /// The height of the footer's line.
 pub const FOOTER_ROW: f32 = 32.0;
 

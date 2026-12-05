@@ -2,11 +2,13 @@
 //! `KJK_LAUNCHER_SHOT=<file.png>` saves the window once it has drawn a few
 //! frames and nothing is loading, then closes it.
 //! `KJK_LAUNCHER_TAB=play|versions|settings` picks the tab the
-//! window opens on. `KJK_LAUNCHER_MENU=1` opens the version menu, and
+//! window opens on. `KJK_LAUNCHER_SIZE=800x520` opens the window at that
+//! size. `KJK_LAUNCHER_MENU=1` opens the version menu, and
 //! `KJK_LAUNCHER_MENU=move:<folder>` opens the dialog that asks to move
 //! kjk's folder there (nothing moves unless that dialog is answered).
 //! `KJK_LAUNCHER_MENU=type:<text>` opens the dialog for a typed folder path
-//! with that text in it.
+//! with that text in it. `KJK_LAUNCHER_MENU=add:<program>` opens the dialog
+//! that adds a build of the player's own with that program chosen.
 //! `KJK_LAUNCHER_SCROLL=<points>` scrolls the Versions and Settings pages
 //! down that far. `KJK_LAUNCHER_KEYS="tab tab shift+tab enter"` replays
 //! those keys one by one and saves a numbered picture after each.
@@ -152,6 +154,13 @@ fn key(name: &str) -> Option<(egui::Key, egui::Modifiers)> {
     Some((key, modifiers))
 }
 
+/// The window size `KJK_LAUNCHER_SIZE=<width>x<height>` asks for, in points.
+pub fn window_size() -> Option<[f32; 2]> {
+    let size = std::env::var("KJK_LAUNCHER_SIZE").ok()?;
+    let (width, height) = size.split_once('x')?;
+    Some([width.trim().parse().ok()?, height.trim().parse().ok()?])
+}
+
 /// The tab named by `KJK_LAUNCHER_TAB`, lowercased.
 pub fn tab() -> Option<String> {
     std::env::var("KJK_LAUNCHER_TAB")
@@ -177,6 +186,19 @@ pub fn typed_open() -> Option<String> {
         return Some(String::new());
     }
     menu.strip_prefix("type:").map(str::to_string)
+}
+
+/// The program `KJK_LAUNCHER_MENU=add:<program>` opens the dialog that
+/// adds a build of the player's own with (`add:` alone opens it empty).
+pub fn add_build() -> Option<Option<PathBuf>> {
+    let menu = std::env::var("KJK_LAUNCHER_MENU").ok()?;
+    let program = menu.strip_prefix("add")?;
+    Some(
+        program
+            .strip_prefix(':')
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from),
+    )
 }
 
 /// The folder `KJK_LAUNCHER_MENU=move:<folder>` names.

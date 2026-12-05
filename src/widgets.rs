@@ -115,13 +115,40 @@ pub fn paint_centred(
     left: f32,
     middle_y: f32,
 ) -> egui::Rect {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(words.to_string(), theme::font(style), color);
+    paint_centred_within(ui, words, style, color, left, middle_y, f32::INFINITY).0
+}
+
+/// `paint_centred`, cut with "…" when the words are wider than `room`.
+/// Also says whether they were cut.
+pub fn paint_centred_within(
+    ui: &egui::Ui,
+    words: &str,
+    style: Text,
+    color: egui::Color32,
+    left: f32,
+    middle_y: f32,
+    room: f32,
+) -> (egui::Rect, bool) {
+    let galley = fitted(ui, words, theme::font(style), color, room);
+    let cut = galley.elided;
     let top = egui::pos2(left, middle_y - x_middle(ui, style));
     let rect = egui::Rect::from_min_size(top, galley.size());
     ui.painter().galley(top, galley, color);
-    rect
+    (rect, cut)
+}
+
+/// `words` on one line in `font`, cut with "…" at `room` when they are
+/// wider. The galley's `elided` says whether they were cut.
+pub fn fitted(
+    ui: &egui::Ui,
+    words: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    room: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(words.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+    ui.painter().layout_job(job)
 }
 
 /// Words in one column of a list line.
@@ -144,6 +171,8 @@ impl<'a> Cell<'a> {
 
 /// Where each column of a list starts, so the columns line up down the
 /// list: each one `SPACE_8` after the widest words of the column before.
+/// A column is never wider than `COLUMN_MAX`, so one long tag does not push
+/// the other columns under the controls.
 pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
     let count = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut starts = vec![0.0];
@@ -157,7 +186,8 @@ pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
                     .size()
                     .x
             })
-            .fold(0.0, f32::max);
+            .fold(0.0, f32::max)
+            .min(theme::COLUMN_MAX);
         starts.push(starts[column] + widest + theme::SPACE_8);
     }
     starts
@@ -165,6 +195,8 @@ pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
 
 /// One line of a list, `LIST_ROW` high: `cells` at the column `starts`,
 /// centred on the line, and `right` adding its controls from the right end.
+/// A cell too wide for the room before the next column, or before the
+/// controls, is cut with "…", and the line shows it whole under the pointer.
 pub fn list_line(
     ui: &mut egui::Ui,
     starts: &[f32],
@@ -175,19 +207,36 @@ pub fn list_line(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, theme::LIST_ROW), egui::Sense::hover());
     let middle = rect.center().y;
-    for (cell, start) in cells.iter().zip(starts) {
-        paint_centred(
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let controls = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), right)
+        .response
+        .rect;
+    let end = controls.left() - theme::SPACE_6;
+    let mut cut = Vec::new();
+    for (i, (cell, start)) in cells.iter().zip(starts).enumerate() {
+        let left = rect.left() + start;
+        let next = starts
+            .get(i + 1)
+            .map_or(end, |next| (rect.left() + next - theme::SPACE_4).min(end));
+        let (_, was_cut) = paint_centred_within(
             ui,
             cell.words,
             cell.style,
             cell.color,
-            rect.left() + start,
+            left,
             middle,
+            next - left,
         );
+        if was_cut {
+            cut.push(cell.words);
+        }
     }
-    let layout = egui::Layout::right_to_left(egui::Align::Center);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), right);
-    response
+    if cut.is_empty() {
+        response
+    } else {
+        response.on_hover_text(cut.join("\n"))
+    }
 }
 
 /// A state word at the right of a list line, such as "Selected".
@@ -380,16 +429,40 @@ pub fn raised_frame() -> egui::Frame {
 
 /// The version title in the display style with a chevron after it. A click
 /// opens the version menu.
+/// A title too wide for the room left is drawn smaller, down to the size
+/// of the title style, and cut with "…" when it is still too wide. The
+/// whole title then shows under the pointer.
 pub fn version_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(title.to_string(), theme::font(Text::Display), theme::INK);
     let gap = theme::SPACE_3;
-    let size = galley.size() + egui::vec2(gap + theme::CHEVRON, 0.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let room = ui.available_width() - gap - theme::CHEVRON;
+    let display = theme::font(Text::Display);
+    let full = ui
+        .painter()
+        .layout_no_wrap(title.to_string(), display.clone(), theme::INK)
+        .size()
+        .x;
+    let smallest = theme::font(Text::Title).size;
+    let fits = (display.size * room / full.max(1.0)).floor();
+    let font = egui::FontId::new(fits.clamp(smallest, display.size), display.family);
+    let galley = fitted(ui, title, font, theme::INK, room);
+    let cut = galley.elided;
+    let height = theme::font(Text::Display).size.max(galley.size().y);
+    let size = egui::vec2(galley.size().x + gap + theme::CHEVRON, height);
+    // A fixed id keeps the menu open while the page around the title
+    // changes its layout, as it does once the version's report comes in.
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let response = ui.interact(
+        rect,
+        egui::Id::unique("version title"),
+        egui::Sense::click(),
+    );
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        response = response.on_hover_text(title);
+    }
     let painter = ui.painter();
-    painter.galley(rect.left_top(), galley, theme::INK);
+    let top = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    painter.galley(top, galley, theme::INK);
     let half = theme::CHEVRON / 2.0;
     let middle = egui::pos2(rect.right() - half, rect.center().y);
     let stroke = Stroke::new(theme::FOCUS_WIDTH, theme::INK);
@@ -422,22 +495,24 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::LINE);
     }
     let inset = rect.shrink2(egui::vec2(theme::SPACE_2, 0.0));
-    painter.text(
-        inset.left_center(),
-        egui::Align2::LEFT_CENTER,
-        left,
-        theme::font(style),
-        theme::INK,
-    );
-    painter.text(
+    let state = painter.text(
         inset.right_center(),
         egui::Align2::RIGHT_CENTER,
         state,
         theme::font(Text::Label),
         theme::INK_MUTED,
     );
+    let room = state.left() - inset.left() - theme::SPACE_3;
+    let galley = fitted(ui, left, theme::font(style), theme::INK, room);
+    let cut = galley.elided;
+    let top = egui::pos2(inset.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(top, galley, theme::INK);
     focus_outline(ui, &response);
-    response
+    if cut {
+        response.on_hover_text(left)
+    } else {
+        response
+    }
 }
 
 /// A page's title in the title style.

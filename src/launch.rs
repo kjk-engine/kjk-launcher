@@ -67,7 +67,7 @@ pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
             "A new version of kjk is available. Update or skip it, then press Play.".into(),
         );
     }
-    let report = kjk_report::ask(&install::game_binary(&version.dir));
+    let report = kjk_report::ask(&version.binary());
     if let Some(game) = kjk_report::blocked_by(report.as_ref()) {
         return PlayNow::NeedsWindow(format!("Choose the {} folder to play.", game.name()));
     }
@@ -98,7 +98,7 @@ pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Start
         // kjk versions that predate the flag still start without error.
         env.push(("KJK_NO_SPLASH", PathBuf::from("1")));
     }
-    let child = start(&version.dir, &install::game_exe(&version.dir), args, &env)?;
+    let child = start(&version.dir, &version.exe(), args, &env)?;
     Ok(Started {
         tag,
         backup: taken,
@@ -108,7 +108,7 @@ pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Start
 
 pub fn save_editor(paths: &Paths, config: &Config) -> Result<(), String> {
     let version = current(paths, config)?;
-    let editor = install::editor_exe(&version.dir).ok_or("this version has no save editor")?;
+    let editor = version.editor().ok_or("this version has no save editor")?;
     start(&version.dir, &editor, &[], &crate::config::kjk_env()).map(drop)
 }
 
@@ -178,7 +178,10 @@ fn start(
     args: &[String],
     env: &[(&'static str, PathBuf)],
 ) -> Result<Child, String> {
-    let mut command = if cfg!(target_os = "macos") {
+    let mut command = if cfg!(target_os = "macos") && install::is_app(program) {
+        // A bare program, such as a build the player added from
+        // `target/release`, runs directly below; `open` would show it in
+        // Terminal.
         // -W waits until the app quits, so the child lives as long as kjk.
         // An app started by `open` gets its variables only through --env.
         let mut open = Command::new("open");

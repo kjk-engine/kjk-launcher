@@ -28,7 +28,7 @@ impl Ready {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(light::status(&kjk));
@@ -233,7 +233,7 @@ impl Ready {
         }
         self.lighting_refreshed.insert(game.key());
         let (tx, rx) = mpsc::channel();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let downloads = self.paths.downloads.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -261,7 +261,7 @@ impl Ready {
         self.lighting_done.remove(game.key());
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let downloads = self.paths.downloads.clone();
         let worker = progress.clone();
         let ctx = ctx.clone();
@@ -289,7 +289,7 @@ impl Ready {
         let progress = Arc::new(Progress::default());
         progress.stage("Removing");
         let (tx, rx) = mpsc::channel();
-        let kjk = install::game_binary(&current.dir);
+        let kjk = current.binary();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = light::remove(&kjk, game);
