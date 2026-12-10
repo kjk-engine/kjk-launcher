@@ -5,6 +5,7 @@ mod dialogs;
 mod frame;
 mod lighting;
 mod play;
+mod sdk;
 mod settings;
 mod versions;
 
@@ -109,6 +110,12 @@ enum Outcome {
         game: Game,
         result: Result<bool, String>,
     },
+    /// The level editor of the version with this tag was installed in this
+    /// folder, or why not.
+    SdkInstalled {
+        tag: String,
+        result: Result<PathBuf, String>,
+    },
 }
 
 struct Job {
@@ -131,6 +138,8 @@ enum Confirm {
     MoveKjk(PathBuf),
     /// Use this folder, which already has kjk's files, as kjk's folder.
     UseKjk(PathBuf),
+    /// Remove the level editor of the version with this tag.
+    RemoveSdk(String),
 }
 
 /// The game folders as the selected version reports them.
@@ -250,6 +259,8 @@ struct Ready {
     /// The builds the player added by hand.
     own: Vec<Installed>,
     sizes: HashMap<PathBuf, u64>,
+    /// The size of each installed version's level editor, by version folder.
+    sdk_sizes: HashMap<PathBuf, u64>,
     releases: Vec<Release>,
     backups: Vec<Backup>,
     /// The check in progress: kjk's releases and the launcher's own.
@@ -329,6 +340,7 @@ impl App {
                     installed: Vec::new(),
                     own: Vec::new(),
                     sizes: HashMap::new(),
+                    sdk_sizes: HashMap::new(),
                     backups: Vec::new(),
                     paths,
                     config,
@@ -402,6 +414,9 @@ impl eframe::App for App {
     }
 }
 
+/// What the player reads after pressing Cancel during a download.
+const DOWNLOAD_CANCELLED: &str = "The download was cancelled. Nothing was installed.";
+
 /// "Checked for updates 3 minutes ago."
 fn checked_ago(minutes: u64) -> String {
     match minutes {
@@ -459,6 +474,13 @@ impl Ready {
             .installed
             .iter()
             .map(|i| (i.dir.clone(), install::dir_size(&i.dir)))
+            .collect();
+        self.sdk_sizes = self
+            .installed
+            .iter()
+            .map(|i| (i.dir.clone(), crate::sdk::folder(&i.dir)))
+            .filter(|(_, sdk_dir)| sdk_dir.is_dir())
+            .map(|(dir, sdk_dir)| (dir, install::dir_size(&sdk_dir)))
             .collect();
         self.backups = backup::list(&self.paths);
         let known = self
@@ -531,45 +553,50 @@ impl Ready {
             return;
         }
         self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let paths = self.paths.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        let title = format!("Installing {name}");
-        std::thread::spawn(move || {
-            let result = install::install(&paths, &release, &worker);
-            let _ = tx.send(Outcome::Installed {
+        self.spawn_job(ctx, format!("Installing {name}"), true, move |progress| {
+            Outcome::Installed {
                 make_current,
-                result,
-            });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title,
-            progress,
-            cancellable: true,
-            items: false,
-            done: rx,
+                result: install::install(&paths, &release, progress),
+            }
         });
     }
 
     fn start_move(&mut self, ctx: &egui::Context, to: PathBuf) {
         self.clear_error();
+        let versions = self.installed.clone();
+        self.spawn_job(
+            ctx,
+            "Moving installed versions".into(),
+            false,
+            move |progress| {
+                let moved = install::move_installs(&versions, &to, progress);
+                Outcome::Moved { to, moved }
+            },
+        );
+    }
+
+    /// Runs `work` on a background thread as the job titled `title`, and asks
+    /// for a repaint when it sends its outcome. Its progress counts bytes.
+    fn spawn_job(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        cancellable: bool,
+        work: impl FnOnce(&Progress) -> Outcome + Send + 'static,
+    ) {
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
-        let versions = self.installed.clone();
         let worker = progress.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let moved = install::move_installs(&versions, &to, &worker);
-            let _ = tx.send(Outcome::Moved { to, moved });
+            let _ = tx.send(work(&worker));
             ctx.request_repaint();
         });
         self.job = Some(Job {
-            title: "Moving installed versions".into(),
+            title,
             progress,
-            cancellable: false,
+            cancellable,
             items: false,
             done: rx,
         });
@@ -668,7 +695,10 @@ impl Ready {
     /// does not start, and says why.
     fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) -> Result<(), String> {
         if launch::kjk_running(&self.paths.versions) {
-            return Err("kjk is still running. Close it, then press Move again.".into());
+            return Err(
+                "kjk, the save editor or the level editor is still running. Close it, then press Move again."
+                    .into(),
+            );
         }
         let (Some(from), Some(default)) =
             (self.paths.kjk_data.clone(), config::default_kjk_folder())
@@ -800,6 +830,7 @@ impl Ready {
             outcome @ (Outcome::Lighting { .. } | Outcome::LightingRemoved { .. }) => {
                 self.lighting_finished(outcome);
             }
+            Outcome::SdkInstalled { tag, result } => self.sdk_finished(&tag, result),
             Outcome::KjkMoved { from, to, result } => {
                 // An install folder inside kjk's folder moved with it.
                 if result.is_ok() {
@@ -834,8 +865,16 @@ impl Ready {
                     self.not_now = false;
                     self.save();
                     text.push_str(" Play now starts it.");
+                    if self.sdk_wanted(&installed) {
+                        text.push_str(
+                            " The level editor for this version is not installed yet. The Play page has a button that installs it.",
+                        );
+                    }
                 }
                 self.notice = Some(Notice::Info(text));
+            }
+            Outcome::Installed { result: Err(e), .. } if e == install::CANCELLED => {
+                self.notice = Some(Notice::Info(DOWNLOAD_CANCELLED.into()));
             }
             Outcome::Installed { result: Err(e), .. } => {
                 self.notice = Some(Notice::Error(format!("Installing failed. {e}")));

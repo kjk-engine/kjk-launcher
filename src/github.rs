@@ -36,8 +36,7 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
-/// The end of this computer's package name. A pre-release's package is
-/// named by `git describe`, not by its tag, so the suffix is what matches.
+/// The end of this computer's package name: `-<platform><archive>`.
 pub fn package_suffix() -> &'static str {
     if cfg!(windows) {
         "-windows-x86_64.zip"
@@ -48,11 +47,90 @@ pub fn package_suffix() -> &'static str {
     }
 }
 
+/// Which program a package on a release has in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The player's kjk: `kjk-<version>-<platform><archive>`.
+    Game,
+    /// The launcher itself, on the launcher's releases:
+    /// `kjk-launcher-<version>-<platform><archive>`.
+    Launcher,
+    /// KJK-SDK, the level editor: `kjk-sdk-<platform>-<version><archive>`.
+    Sdk,
+}
+
+/// This computer's platform as package names write it.
+pub fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows-x86_64"
+    } else if cfg!(target_os = "macos") {
+        "macos-aarch64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+/// This computer's archive ending: ".zip" on Windows, ".tar.gz" elsewhere.
+pub fn archive() -> &'static str {
+    if cfg!(windows) {
+        ".zip"
+    } else {
+        ".tar.gz"
+    }
+}
+
+/// Whether `name` is a package of `kind` for `platform` and `archive`. The
+/// version in the name is what `git describe --tags --match 'v*'` printed
+/// when the package was built, not the release's tag, so a pre-release's
+/// package is found by its form: a `v`, a digit, and then only letters,
+/// digits, `.`, `+` and `-`. The player's package is never a file whose
+/// name only ends like one, such as `kjk-sdk-…` or `kjk-launcher-…`.
+pub fn is_package(name: &str, kind: Kind, platform: &str, archive: &str) -> bool {
+    let version = match kind {
+        Kind::Game | Kind::Launcher => {
+            let prefix = if kind == Kind::Game {
+                "kjk-"
+            } else {
+                "kjk-launcher-"
+            };
+            name.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(archive))
+                .and_then(|rest| rest.strip_suffix(platform))
+                .and_then(|rest| rest.strip_suffix('-'))
+        }
+        Kind::Sdk => name
+            .strip_prefix("kjk-sdk-")
+            .and_then(|rest| rest.strip_prefix(platform))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_suffix(archive)),
+    };
+    version.is_some_and(is_described)
+}
+
+/// Whether `version` has the form `git describe --tags --match 'v*'` prints.
+fn is_described(version: &str) -> bool {
+    let mut chars = version.chars();
+    chars.next() == Some('v')
+        && chars.next().is_some_and(|c| c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
 impl Release {
-    pub fn package(&self) -> Option<&Asset> {
+    /// This computer's package of `kind`, when the release has one.
+    pub fn asset(&self, kind: Kind) -> Option<&Asset> {
         self.assets
             .iter()
-            .find(|a| a.name.ends_with(package_suffix()))
+            .find(|a| is_package(&a.name, kind, platform(), archive()))
+    }
+
+    /// The player's package for this computer.
+    pub fn package(&self) -> Option<&Asset> {
+        self.asset(Kind::Game)
+    }
+
+    /// KJK-SDK's package for this computer.
+    pub fn sdk_package(&self) -> Option<&Asset> {
+        self.asset(Kind::Sdk)
     }
 
     pub fn sums(&self) -> Option<&Asset> {
@@ -231,11 +309,18 @@ fn fetch_network(repo: &str, cache: &Cache) -> Result<Fresh, String> {
     }
 }
 
-/// Releases this computer can install under the chosen channel, newest first.
+/// Releases of kjk this computer can install under the chosen channel,
+/// newest first.
 pub fn installable(list: &[Release], prereleases: bool) -> Vec<&Release> {
+    installable_as(list, prereleases, Kind::Game)
+}
+
+/// Releases with a package of `kind` for this computer under the chosen
+/// channel, newest first.
+pub fn installable_as(list: &[Release], prereleases: bool, kind: Kind) -> Vec<&Release> {
     let mut found: Vec<&Release> = list
         .iter()
-        .filter(|r| !r.draft && r.package().is_some() && (prereleases || !r.prerelease))
+        .filter(|r| !r.draft && r.asset(kind).is_some() && (prereleases || !r.prerelease))
         .collect();
     found.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     found
@@ -283,6 +368,37 @@ pub fn offer<'a>(
 }
 
 #[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    /// An asset named `name`, with no address and no size.
+    pub fn asset(name: &str) -> Asset {
+        Asset {
+            name: name.into(),
+            browser_download_url: String::new(),
+            size: 0,
+        }
+    }
+
+    /// A release of `tag` with this computer's player package, named as CI
+    /// names it. The package name of a `pre-…` tag has only the part of the
+    /// tag from its last `-v` on, which is what `git describe` printed.
+    pub fn release(tag: &str, published: &str, prerelease: bool) -> Release {
+        let described = tag.rfind("-v").map_or(tag, |at| &tag[at + 1..]);
+        Release {
+            tag_name: tag.into(),
+            name: None,
+            body: None,
+            prerelease,
+            draft: false,
+            published_at: Some(published.into()),
+            html_url: String::new(),
+            assets: vec![asset(&format!("kjk-{described}{}", package_suffix()))],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn long_dates() {
@@ -295,23 +411,138 @@ mod tests {
         }
     }
 
+    use super::fixtures::{asset, release};
     use super::*;
 
-    fn release(tag: &str, published: &str, prerelease: bool) -> Release {
-        Release {
-            tag_name: tag.into(),
-            name: None,
-            body: None,
-            prerelease,
-            draft: false,
-            published_at: Some(published.into()),
-            html_url: String::new(),
-            assets: vec![Asset {
-                name: format!("kjk-{tag}{}", package_suffix()),
-                browser_download_url: String::new(),
-                size: 0,
-            }],
+    #[test]
+    fn package_names() {
+        let (windows, macos, linux) = ("windows-x86_64", "macos-aarch64", "linux-x86_64");
+        let cases = [
+            ("kjk-v0.25.0-windows-x86_64.zip", Kind::Game, windows, true),
+            (
+                "kjk-v0.25.0-rc.1-15-ga9098210-macos-aarch64.tar.gz",
+                Kind::Game,
+                macos,
+                true,
+            ),
+            (
+                "kjk-v0.15.0-md-rc.1-linux-x86_64.tar.gz",
+                Kind::Game,
+                linux,
+                true,
+            ),
+            (
+                "kjk-v0.26.0-dirty-linux-x86_64.tar.gz",
+                Kind::Game,
+                linux,
+                true,
+            ),
+            (
+                "kjk-v0.25.0-linux-x86_64.tar.gz",
+                Kind::Game,
+                windows,
+                false,
+            ),
+            ("kjk-windows-x86_64.zip", Kind::Game, windows, false),
+            (
+                "kjk-sdk-windows-x86_64-v0.26.0.zip",
+                Kind::Game,
+                windows,
+                false,
+            ),
+            (
+                "kjk-sdk-windows-x86_64-v0.26.0.zip",
+                Kind::Sdk,
+                windows,
+                true,
+            ),
+            (
+                "kjk-sdk-macos-aarch64-v0.26.0-rc.1.tar.gz",
+                Kind::Sdk,
+                macos,
+                true,
+            ),
+            (
+                "kjk-sdk-v0.26.0-windows-x86_64.zip",
+                Kind::Game,
+                windows,
+                false,
+            ),
+            (
+                "kjk-sdk-v0.26.0-windows-x86_64.zip",
+                Kind::Sdk,
+                windows,
+                false,
+            ),
+            (
+                "kjk-dlss-v0.26.0-windows-x86_64.zip",
+                Kind::Game,
+                windows,
+                false,
+            ),
+            (
+                "kjk-launcher-v0.5.0-windows-x86_64.zip",
+                Kind::Game,
+                windows,
+                false,
+            ),
+            (
+                "kjk-launcher-v0.5.0-windows-x86_64.zip",
+                Kind::Launcher,
+                windows,
+                true,
+            ),
+            (
+                "kjk-v0.25.0-windows-x86_64.zip",
+                Kind::Launcher,
+                windows,
+                false,
+            ),
+            ("kjk-lighting-k1-c1.zip", Kind::Game, windows, false),
+            ("SHA256SUMS", Kind::Game, windows, false),
+        ];
+        for (name, kind, platform, expected) in cases {
+            let archive = if platform == windows {
+                ".zip"
+            } else {
+                ".tar.gz"
+            };
+            assert_eq!(
+                is_package(name, kind, platform, archive),
+                expected,
+                "{name} as {kind:?} for {platform}"
+            );
         }
+    }
+
+    #[test]
+    fn platform_parts_make_the_suffix() {
+        assert_eq!(package_suffix(), format!("-{}{}", platform(), archive()));
+    }
+
+    #[test]
+    fn the_sdk_is_never_the_game() {
+        let mut both = release("v0.26.0", "2026-12-12T10:00:00Z", false);
+        both.assets = vec![
+            asset(&format!("kjk-sdk-{}-v0.26.0{}", platform(), archive())),
+            asset(&format!("kjk-v0.26.0{}", package_suffix())),
+            asset("SHA256SUMS"),
+        ];
+        assert_eq!(both.package().map(|a| &a.name), Some(&both.assets[1].name));
+        assert_eq!(
+            both.sdk_package().map(|a| &a.name),
+            Some(&both.assets[0].name)
+        );
+    }
+
+    #[test]
+    fn a_release_with_only_an_sdk_is_not_installable() {
+        let mut sdk_only = release("v0.26.0", "2026-12-12T10:00:00Z", false);
+        sdk_only.assets = vec![
+            asset(&format!("kjk-sdk-{}-v0.26.0{}", platform(), archive())),
+            asset("SHA256SUMS"),
+        ];
+        assert!(installable(&[sdk_only], true).is_empty());
     }
 
     #[test]

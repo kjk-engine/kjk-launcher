@@ -457,7 +457,7 @@ pub fn wants_refresh(state: &State, offer: &Offer) -> bool {
 }
 
 /// What a cancelled download returns as its error.
-pub const CANCELLED: &str = "cancelled";
+pub const CANCELLED: &str = install::CANCELLED;
 
 /// The sentence that sends the player to the log for the details.
 pub fn log_hint() -> String {

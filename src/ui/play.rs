@@ -46,10 +46,12 @@ impl Ready {
 
         // The buttons are laid out first, so a long version name gets only
         // the room they leave and never runs under them.
-        let can_play = blocked.is_none() && self.job.is_none();
+        let idle = self.job.is_none();
+        let can_play = blocked.is_none() && idle;
         let focus = self.focus_start && can_play;
         let has_editor = current.editor().is_some();
-        let (_, (play, editor)) = egui::Sides::new().shrink_left().show(
+        let level_editor = self.level_editor_button(current);
+        let (_, (play, editor, level)) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| self.version_menu(ui, ctx, &current.tag),
             |ui| {
@@ -61,18 +63,25 @@ impl Ready {
                 if focus {
                     play.request_focus();
                 }
-                if let Some(game) = blocked {
-                    ui.label(widgets::text(
-                        format!("Choose the {} folder to play.", game.name()),
-                        Text::Body,
-                        theme::INK_MUTED,
-                    ));
-                }
                 let editor =
                     has_editor && widgets::secondary_button(ui, "Open the save editor").clicked();
-                (play.clicked(), editor)
+                // The level editor's first start takes a backup, so it
+                // waits for the job to end too.
+                let level = level_editor.filter(|action| {
+                    ui.add_enabled_ui(idle, |ui| widgets::secondary_button(ui, action.label()))
+                        .inner
+                        .clicked()
+                });
+                (play.clicked(), editor, level)
             },
         );
+        if let Some(game) = blocked {
+            ui.label(widgets::text(
+                format!("Choose the {} folder to play.", game.name()),
+                Text::Body,
+                theme::INK_MUTED,
+            ));
+        }
         if play {
             match launch::play(&self.paths, &mut self.config, &self.args) {
                 Ok(started) if self.from_steam => {
@@ -93,6 +102,11 @@ impl Ready {
             if let Err(e) = launch::save_editor(&self.paths, &self.config) {
                 self.notice = Some(Notice::Error(e));
             }
+        }
+        match level {
+            Some(sdk::LevelEditor::Open) => self.open_level_editor(),
+            Some(sdk::LevelEditor::Install) => self.start_sdk_install(ctx, current.clone()),
+            None => {}
         }
         if !self.config.launched.contains(&current.tag) && self.config.backup_before_new_version {
             ui.label(widgets::text(

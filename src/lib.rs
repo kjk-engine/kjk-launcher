@@ -18,6 +18,7 @@ pub mod log;
 pub mod notes;
 pub mod own;
 pub mod run;
+pub mod sdk;
 pub mod selfupdate;
 pub mod shot;
 pub mod size;

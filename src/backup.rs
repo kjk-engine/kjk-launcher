@@ -145,7 +145,7 @@ pub fn prune(paths: &Paths, keep: usize) {
 /// up first (returned), so a restore can itself be undone.
 pub fn restore(paths: &Paths, backup: &Path) -> Result<Option<PathBuf>, String> {
     if crate::launch::kjk_running(&paths.versions) {
-        return Err("Close kjk and the save editor before you restore.".into());
+        return Err("Close kjk, the save editor and the level editor before you restore.".into());
     }
     let saves = paths
         .saves()
@@ -244,12 +244,20 @@ mod tests {
     }
 
     /// A backup holds only `settings.json` and `saves/`, never the
-    /// launcher's folders that share kjk's folder.
+    /// launcher's folders that share kjk's folder, and never the level
+    /// editor's projects and bakes.
     #[test]
     fn backup_holds_only_saves_and_settings() {
         let root = std::env::temp_dir().join(format!("kjk-launcher-backup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for dir in ["saves/slot1", "backups", "versions/0.19.0", "launcher"] {
+        for dir in [
+            "saves/slot1",
+            "backups",
+            "versions/0.19.0",
+            "launcher",
+            "projects/demo",
+            "light-kinds",
+        ] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         for file in [
@@ -257,6 +265,8 @@ mod tests {
             "saves/slot1/save.sav",
             "versions/0.19.0/kjk",
             "launcher/launcher.json",
+            "projects/demo/project.toml",
+            "light-kinds/x",
         ] {
             fs::write(root.join(file), b"x").unwrap();
         }

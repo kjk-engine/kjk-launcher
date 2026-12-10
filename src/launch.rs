@@ -1,4 +1,5 @@
-//! Starting kjk (and its save editor), and telling whether it runs.
+//! Starting kjk, its save editor and its level editor, and telling whether
+//! one of them runs.
 
 use crate::backup;
 use crate::config::{Config, Paths};
@@ -81,26 +82,12 @@ pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
 /// the saves are backed up; if that fails, kjk is not started.
 pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Started, String> {
     let version = current(paths, config)?;
-    let tag = version.tag.clone();
-    let mut taken = None;
-    if !config.launched.contains(&tag) {
-        if config.backup_before_new_version {
-            taken = backup::create(paths, &format!("before-{tag}"))?;
-            backup::prune(paths, config.keep_backups);
-        }
-        config.launched.push(tag.clone());
-        config.save(paths)?;
-    }
-    let mut env = crate::config::kjk_env();
+    let taken = first_start(paths, config, &version.tag)?;
+    let mut env = game_env(config);
     env.extend(reshade_env());
-    if config.skip_splash {
-        // Passed as an environment variable rather than `--no-splash` so older
-        // kjk versions that predate the flag still start without error.
-        env.push(("KJK_NO_SPLASH", PathBuf::from("1")));
-    }
-    let child = start(&version.dir, &version.exe(), args, &env)?;
+    let child = start(&version.dir, &version.exe(), args, &env, true)?;
     Ok(Started {
-        tag,
+        tag: version.tag,
         backup: taken,
         child,
     })
@@ -109,7 +96,59 @@ pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Start
 pub fn save_editor(paths: &Paths, config: &Config) -> Result<(), String> {
     let version = current(paths, config)?;
     let editor = version.editor().ok_or("this version has no save editor")?;
-    start(&version.dir, &editor, &[], &crate::config::kjk_env()).map(drop)
+    start(
+        &version.dir,
+        &editor,
+        &[],
+        &crate::config::program_env(),
+        false,
+    )
+    .map(drop)
+}
+
+/// Starts the level editor of the current version from its own folder.
+/// Before the version's first start the saves are backed up, as for Play,
+/// because the editor's kjk can write saves and settings. ReShade's
+/// variables are left out. ReShade is for playing, and its loading check
+/// would make it draw over the editor's own window.
+pub fn level_editor(paths: &Paths, config: &mut Config) -> Result<Option<PathBuf>, String> {
+    let version = current(paths, config)?;
+    let program = version
+        .sdk()
+        .ok_or("This version has no level editor installed.")?;
+    let backup = first_start(paths, config, &version.tag)?;
+    let sdk_dir = crate::sdk::folder(&version.dir);
+    start(&sdk_dir, &program, &[], &game_env(config), false)?;
+    Ok(backup)
+}
+
+/// The backup taken before `tag` starts for the first time, when the
+/// player wants one. Marks `tag` as started.
+fn first_start(paths: &Paths, config: &mut Config, tag: &str) -> Result<Option<PathBuf>, String> {
+    if config.launched.iter().any(|started| started == tag) {
+        return Ok(None);
+    }
+    let mut taken = None;
+    if config.backup_before_new_version {
+        taken = backup::create(paths, &format!("before-{tag}"))?;
+        backup::prune(paths, config.keep_backups);
+    }
+    config.launched.push(tag.to_string());
+    config.save(paths)?;
+    Ok(taken)
+}
+
+/// The variables the launcher passes to kjk and its level editor. They are
+/// `config::program_env()`, and `KJK_NO_SPLASH=1` when the player skips the
+/// splash screen.
+fn game_env(config: &Config) -> Vec<(&'static str, PathBuf)> {
+    let mut env = crate::config::program_env();
+    if config.skip_splash {
+        // Passed as an environment variable rather than `--no-splash` so older
+        // kjk versions that predate the flag still start without error.
+        env.push(("KJK_NO_SPLASH", PathBuf::from("1")));
+    }
+    env
 }
 
 fn current(paths: &Paths, config: &Config) -> Result<Installed, String> {
@@ -171,12 +210,15 @@ fn reshade_beside(launcher_dir: &Path) -> Vec<(&'static str, PathBuf)> {
     ]
 }
 
-/// Starts kjk or its save editor with the variables in `env`.
+/// Starts kjk or one of its editors with the variables in `env`, in the
+/// working folder `dir`. With `wait` on macOS, the child that starts an app
+/// lives as long as the app does.
 fn start(
     dir: &Path,
     program: &Path,
     args: &[String],
     env: &[(&'static str, PathBuf)],
+    wait: bool,
 ) -> Result<Child, String> {
     let mut command = if cfg!(target_os = "macos") && install::is_app(program) {
         // A bare program, such as a build the player added from
@@ -185,7 +227,10 @@ fn start(
         // -W waits until the app quits, so the child lives as long as kjk.
         // An app started by `open` gets its variables only through --env.
         let mut open = Command::new("open");
-        open.arg("-W").arg("-n");
+        if wait {
+            open.arg("-W");
+        }
+        open.arg("-n");
         for (name, value) in env {
             open.arg("--env").arg(format!("{name}={}", value.display()));
         }
@@ -204,31 +249,45 @@ fn start(
         .map_err(|e| format!("could not start {}: {e}", program.display()))
 }
 
-/// Whether a version of kjk installed in `install_dir`, or its save editor,
-/// is running. Programs named kjk that run from other folders do not count.
+/// Whether kjk, its save editor or its level editor from a version in
+/// `install_dir` is running. Programs named kjk that run from other folders
+/// do not count.
 pub fn kjk_running(install_dir: &Path) -> bool {
+    runs_from(&running_programs(), install_dir)
+}
+
+/// The programs that run now, by their canonical paths. A path that cannot
+/// be made canonical is kept as the system gave it.
+pub fn running_programs() -> Vec<PathBuf> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let Ok(mut system) = System::new() else {
-        return false;
+        return Vec::new();
     };
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
     );
-    let install_dir = install_dir
-        .canonicalize()
-        .unwrap_or_else(|_| install_dir.to_path_buf());
     system
         .processes()
         .values()
         .filter_map(|process| process.exe())
-        .any(|exe| is_installed_kjk(exe, &install_dir))
+        .map(|exe| exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()))
+        .collect()
 }
 
-/// Whether the program at `exe` is kjk or its save editor from a version
-/// in `install_dir`. On macOS the program is inside `kjk.app` or
-/// `kjk Save Editor.app`.
+/// Whether one of `programs` is kjk, its save editor or its level editor
+/// from `dir` (`is_installed_kjk`). `dir` is made canonical first, as
+/// `running_programs` makes the programs' paths.
+pub fn runs_from(programs: &[PathBuf], dir: &Path) -> bool {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    programs.iter().any(|exe| is_installed_kjk(exe, &dir))
+}
+
+/// Whether the program at `exe` is kjk, its save editor or its level editor
+/// from a version in `install_dir`. On macOS the program is inside
+/// `kjk.app`, `kjk Save Editor.app` or `KJK-SDK.app`. The level editor's own
+/// kjk counts too, because it is named kjk.
 pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
     if !exe.starts_with(install_dir) {
         return false;
@@ -236,10 +295,13 @@ pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
     let stem = exe
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_ascii_lowercase());
-    let named = matches!(stem.as_deref(), Some("kjk" | "kjk-save-editor"));
+    let named = matches!(stem.as_deref(), Some("kjk" | "kjk-save-editor" | "kjk-sdk"));
     let bundled = exe.ancestors().any(|folder| {
         let name = folder.file_name().map(|name| name.to_string_lossy());
-        matches!(name.as_deref(), Some("kjk.app" | "kjk Save Editor.app"))
+        matches!(
+            name.as_deref(),
+            Some("kjk.app" | "kjk Save Editor.app" | "KJK-SDK.app")
+        )
     });
     named || bundled
 }
@@ -289,9 +351,74 @@ mod tests {
             ("/usr/local/bin/kjk", false),
             ("/home/p/kjk/versions/0.19.0/ffmpeg", false),
             ("/home/p/kjk/versions-old/0.19.0/kjk", false),
+            ("/home/p/kjk/versions/0.26.0/sdk/kjk-sdk", true),
+            ("/home/p/kjk/versions/0.26.0/sdk/kjk-sdk.exe", true),
+            ("/home/p/kjk/versions/0.26.0/sdk/kjk", true),
+            (
+                "/home/p/kjk/versions/0.26.0/sdk/KJK-SDK.app/Contents/MacOS/kjk-sdk",
+                true,
+            ),
+            (
+                "/home/p/kjk/versions/0.26.0/sdk/kjk.app/Contents/MacOS/kjk",
+                true,
+            ),
+            ("/home/p/code/kjk/target/release/kjk-sdk", false),
+            (
+                "/home/p/kjk/versions/0.26.0/sdk/data/lights/fittings.toml",
+                false,
+            ),
         ];
         for (exe, expected) in cases {
             assert_eq!(is_installed_kjk(Path::new(exe), install), expected, "{exe}");
+        }
+    }
+
+    /// A program is found under a folder named by a path that is not
+    /// canonical, such as the temporary folder on macOS (`/var` is a link
+    /// to `/private/var`).
+    #[test]
+    fn running_programs_are_matched_by_canonical_paths() {
+        let paths = scratch("canonical");
+        let sdk = paths.versions.join("0.26.0").join("sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let editor = sdk.join("kjk-sdk");
+        std::fs::write(&editor, "").unwrap();
+        let programs = [editor.canonicalize().unwrap()];
+        assert!(runs_from(&programs, &paths.versions));
+        assert!(runs_from(&programs, &sdk));
+        assert!(!runs_from(&programs, &paths.backups));
+    }
+
+    #[test]
+    fn level_editor_needs_an_installed_editor() {
+        let paths = scratch("no-sdk");
+        let dir = paths.versions.join("0.26.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kjk-launcher.json"), r#"{"tag":"v0.26.0"}"#).unwrap();
+        let mut config = Config {
+            current: Some("v0.26.0".into()),
+            ..Config::default()
+        };
+        assert_eq!(
+            level_editor(&paths, &mut config),
+            Err("This version has no level editor installed.".to_string())
+        );
+        assert!(config.launched.is_empty());
+    }
+
+    #[test]
+    fn programs_get_the_folder_variables_but_not_reshade() {
+        for skip_splash in [false, true] {
+            let config = Config {
+                skip_splash,
+                ..Config::default()
+            };
+            let env = game_env(&config);
+            assert!(env.iter().all(|(name, _)| !name.starts_with("RESHADE")));
+            assert_eq!(
+                env.iter().any(|(name, _)| *name == "KJK_NO_SPLASH"),
+                skip_splash
+            );
         }
     }
 

@@ -32,6 +32,10 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
 - Before a version starts for the first time, the launcher makes a backup of
   kjk's saves and settings. A newer version can change a save so that an
   older version cannot read it. Settings lists the backups and restores one.
+- The launcher can also install the level editor, KJK-SDK, for a version of
+  kjk that comes with one. The level editor is an optional download for
+  modders. It is installed in a folder of its own inside that version's
+  folder, and it has its own copy of kjk for testing levels.
 - Each download is checked against the release's `SHA256SUMS` before it is
   unpacked.
 - When a new version of the launcher is out, the bottom of the window says
@@ -89,6 +93,40 @@ again. If that fails, the lighting installed before keeps working.
 `kjk-launcher-cli lighting` shows the state, and
 `kjk-launcher-cli lighting download k1` and `lighting remove k1` do the same as
 the buttons.
+
+## Level editor
+
+KJK-SDK is kjk's level editor. It changes an area of KOTOR or KOTOR II, or
+makes a new map from the games' rooms. It is a preview.
+
+The Settings page has a "Level editor" section for the selected version.
+"Install the level editor" downloads the release's KJK-SDK package for your
+computer and checks it against the release's `SHA256SUMS`. The launcher
+unpacks it into the `sdk` folder inside the version's folder, such as
+`versions\0.26.0\sdk\`. The package has its own `kjk`, which has commands for
+the level editor that the player's `kjk` does not have. The level editor
+starts that `kjk` when you play, bake or audit a level.
+
+Once the level editor is installed, the Play page has an "Open the level
+editor" button. After an update of kjk, the Play page offers to install the
+level editor for the new version. The launcher never installs it without a
+click.
+
+"Remove" in the Level editor section deletes the level editor of the selected
+version. Uninstalling a version deletes its level editor too. Neither deletes
+your projects. The level editor keeps them in the `projects` folder of the kjk
+folder, or in the folder that `KJK_PROJECTS` names. Backups do not include
+projects.
+
+The launcher does not uninstall a version, delete it with "Delete older
+versions", or move it to another install folder while kjk, the save editor or
+the level editor of that version runs.
+
+Releases of kjk from before the level editor have no KJK-SDK package, and the
+section says so.
+
+`kjk-launcher-cli sdk` shows the state. `sdk install`, `sdk remove` and
+`sdk start` do the same as the buttons.
 
 ## Steam play time
 
@@ -162,6 +200,8 @@ Windows, `~/Library/Application Support/kjk` on macOS and
 | kjk's saves, settings and logs | `saves\`, `settings.json` and kjk's own files. `KJK_SAVES` and `KJK_SETTINGS` are honoured, as kjk honours them. |
 | Backups | `backups\` |
 | Installed versions | `versions\`, one folder per version, such as `versions\0.19.0\`. Settings has a button to choose another install folder. |
+| The level editor | `versions\<version>\sdk\`, inside the version's folder |
+| Level editor projects | `projects\`. `KJK_PROJECTS` is honoured, as the level editor honours it. Bakes are in `light-kinds\`. |
 | The launcher's settings, release lists and downloads | `launcher\` |
 | The launcher's log | `launcher\logs\launcher.log`, and the one before it in `launcher.old.log` |
 
@@ -199,6 +239,7 @@ Point these variables at scratch folders before a test run:
 | `KJK_HOME` | The kjk folder. The "Move" button is off while it is set. |
 | `KJK_SETTINGS` | kjk's settings file. |
 | `KJK_SAVES` | kjk's saves folder. |
+| `KJK_PROJECTS` | The level editor's projects. The launcher only opens this folder. |
 | `KJK_LIGHTING_SOURCE=<folder>` | The new lighting comes from this folder instead of the `lighting-` releases. |
 | `KJK_LAUNCHER_OFFLINE=1` | The launcher acts as if GitHub could not be reached. |
 | `KJK_LAUNCHER_SHOT=<file.png>` | The launcher saves a picture of its window and closes. |

@@ -15,6 +15,9 @@ enum Line {
 
 type Question = (&'static str, Vec<Line>, &'static str, Option<&'static str>);
 
+/// In place of "Your saves are not touched." when a level editor is deleted.
+const SAVES_AND_PROJECTS: &str = "Your saves and your level editor projects are not touched.";
+
 fn say(words: impl Into<String>) -> Line {
     Line::Say(words.into())
 }
@@ -34,27 +37,28 @@ impl Ready {
                     say("The saves and settings of kjk are replaced with those in this backup."),
                     Line::Path(backup.file_name().unwrap_or_default().to_string_lossy().into()),
                     say("The launcher backs up the present ones first."),
-                    say("Close kjk before you restore."),
+                    say("Close kjk, the save editor and the level editor before you restore."),
                 ],
                 "Restore",
                 None,
             ),
             Confirm::Uninstall(tag) => {
-                let freed = self
-                    .installed
-                    .iter()
-                    .find(|i| &i.tag == tag)
+                let version = self.installed.iter().find(|i| &i.tag == tag);
+                let freed = version
                     .and_then(|i| self.sizes.get(&i.dir))
                     .copied()
                     .unwrap_or(0);
-                let mut text = vec![
-                    say(format!(
-                        "{} is deleted from this computer. It frees {}.",
-                        release_menu::title(tag),
-                        size(freed)
-                    )),
-                    say("Your saves are not touched."),
-                ];
+                let mut text = vec![say(format!(
+                    "{} is deleted from this computer. It frees {}.",
+                    release_menu::title(tag),
+                    size(freed)
+                ))];
+                if version.is_some_and(|i| i.sdk().is_some()) {
+                    text.push(say("The level editor for this version is deleted with it."));
+                    text.push(say(SAVES_AND_PROJECTS));
+                } else {
+                    text.push(say("Your saves are not touched."));
+                }
                 if self.config.current.as_deref() == Some(tag.as_str()) {
                     text.push(match self.installed.iter().find(|i| &i.tag != tag) {
                         Some(next) => say(format!("Play then starts {}.", release_menu::title(&next.tag))),
@@ -75,7 +79,17 @@ impl Ready {
                 if let Some(current) = &self.config.current {
                     text.push(say(format!("{} stays installed.", release_menu::title(current))));
                 }
-                text.push(say("Your saves are not touched."));
+                match older.iter().filter(|i| i.sdk().is_some()).count() {
+                    0 => text.push(say("Your saves are not touched.")),
+                    with_sdk => {
+                        text.push(say(if with_sdk == 1 {
+                            "One of these versions has the level editor. It is deleted with its version.".to_string()
+                        } else {
+                            format!("{with_sdk} of these versions have the level editor. Each one is deleted with its version.")
+                        }));
+                        text.push(say(SAVES_AND_PROJECTS));
+                    }
+                }
                 ("Delete older versions", text, "Delete", None)
             }
             Confirm::UseOlder(tag) => (
@@ -113,8 +127,8 @@ impl Ready {
                         path(&from),
                         Line::Label("To"),
                         path(to),
-                        say("Saves, settings, logs, backups and installed versions move with it."),
-                        say("Close kjk before you move its folder."),
+                        say("Saves, settings, logs, backups, level editor projects and installed versions move with it."),
+                        say("Close kjk, the save editor and the level editor before you move the kjk folder."),
                     ],
                     "Move",
                     None,
@@ -129,6 +143,30 @@ impl Ready {
                 "Use this folder",
                 None,
             ),
+            Confirm::RemoveSdk(tag) => {
+                let title = release_menu::title(tag);
+                let freed = self
+                    .installed
+                    .iter()
+                    .find(|i| &i.tag == tag)
+                    .and_then(|i| self.sdk_sizes.get(&i.dir))
+                    .copied()
+                    .unwrap_or(0);
+                (
+                    "Remove the level editor",
+                    vec![
+                        say(format!(
+                            "The level editor for {title} is deleted from this computer. It frees {}.",
+                            size(freed)
+                        )),
+                        say(format!("{title} stays installed.")),
+                        say("Your level editor projects are not touched."),
+                        say("Close the level editor before you remove it."),
+                    ],
+                    "Remove",
+                    None,
+                )
+            }
         }
     }
 
@@ -203,7 +241,7 @@ impl Ready {
             Confirm::DeleteOlder => {
                 let removed = install::delete_older(&self.paths, &self.config);
                 self.notice = Some(Notice::Info(match removed.len() {
-                    0 => "No version was deleted. Close kjk and try again.".to_string(),
+                    0 => "No version was deleted. Close kjk, the save editor and the level editor, then try again.".to_string(),
                     1 => "Deleted 1 older version.".to_string(),
                     n => format!("Deleted {n} older versions."),
                 }));
@@ -216,6 +254,7 @@ impl Ready {
             // Started above.
             Confirm::MoveKjk(_) => {}
             Confirm::UseKjk(to) => self.use_kjk_folder(to),
+            Confirm::RemoveSdk(tag) => self.remove_sdk(&tag),
             Confirm::ChangeFolder(dir) => {
                 if yes {
                     self.start_move(ctx, dir);
