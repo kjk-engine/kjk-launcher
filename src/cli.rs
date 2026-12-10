@@ -5,7 +5,9 @@ use crate::config::{Config, Paths};
 use crate::github::{self, Release};
 use crate::install::{self, Progress};
 use crate::launch;
+use crate::sdk::{self, Offer};
 use crate::size::size;
+use crate::versions::title;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +22,10 @@ kjk-launcher-cli <command>
   uninstall <tag>     delete an installed version
   folder [path]       show the install folder, or move the installs to another one
   play [-- args]      start the current version, passing args to kjk
+  sdk                 whether the current version has the level editor, and whether it is installed
+  sdk install [tag]   download and install the level editor of an installed version (the current one by default)
+  sdk remove [tag]    delete the level editor of an installed version (the current one by default)
+  sdk start           start the level editor of the current version
   backup              back up kjk's saves and settings now
   backups             list backups
   restore <file>      put a backup's saves and settings back
@@ -41,14 +47,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         "status" | "check" => status(&paths, &config),
         "list" => list(&paths, &config),
         "install" => {
-            let releases = github::fetch(&paths);
-            if let Some(problem) = &releases.problem {
-                eprintln!("note: {problem}; using the last list seen");
-            }
-            let installable = github::installable(&releases.list, true);
+            let releases = releases_noting(&paths);
+            let installable = github::installable(&releases, true);
             let release = match arg {
                 Some(tag) => installable.into_iter().find(|r| r.tag_name == tag),
-                None => github::newest(&github::installable(&releases.list, config.prereleases)),
+                None => github::newest(&github::installable(&releases, config.prereleases)),
             }
             .ok_or("no such release for this computer")?
             .clone();
@@ -61,10 +64,19 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            let installed = install_with_progress(&paths, &release)?;
+            let installed = {
+                let paths = paths.clone();
+                with_progress(move |progress| install::install(&paths, &release, progress))?
+            };
             config.current = Some(installed.tag.clone());
             config.save(&paths)?;
             println!("installed {} in {}", installed.tag, installed.dir.display());
+            let has_sdk = releases
+                .iter()
+                .any(|r| r.tag_name == installed.tag && r.sdk_package().is_some());
+            if config.level_editor && has_sdk {
+                println!("The level editor for this version is not installed. Run kjk-launcher-cli sdk install to add it.");
+            }
             Ok(())
         }
         "use" => {
@@ -172,6 +184,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             config.save(&paths)
         }
         "lighting" => lighting(&paths, &config, arg, args.get(2).map(String::as_str)),
+        "sdk" => level_editor(&paths, &mut config, arg, args.get(2).map(String::as_str)),
         _ => {
             print!("{HELP}");
             Ok(())
@@ -204,6 +217,12 @@ fn status(paths: &Paths, config: &Config) -> Result<(), String> {
             version.tag,
             version.dir.display()
         );
+        if version.sdk().is_some() {
+            println!(
+                "    with the level editor in {}",
+                sdk::folder(&version.dir).display()
+            );
+        }
     }
     let releases = github::fetch(paths);
     if let Some(problem) = &releases.problem {
@@ -238,12 +257,9 @@ fn status(paths: &Paths, config: &Config) -> Result<(), String> {
 }
 
 fn list(paths: &Paths, config: &Config) -> Result<(), String> {
-    let releases = github::fetch(paths);
-    if let Some(problem) = &releases.problem {
-        eprintln!("note: {problem}; using the last list seen");
-    }
+    let releases = releases_noting(paths);
     let installed = install::installed(paths);
-    for release in github::installable(&releases.list, config.prereleases) {
+    for release in github::installable(&releases, config.prereleases) {
         let mut marks = Vec::new();
         if release.prerelease {
             marks.push("pre-release");
@@ -253,6 +269,9 @@ fn list(paths: &Paths, config: &Config) -> Result<(), String> {
         }
         if config.current.as_deref() == Some(release.tag_name.as_str()) {
             marks.push("current");
+        }
+        if release.sdk_package().is_some() {
+            marks.push("level editor");
         }
         println!(
             "{:<45} {}  {}",
@@ -288,11 +307,7 @@ fn lighting(
         if lighting::source().is_some() {
             return Vec::new();
         }
-        let releases = github::fetch(paths);
-        if let Some(problem) = &releases.problem {
-            eprintln!("note: {problem}; using the last list seen");
-        }
-        releases.list
+        releases_noting(paths)
     };
     match verb {
         None | Some("status") => {
@@ -369,22 +384,18 @@ fn lighting(
                     return Ok(());
                 }
             }
-            let progress = Arc::new(Progress::default());
-            let worker = {
-                let (kjk, downloads, progress) =
-                    (kjk.clone(), paths.downloads.clone(), progress.clone());
-                std::thread::spawn(move || lighting::download(&kjk, &offers, &downloads, &progress))
-            };
-            watch(&progress, || worker.is_finished());
-            let outcome = worker
-                .join()
-                .map_err(|_| "the download stopped unexpectedly".to_string())?
-                .map_err(|e| {
-                    format!(
-                        "The new lighting for {} was not installed. {e}",
-                        game.name()
-                    )
-                })?;
+            let outcome = {
+                let (kjk, downloads) = (kjk.clone(), paths.downloads.clone());
+                with_progress(move |progress| {
+                    lighting::download(&kjk, &offers, &downloads, progress)
+                })
+            }
+            .map_err(|e| {
+                format!(
+                    "The new lighting for {} was not installed. {e}",
+                    game.name()
+                )
+            })?;
             match outcome {
                 Outcome::Installed { areas, check } => {
                     println!(
@@ -455,14 +466,133 @@ fn watch(progress: &Progress, finished: impl Fn() -> bool) {
     eprintln!();
 }
 
-fn install_with_progress(paths: &Paths, release: &Release) -> Result<install::Installed, String> {
+/// Runs `work` on a thread and prints its progress until it ends.
+fn with_progress<T: Send + 'static>(
+    work: impl FnOnce(&Progress) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let progress = Arc::new(Progress::default());
     let worker = {
-        let (paths, release, progress) = (paths.clone(), release.clone(), progress.clone());
-        std::thread::spawn(move || install::install(&paths, &release, &progress))
+        let progress = progress.clone();
+        std::thread::spawn(move || work(&progress))
     };
     watch(&progress, || worker.is_finished());
     worker
         .join()
-        .map_err(|_| "the installer stopped unexpectedly".to_string())?
+        .map_err(|_| "the download stopped unexpectedly".to_string())?
+}
+
+/// kjk's releases from GitHub, or the last list seen when GitHub cannot be
+/// asked (with a note that says why).
+fn releases_noting(paths: &Paths) -> Vec<Release> {
+    let releases = github::fetch(paths);
+    if let Some(problem) = &releases.problem {
+        eprintln!("note: {problem}; using the last list seen");
+    }
+    releases.list
+}
+
+/// What `sdk` was asked to do.
+enum SdkVerb {
+    Status,
+    Install,
+    Remove,
+    Start,
+}
+
+/// `sdk [install|remove|start] [tag]`: the level editor of an installed
+/// version, the current one when no tag is given.
+fn level_editor(
+    paths: &Paths,
+    config: &mut Config,
+    verb: Option<&str>,
+    tag: Option<&str>,
+) -> Result<(), String> {
+    let verb = match verb {
+        None | Some("status") => SdkVerb::Status,
+        Some("install") => SdkVerb::Install,
+        Some("remove") => SdkVerb::Remove,
+        Some("start") => SdkVerb::Start,
+        Some(other) => return Err(format!("sdk {other}? Use install, remove or start.")),
+    };
+    if matches!(verb, SdkVerb::Start) && tag.is_some() {
+        return Err("sdk start starts the level editor of the current version. Choose the version with use <tag> first.".into());
+    }
+    let tag = tag
+        .or(config.current.as_deref())
+        .ok_or("no version is installed")?
+        .to_string();
+    let version = install::find(paths, &tag).ok_or_else(|| format!("{tag} is not installed"))?;
+    let name = title(&tag);
+    let installed_in = |folder: &std::path::Path| {
+        format!(
+            "The level editor for {name} is installed in {}.",
+            folder.display()
+        )
+    };
+    let unlisted = || {
+        format!("GitHub does not list {name}, so the launcher cannot tell whether it has a level editor.")
+    };
+    match verb {
+        SdkVerb::Status => {
+            let releases = releases_noting(paths);
+            match sdk::offer(&version, &releases, config.prereleases) {
+                Offer::Installed => println!("{}", installed_in(&sdk::folder(&version.dir))),
+                Offer::Download(_, asset) => println!(
+                    "The level editor for {name} is not installed. It is {} ({}).",
+                    sdk::download(asset),
+                    asset.name
+                ),
+                Offer::None { newer } => {
+                    let newer = newer
+                        .map(|r| format!(" {} has one.", title(&r.tag_name)))
+                        .unwrap_or_default();
+                    println!("{name} has no level editor for this computer.{newer}");
+                }
+                Offer::Unlisted => println!("{}", unlisted()),
+                Offer::OwnBuild => println!(
+                    "{name} is a build you added yourself. {}",
+                    sdk::ONLY_RELEASES
+                ),
+            }
+        }
+        SdkVerb::Install => {
+            if version.is_own() {
+                return Err(sdk::ONLY_RELEASES.into());
+            }
+            if version.sdk().is_some() {
+                println!("The level editor for {name} is already installed.");
+                return Ok(());
+            }
+            let releases = releases_noting(paths);
+            let release = sdk::release_of(&version, &releases)
+                .ok_or_else(unlisted)?
+                .clone();
+            let downloads = paths.downloads.clone();
+            let folder = with_progress(move |progress| {
+                sdk::install(&version, &release, &downloads, progress)
+            })
+            .map_err(|e| sdk::not_installed(&tag, &e))?;
+            config.level_editor = true;
+            config.save(paths)?;
+            println!("{}", installed_in(&folder));
+        }
+        SdkVerb::Remove => {
+            if sdk::remove(&version)? {
+                if !sdk::any_installed(paths) {
+                    config.level_editor = false;
+                    config.save(paths)?;
+                }
+                println!("{}", sdk::removed(&tag));
+            } else {
+                println!("{}", sdk::nothing_to_remove(&tag));
+            }
+        }
+        SdkVerb::Start => {
+            if let Some(backup) = launch::level_editor(paths, config)? {
+                println!("backed up the saves to {}", backup.display());
+            }
+            println!("Started the level editor of {name}.");
+        }
+    }
+    Ok(())
 }

@@ -259,23 +259,12 @@ impl Ready {
         }
         self.clear_error();
         self.lighting_done.remove(game.key());
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let kjk = current.binary();
         let downloads = self.paths.downloads.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = light::download(&kjk, &offers, &downloads, &worker);
-            let _ = tx.send(Outcome::Lighting { game, result });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title: format!("Downloading the new lighting for {}", game.name()),
-            progress,
-            cancellable: true,
-            items: false,
-            done: rx,
+        let title = format!("Downloading the new lighting for {}", game.name());
+        self.spawn_job(ctx, title, true, move |progress| Outcome::Lighting {
+            game,
+            result: light::download(&kjk, &offers, &downloads, progress),
         });
     }
 
@@ -317,9 +306,9 @@ impl Ready {
                         light::matching_words(check)
                     ))),
                     Ok(_) => None,
-                    Err(e) if e == light::CANCELLED => Some(Notice::Info(
-                        "The download was cancelled. Nothing was installed.".into(),
-                    )),
+                    Err(e) if e == light::CANCELLED => {
+                        Some(Notice::Info(DOWNLOAD_CANCELLED.into()))
+                    }
                     Err(e) => Some(Notice::Error(format!(
                         "The new lighting for {} was not installed. {e}",
                         game.name()

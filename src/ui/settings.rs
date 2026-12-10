@@ -46,6 +46,7 @@ impl Ready {
         ui.add_space(theme::SPACE_6);
 
         self.lighting_section(ui, ctx);
+        self.sdk_section(ui, ctx);
 
         widgets::section_label(ui, "Startup");
         changed |= widgets::checkbox(
@@ -185,7 +186,7 @@ impl Ready {
                     widgets::wrapped_mono(ui, &dir.display().to_string(), theme::INK_MUTED);
                     widgets::muted(
                         ui,
-                        "Saves, settings, logs, backups and installed versions are in this folder.",
+                        "Saves, settings, logs, backups, level editor projects and installed versions are in this folder.",
                     );
                     if default.is_some() {
                         widgets::muted(

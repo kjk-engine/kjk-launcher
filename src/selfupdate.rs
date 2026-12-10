@@ -3,7 +3,7 @@
 //! to the running program, and swapped in: each old file is renamed to
 //! `<name>.old` first, and the new launcher deletes those when it starts.
 
-use crate::github::{self, Release};
+use crate::github::{self, Kind, Release};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +13,7 @@ use std::process::Command;
 /// variable KJK_LAUNCHER_SELF_PRERELEASE=1 (used for the Windows check).
 pub fn offer(list: &[Release], prereleases: bool) -> Option<&Release> {
     let running = github::semver(env!("CARGO_PKG_VERSION"))?;
-    github::installable(list, prereleases)
+    github::installable_as(list, prereleases, Kind::Launcher)
         .into_iter()
         .filter(|r| github::semver(&r.tag_name).is_some_and(|v| v > running))
         .max_by_key(|r| github::semver(&r.tag_name))
@@ -130,7 +130,7 @@ pub fn update(
     if staged.exists() {
         fs::remove_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     }
-    let done = crate::install::fetch_package(release, downloads, &staged, progress)
+    let done = crate::install::fetch_package(release, Kind::Launcher, downloads, &staged, progress)
         .and_then(|()| swap(&home, &staged))
         .and_then(|()| restart(&home));
     let _ = fs::remove_dir_all(&staged);

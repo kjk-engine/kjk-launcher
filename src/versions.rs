@@ -134,25 +134,8 @@ pub fn shown_tag(tag: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::{package_suffix, Asset};
+    use crate::github::fixtures::release;
     use std::path::PathBuf;
-
-    fn release(tag: &str, published: &str, prerelease: bool) -> Release {
-        Release {
-            tag_name: tag.into(),
-            name: None,
-            body: None,
-            prerelease,
-            draft: false,
-            published_at: Some(published.into()),
-            html_url: String::new(),
-            assets: vec![Asset {
-                name: format!("kjk-{tag}{}", package_suffix()),
-                browser_download_url: String::new(),
-                size: 0,
-            }],
-        }
-    }
 
     fn installed(tag: &str) -> Installed {
         Installed {

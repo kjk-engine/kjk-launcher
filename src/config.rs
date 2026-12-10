@@ -35,6 +35,10 @@ pub struct Config {
     pub launched: Vec<String>,
     /// Skip kjk's startup splash screen (`KJK_NO_SPLASH=1`).
     pub skip_splash: bool,
+    /// The player installed the level editor and has not removed the last
+    /// one since. The Play page then offers it for each new version. It is
+    /// never installed by itself.
+    pub level_editor: bool,
 }
 
 impl Default for Config {
@@ -50,6 +54,7 @@ impl Default for Config {
             keep_backups: 10,
             launched: Vec::new(),
             skip_splash: false,
+            level_editor: false,
         }
     }
 }
@@ -223,6 +228,18 @@ impl Paths {
             .map(PathBuf::from)
             .or_else(|| self.kjk_data.as_ref().map(|dir| dir.join("settings.json")))
     }
+
+    /// The level editor's projects: `KJK_PROJECTS`, else `projects` in kjk's
+    /// folder (as the level editor finds them).
+    pub fn projects(&self) -> Option<PathBuf> {
+        projects_in(var("KJK_PROJECTS"), self.kjk_data.as_deref())
+    }
+}
+
+/// The projects folder from `KJK_PROJECTS` (`set`) and kjk's folder.
+fn projects_in(set: Option<String>, kjk: Option<&Path>) -> Option<PathBuf> {
+    set.map(PathBuf::from)
+        .or_else(|| kjk.map(|dir| dir.join("projects")))
 }
 
 fn var(name: &str) -> Option<String> {
@@ -299,6 +316,34 @@ pub fn kjk_env() -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
+/// The variables that tell kjk and its level editor where kjk's files are.
+const FOLDER_VARIABLES: [&str; 5] = [
+    "KJK_HOME",
+    "KJK_SAVES",
+    "KJK_SETTINGS",
+    "KJK_PROJECTS",
+    "KJK_LIGHT_DATA",
+];
+
+/// The variables the launcher passes to every program of a version. They
+/// are `kjk_env()`, and each of `FOLDER_VARIABLES` that is set for the
+/// launcher itself. A program the
+/// launcher starts inherits the launcher's variables, but an app that
+/// `open` starts on macOS does not, so these are passed on by name.
+pub fn program_env() -> Vec<(&'static str, PathBuf)> {
+    let mut env = kjk_env();
+    env.extend(set_by(var));
+    env
+}
+
+/// The variables of `FOLDER_VARIABLES` that `lookup` finds set.
+fn set_by(lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, PathBuf)> {
+    FOLDER_VARIABLES
+        .into_iter()
+        .filter_map(|name| lookup(name).map(|value| (name, PathBuf::from(value))))
+        .collect()
+}
+
 /// Writes through a temporary file, so a crash never leaves half a file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
@@ -371,6 +416,47 @@ mod tests {
         assert!(config.pinned);
         assert!(!save);
         assert_eq!(fs::read_to_string(&paths.config_file).unwrap(), theirs);
+    }
+
+    #[test]
+    fn projects_folder() {
+        let kjk = PathBuf::from("/home/p/kjk");
+        let cases = [
+            (Some("/work/projects"), Some(&kjk), Some("/work/projects")),
+            (None, Some(&kjk), Some("/home/p/kjk/projects")),
+            (None, None, None),
+        ];
+        for (set, folder, expected) in cases {
+            assert_eq!(
+                projects_in(set.map(String::from), folder.map(PathBuf::as_path)),
+                expected.map(PathBuf::from),
+                "{set:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_variables_are_passed_on_when_set() {
+        let set = |name: &str| (name == "KJK_PROJECTS").then(|| "/work/projects".to_string());
+        assert_eq!(
+            set_by(set),
+            vec![("KJK_PROJECTS", PathBuf::from("/work/projects"))]
+        );
+        assert_eq!(set_by(|_| None), Vec::new());
+    }
+
+    #[test]
+    fn reads_a_0_6_0_config() {
+        let config: Config =
+            serde_json::from_str(r#"{"current":"v0.25.0","skip_splash":true}"#).unwrap();
+        assert!(config.skip_splash);
+        assert!(!config.level_editor);
+        let wanted = Config {
+            level_editor: true,
+            ..Config::default()
+        };
+        let again: Config = serde_json::from_str(&serde_json::to_string(&wanted).unwrap()).unwrap();
+        assert!(again.level_editor);
     }
 
     #[test]
