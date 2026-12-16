@@ -9,6 +9,7 @@ pub enum Status {
     Ok,
     Warn,
     Error,
+    Muted,
 }
 
 impl Status {
@@ -17,6 +18,7 @@ impl Status {
             Status::Ok => theme::OK,
             Status::Warn => theme::WARN,
             Status::Error => theme::ERROR,
+            Status::Muted => theme::INK_FAINT,
         }
     }
 }
