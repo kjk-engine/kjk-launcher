@@ -64,7 +64,7 @@ impl Game {
             (Game::K1, _) => "kjk needs KOTOR for the campaign.",
             (Game::Tsl, _) => "kjk needs KOTOR II for the look of its screens.",
             (Game::Ja, true) => {
-                "Optional. Unlocks real-time combat, lightsabers and the Force. Without it, kjk plays Classic KOTOR."
+                "kjk uses Jedi Academy for real-time combat. Without it, kjk plays in Classic KOTOR mode."
             }
             (Game::Ja, false) => "kjk needs Jedi Academy for movement, lightsabers and the Force.",
         }
@@ -151,18 +151,16 @@ pub fn blocked_by(report: Option<&Report>) -> Option<Game> {
     })
 }
 
-/// Whether every required game is found, so Play is not blocked.
+/// Whether the "Setup" section can be one line. Every required game must be
+/// found, so Play is not blocked. No game's folder may be refused, an
+/// optional game's included, so that the player still sees why kjk refused
+/// a folder they chose.
 pub fn all_ready(report: &Report) -> bool {
-    blocked_by(Some(report)).is_none()
-}
-
-/// Whether any game (including an optional one) was explicitly refused, so the
-/// Setup details stay expanded and show the error instead of collapsing away.
-pub fn any_refused(report: &Report) -> bool {
-    report
+    let refused = report
         .games
         .iter()
-        .any(|(_, status)| matches!(status, GameStatus::Refused { .. }))
+        .any(|(_, status)| matches!(status, GameStatus::Refused { .. }));
+    blocked_by(Some(report)).is_none() && !refused
 }
 
 #[cfg(test)]
@@ -291,7 +289,6 @@ mod tests {
             status_word(&GameStatus::Missing, true),
             (Status::Muted, "Optional")
         );
-        assert!(!any_refused(&r));
 
         let refused_ja = Report {
             games: vec![
@@ -307,8 +304,9 @@ mod tests {
             ],
             optional: vec![Game::Ja],
         };
+        // A refused Jedi Academy folder does not stop Play, but the "Setup"
+        // section stays open so the player sees why kjk refused it.
         assert_eq!(blocked_by(Some(&refused_ja)), None);
-        assert!(all_ready(&refused_ja));
-        assert!(any_refused(&refused_ja));
+        assert!(!all_ready(&refused_ja));
     }
 }
