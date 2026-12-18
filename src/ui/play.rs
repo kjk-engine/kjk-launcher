@@ -215,29 +215,43 @@ impl Ready {
             ));
             return;
         };
-        if kjk_report::all_ready(report) && !self.show_details {
+        let can_collapse = kjk_report::all_ready(report) && !kjk_report::any_refused(report);
+        if can_collapse && !self.show_details {
+            let ja_missing = report.is_optional(Game::Ja)
+                && !matches!(report.status(Game::Ja), Some(GameStatus::Found { .. }));
+            let label = if ja_missing {
+                "Ready to play (Classic KOTOR)"
+            } else {
+                "Ready to play"
+            };
             ui.horizontal(|ui| {
-                widgets::status(ui, Status::Ok, "Ready to play");
+                widgets::status(ui, Status::Ok, label);
                 if widgets::text_button(ui, "Show details").clicked() {
                     self.show_details = true;
                 }
             });
             return;
         }
-        if kjk_report::all_ready(report) && widgets::text_button(ui, "Hide details").clicked() {
+        if can_collapse && widgets::text_button(ui, "Hide details").clicked() {
             self.show_details = false;
         }
         for game in Game::ALL {
             widgets::hairline(ui);
             let status = report.status(game).cloned().unwrap_or(GameStatus::Missing);
-            self.game_row(ui, game, &status);
+            self.game_row(ui, game, &status, report.is_optional(game));
         }
         widgets::hairline(ui);
     }
 
     /// One game's row: its name, its folder or why kjk needs it, its status
     /// and a button to choose the folder.
-    pub(super) fn game_row(&mut self, ui: &mut egui::Ui, game: Game, status: &GameStatus) {
+    pub(super) fn game_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        game: Game,
+        status: &GameStatus,
+        optional: bool,
+    ) {
         let found = matches!(status, GameStatus::Found { .. });
         let label = if found {
             "Change folder"
@@ -246,15 +260,20 @@ impl Ready {
         };
         let checking = self.folder_check.as_ref().map(|check| check.game);
         let (mut pick, mut typed) = (false, false);
+        let title = if optional {
+            format!("{} (Optional)", game.name())
+        } else {
+            game.name().to_string()
+        };
         widgets::row(
             ui,
             |ui| {
-                ui.label(widgets::text(game.name(), Text::Heading, theme::INK));
+                ui.label(widgets::text(title, Text::Heading, theme::INK));
                 match status {
                     GameStatus::Found { path, .. } | GameStatus::Refused { path, .. } => {
                         widgets::wrapped_mono(ui, &path.display().to_string(), theme::INK_MUTED);
                     }
-                    GameStatus::Missing => widgets::muted(ui, game.needed_for()),
+                    GameStatus::Missing => widgets::muted(ui, game.needed_for(optional)),
                 }
                 let why = match status {
                     GameStatus::Refused { why, .. } => Some(why.clone()),
@@ -270,7 +289,7 @@ impl Ready {
                 if checking == Some(game) {
                     ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
                 } else {
-                    let (dot, word) = kjk_report::status_word(status);
+                    let (dot, word) = kjk_report::status_word(status, optional);
                     widgets::status(ui, dot, word);
                 }
             },

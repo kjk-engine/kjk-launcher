@@ -57,12 +57,16 @@ impl Game {
         }
     }
 
-    /// Why kjk needs the game, shown when it is not found.
-    pub fn needed_for(self) -> &'static str {
-        match self {
-            Game::K1 => "kjk needs KOTOR for the campaign.",
-            Game::Tsl => "kjk needs KOTOR II for the look of its screens.",
-            Game::Ja => "kjk needs Jedi Academy for movement, lightsabers and the Force.",
+    /// Why kjk uses the game, adjusted when the selected kjk version marks it
+    /// optional (`"optional": true` in `kjk installs --json`).
+    pub fn needed_for(self, optional: bool) -> &'static str {
+        match (self, optional) {
+            (Game::K1, _) => "kjk needs KOTOR for the campaign.",
+            (Game::Tsl, _) => "kjk needs KOTOR II for the look of its screens.",
+            (Game::Ja, true) => {
+                "Optional. Unlocks real-time combat, lightsabers and the Force. Without it, kjk plays Classic KOTOR."
+            }
+            (Game::Ja, false) => "kjk needs Jedi Academy for movement, lightsabers and the Force.",
         }
     }
 }
@@ -70,11 +74,18 @@ impl Game {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub games: Vec<(Game, GameStatus)>,
+    /// Games marked `"optional": true` by the selected kjk version.
+    pub optional: Vec<Game>,
 }
 
 impl Report {
     pub fn status(&self, game: Game) -> Option<&GameStatus> {
         self.games.iter().find(|(g, _)| *g == game).map(|(_, s)| s)
+    }
+
+    /// Whether the selected kjk version treats `game` as optional.
+    pub fn is_optional(&self, game: Game) -> bool {
+        self.optional.contains(&game)
     }
 }
 
@@ -84,12 +95,16 @@ pub fn parse(stdout: &str) -> Option<Report> {
         .ok()
         .or_else(|| serde_json::from_str(stdout.trim().lines().last()?).ok())?;
     let mut games = Vec::new();
+    let mut optional = Vec::new();
     for entry in value.get("games")?.as_array()? {
         let game = Game::from_key(entry.get("game")?.as_str()?)?;
         let status = GameStatus::deserialize(entry).ok()?;
+        if entry.get("optional").and_then(|v| v.as_bool()) == Some(true) {
+            optional.push(game);
+        }
         games.push((game, status));
     }
-    Some(Report { games })
+    Some(Report { games, optional })
 }
 
 /// Runs `<kjk> installs --json`. None when the program is older than the
@@ -105,8 +120,9 @@ pub fn check(kjk: &Path, game: Game, folder: &Path) -> Option<GameStatus> {
     parse(&answer)?.status(game).cloned()
 }
 
-/// The status dot and word for a game's row.
-pub fn status_word(status: &GameStatus) -> (Status, &'static str) {
+/// The status dot and word for a game's row, showing a muted "Optional" state
+/// when an optional game is not installed.
+pub fn status_word(status: &GameStatus, optional: bool) -> (Status, &'static str) {
     match status {
         GameStatus::Found {
             source: Source::Steam,
@@ -117,24 +133,36 @@ pub fn status_word(status: &GameStatus) -> (Status, &'static str) {
             ..
         } => (Status::Ok, "Found on GOG"),
         GameStatus::Found { .. } => (Status::Ok, "Found"),
+        GameStatus::Missing if optional => (Status::Muted, "Optional"),
         GameStatus::Missing => (Status::Warn, "Not found"),
         GameStatus::Refused { .. } => (Status::Error, "Not usable"),
     }
 }
 
-/// The first game that stops Play: one that is missing or refused. `None`
-/// when every game is found, and when there is no report, because the
-/// launcher then does not know.
+/// The first required game that stops Play: one that is missing or refused.
+/// Games marked `"optional": true` by kjk never block Play. `None` when every
+/// required game is found, and when there is no report, because the launcher
+/// then does not know.
 pub fn blocked_by(report: Option<&Report>) -> Option<Game> {
     let report = report?;
-    Game::ALL
-        .into_iter()
-        .find(|game| !matches!(report.status(*game), Some(GameStatus::Found { .. })))
+    Game::ALL.into_iter().find(|game| {
+        !report.is_optional(*game)
+            && !matches!(report.status(*game), Some(GameStatus::Found { .. }))
+    })
 }
 
-/// Whether every game is found, so the "Setup" section can be one line.
+/// Whether every required game is found, so Play is not blocked.
 pub fn all_ready(report: &Report) -> bool {
     blocked_by(Some(report)).is_none()
+}
+
+/// Whether any game (including an optional one) was explicitly refused, so the
+/// Setup details stay expanded and show the error instead of collapsing away.
+pub fn any_refused(report: &Report) -> bool {
+    report
+        .games
+        .iter()
+        .any(|(_, status)| matches!(status, GameStatus::Refused { .. }))
 }
 
 #[cfg(test)]
@@ -157,7 +185,10 @@ mod tests {
     }
 
     fn report(games: Vec<(Game, GameStatus)>) -> Report {
-        Report { games }
+        Report {
+            games,
+            optional: Vec::new(),
+        }
     }
 
     #[test]
@@ -240,5 +271,44 @@ mod tests {
         ]);
         assert!(all_ready(&all));
         assert!(!all_ready(&missing));
+    }
+
+    #[test]
+    fn optional_ja_does_not_block_play() {
+        let json = r#"{"games": [
+          {"game": "k1",  "status": "found",   "path": "C:\\Games\\swkotor", "source": "steam"},
+          {"game": "tsl", "status": "found",   "path": "C:\\Games\\kotor2",  "source": "gog"},
+          {"game": "ja",  "status": "missing", "optional": true}
+         ],
+         "ffmpeg": {"status": "missing"}}"#;
+        let r = parse(json).unwrap();
+        assert!(r.is_optional(Game::Ja));
+        assert!(!r.is_optional(Game::K1));
+        assert!(!r.is_optional(Game::Tsl));
+        assert_eq!(blocked_by(Some(&r)), None);
+        assert!(all_ready(&r));
+        assert_eq!(
+            status_word(&GameStatus::Missing, true),
+            (Status::Muted, "Optional")
+        );
+        assert!(!any_refused(&r));
+
+        let refused_ja = Report {
+            games: vec![
+                found(Game::K1),
+                found(Game::Tsl),
+                (
+                    Game::Ja,
+                    GameStatus::Refused {
+                        path: PathBuf::from("/wrong"),
+                        why: "not ja".into(),
+                    },
+                ),
+            ],
+            optional: vec![Game::Ja],
+        };
+        assert_eq!(blocked_by(Some(&refused_ja)), None);
+        assert!(all_ready(&refused_ja));
+        assert!(any_refused(&refused_ja));
     }
 }
