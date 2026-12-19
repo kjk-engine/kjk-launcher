@@ -20,6 +20,7 @@ pub mod own;
 pub mod run;
 pub mod selfupdate;
 pub mod service;
+pub mod shim;
 pub mod shot;
 pub mod size;
 pub mod theme;
