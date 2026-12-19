@@ -194,6 +194,10 @@ impl Ready {
                 });
             }
             Confirm::Uninstall(tag) => {
+                // The service of the selected version runs from its folder.
+                if self.config.current.as_deref() == Some(tag.as_str()) {
+                    self.service.shut_down();
+                }
                 self.notice = Some(match install::remove(&self.paths, &mut self.config, &tag) {
                     Ok(()) => Notice::Info(format!("Uninstalled {}.", release_menu::title(&tag))),
                     Err(e) => Notice::Error(e),

@@ -1,9 +1,12 @@
 //! The launcher's window: the frame, the shared state and the footer. Each
 //! page is in its own file.
 
+mod ai;
 mod dialogs;
 mod frame;
 mod lighting;
+mod mod_service;
+mod mods;
 mod play;
 mod settings;
 mod versions;
@@ -16,6 +19,8 @@ use crate::install::{self, Installed, Moved, Progress};
 use crate::kjk_report::{self, Game, GameStatus, Report};
 use crate::kjk_settings;
 use crate::launch;
+use crate::service::view::{self as mod_view, HistoryLine};
+use crate::service::{self as mod_link, Client};
 use crate::shot::{self, Shot};
 use crate::size::size;
 use crate::theme::{self, Text};
@@ -51,27 +56,32 @@ pub fn run(args: Vec<String>, steam: Option<String>) -> eframe::Result {
     )
 }
 
+/// The tabs of the top bar. Create comes when it has something to show.
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Play,
-    Versions,
+    Mods,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Play, Tab::Versions, Tab::Settings];
+    const ALL: [Tab; 3] = [Tab::Play, Tab::Mods, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Play => "Play",
-            Tab::Versions => "Versions",
+            Tab::Mods => "Mods",
             Tab::Settings => "Settings",
         }
     }
 
-    /// The tab `KJK_LAUNCHER_TAB` names, or Play.
+    /// The tab `KJK_LAUNCHER_TAB` names, or Play. `versions` opens
+    /// Settings, where the Versions page now is.
     fn from_env() -> Tab {
         let named = shot::tab();
+        if named.as_deref() == Some("versions") {
+            return Tab::Settings;
+        }
         Tab::ALL
             .into_iter()
             .find(|tab| named.as_deref() == Some(&tab.name().to_ascii_lowercase()))
@@ -117,6 +127,9 @@ struct Job {
     cancellable: bool,
     /// The progress counts files and folders, not bytes.
     items: bool,
+    /// The job moves the files of the mod service's version or of kjk's
+    /// folder, so the service stays stopped until the job ends.
+    stops_service: bool,
     done: mpsc::Receiver<Outcome>,
 }
 
@@ -309,6 +322,28 @@ struct Ready {
     /// The games whose lighting this session tried to refresh with a
     /// second manifest.
     lighting_refreshed: HashSet<&'static str>,
+    /// The link to the mod service of the version selected for Play.
+    service: Client,
+    /// The version whose report the service was last chosen by, and whether
+    /// that version can report its games. A version that cannot is too old
+    /// for the mod service.
+    service_for: Option<(String, bool)>,
+    /// The kjk command for AI tools, or why the launcher could not write it.
+    shim: Option<Result<PathBuf, String>>,
+    /// The kjk folder and the program the command was last pointed at.
+    shim_for: Option<(PathBuf, PathBuf)>,
+    /// The open page of Settings.
+    page: settings::Page,
+    /// The changes others made while the launcher was closed, oldest first,
+    /// until the player reviews them.
+    catch_up: Vec<HistoryLine>,
+    /// Whether this session looked for those changes yet.
+    catch_up_checked: bool,
+    /// The end of the game that Play started while the launcher stays open.
+    playing: Option<mpsc::Receiver<()>>,
+    /// When the launcher last asked whether a game started elsewhere still
+    /// runs.
+    running_checked: Option<std::time::Instant>,
 }
 
 enum App {
@@ -324,6 +359,8 @@ impl App {
             Ok((paths, config, moved)) => {
                 let paths_launcher_cache = paths.launcher_cache_file.clone();
                 install::clean_leftovers(&paths);
+                let page = settings::Page::from_env(&config);
+                let wake_ctx = ctx.clone();
                 let mut ready = Ready {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
@@ -363,6 +400,15 @@ impl App {
                     lighting_done: HashMap::new(),
                     lighting_open: HashSet::new(),
                     lighting_refreshed: HashSet::new(),
+                    service: Client::new(Arc::new(move || wake_ctx.request_repaint())),
+                    service_for: None,
+                    shim: None,
+                    shim_for: None,
+                    page,
+                    catch_up: Vec::new(),
+                    catch_up_checked: false,
+                    playing: None,
+                    running_checked: None,
                 };
                 ready.typed = shot::typed_open().map(|text| TypedPath {
                     folder_for: FolderFor::KjkFolder,
@@ -550,12 +596,15 @@ impl Ready {
             progress,
             cancellable: true,
             items: false,
+            stops_service: false,
             done: rx,
         });
     }
 
     fn start_move(&mut self, ctx: &egui::Context, to: PathBuf) {
         self.clear_error();
+        // A running program cannot move on Windows.
+        self.service.shut_down();
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let versions = self.installed.clone();
@@ -571,6 +620,7 @@ impl Ready {
             progress,
             cancellable: false,
             items: false,
+            stops_service: true,
             done: rx,
         });
     }
@@ -676,6 +726,8 @@ impl Ready {
             return Ok(());
         };
         self.clear_error();
+        // The service keeps files of kjk's folder open.
+        self.service.shut_down();
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let worker = progress.clone();
@@ -690,6 +742,7 @@ impl Ready {
             progress,
             cancellable: false,
             items: true,
+            stops_service: true,
             done: rx,
         });
         Ok(())
@@ -734,6 +787,8 @@ impl Ready {
                     self.save();
                 }
                 self.games = Games::Stale;
+                // The service starts again with the new folder.
+                self.service.want(None);
             }
             Err(e) => self.notice = Some(Notice::Error(e)),
         }
@@ -769,6 +824,7 @@ impl Ready {
     fn poll(&mut self) {
         self.poll_folder_check();
         self.poll_lighting();
+        self.poll_game();
         if let Some(rx) = &self.checking {
             if let Ok((releases, launcher)) = rx.try_recv() {
                 self.checking = None;
@@ -868,11 +924,13 @@ impl Ready {
             || self.asking.is_some()
             || self.folder_check.is_some()
             || self.lighting_asking.is_some()
+            || self.service.settling()
     }
 
     fn update(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         self.poll();
+        self.keep_service(ctx);
         if let Some(mark) = &mut self.mark {
             mark.refresh(ctx);
         }
@@ -895,6 +953,10 @@ impl Ready {
         } else {
             // The footer counts the minutes since the last check.
             ctx.request_repaint_after(Duration::from_secs(30));
+        }
+        // A service that has not said hello is given up at a set time.
+        if let Some(wait) = self.service.next_check() {
+            ctx.request_repaint_after(wait);
         }
 
         let page = egui::Frame::new()
@@ -941,22 +1003,17 @@ impl Ready {
                 .show(ui, |ui| self.notice_line(ui));
         }
 
-        egui::CentralPanel::default().frame(page).show(ui, |ui| {
-            // The Play page scrolls by itself: its release notes can scroll
-            // inside their panel.
-            if self.tab == Tab::Play {
-                self.play_tab(ui, ctx);
-                return;
-            }
-            let mut page = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if let Some(offset) = shot::scroll() {
-                page = page.vertical_scroll_offset(offset);
-            }
-            page.show(ui, |ui| match self.tab {
-                Tab::Versions => self.versions_tab(ui, ctx),
-                _ => self.settings_tab(ui, ctx),
+        egui::CentralPanel::default()
+            .frame(page)
+            .show(ui, |ui| match self.tab {
+                // The Play page scrolls by itself: its release notes can scroll
+                // inside their panel. Settings scrolls only its open page.
+                Tab::Play => self.play_tab(ui, ctx),
+                Tab::Settings => self.settings_tab(ui, ctx),
+                Tab::Mods => {
+                    scroll_area().show(ui, |ui| self.mods_tab(ui, ctx));
+                }
             });
-        });
 
         self.confirm_window(ctx);
         self.typed_window(ctx);
@@ -1108,6 +1165,7 @@ impl Ready {
             progress,
             cancellable: true,
             items: false,
+            stops_service: false,
             done: rx,
         });
     }
@@ -1202,6 +1260,15 @@ impl Ready {
         if typed {
             self.type_folder(FolderFor::InstallDir);
         }
+    }
+}
+
+/// A page that scrolls, down as far as `KJK_LAUNCHER_SCROLL` asks.
+fn scroll_area() -> egui::ScrollArea {
+    let page = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    match shot::scroll() {
+        Some(offset) => page.vertical_scroll_offset(offset),
+        None => page,
     }
 }
 

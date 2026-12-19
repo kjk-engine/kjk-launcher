@@ -1,16 +1,20 @@
 //! A picture of the window, to check its look without a screen grab.
 //! `KJK_LAUNCHER_SHOT=<file.png>` saves the window once it has drawn a few
 //! frames and nothing is loading, then closes it.
-//! `KJK_LAUNCHER_TAB=play|versions|settings` picks the tab the
-//! window opens on. `KJK_LAUNCHER_SIZE=800x520` opens the window at that
+//! `KJK_LAUNCHER_TAB=play|mods|settings` picks the tab the window opens
+//! on (`versions` opens the Versions page of Settings).
+//! `KJK_LAUNCHER_PAGE=general|games|mods|saves|versions|ai` picks the page
+//! Settings opens on. `KJK_LAUNCHER_SIZE=800x520` opens the window at that
 //! size. `KJK_LAUNCHER_MENU=1` opens the version menu, and
 //! `KJK_LAUNCHER_MENU=move:<folder>` opens the dialog that asks to move
 //! kjk's folder there (nothing moves unless that dialog is answered).
 //! `KJK_LAUNCHER_MENU=type:<text>` opens the dialog for a typed folder path
 //! with that text in it. `KJK_LAUNCHER_MENU=add:<program>` opens the dialog
 //! that adds a build of the player's own with that program chosen.
-//! `KJK_LAUNCHER_SCROLL=<points>` scrolls the Versions and Settings pages
-//! down that far. `KJK_LAUNCHER_KEYS="tab tab shift+tab enter"` replays
+//! `KJK_LAUNCHER_SCROLL=<points>` scrolls the Mods tab and the open page of
+//! Settings down that far. `KJK_LAUNCHER_WAIT=<seconds>` takes the picture
+//! no sooner than that many seconds after the window opened, so that a
+//! change made meanwhile shows in it. `KJK_LAUNCHER_KEYS="tab tab shift+tab enter"` replays
 //! those keys one by one and saves a numbered picture after each.
 
 use eframe::egui;
@@ -28,6 +32,8 @@ const KEY_SHOT: u32 = 5;
 pub struct Shot {
     to: Option<PathBuf>,
     frames: u32,
+    /// No picture before this time (`KJK_LAUNCHER_WAIT`).
+    not_before: Option<std::time::Instant>,
     asked: bool,
     /// Keys `KJK_LAUNCHER_KEYS` replays, one every `KEY_STEP` frames.
     keys: Vec<(egui::Key, egui::Modifiers)>,
@@ -41,9 +47,14 @@ impl Shot {
     /// The picture the environment asks for, if any.
     pub fn from_env() -> Shot {
         let keys = std::env::var("KJK_LAUNCHER_KEYS").unwrap_or_default();
+        let wait = std::env::var("KJK_LAUNCHER_WAIT")
+            .ok()
+            .and_then(|seconds| seconds.trim().parse::<u64>().ok());
         Shot {
             to: std::env::var_os("KJK_LAUNCHER_SHOT").map(PathBuf::from),
             keys: keys.split_whitespace().filter_map(key).collect(),
+            not_before: wait
+                .map(|seconds| std::time::Instant::now() + std::time::Duration::from_secs(seconds)),
             ..Shot::default()
         }
     }
@@ -95,7 +106,10 @@ impl Shot {
             }
             return;
         }
-        if busy {
+        let early = self
+            .not_before
+            .is_some_and(|at| std::time::Instant::now() < at);
+        if busy || early {
             return;
         }
         self.asked = true;
@@ -159,6 +173,13 @@ pub fn window_size() -> Option<[f32; 2]> {
     let size = std::env::var("KJK_LAUNCHER_SIZE").ok()?;
     let (width, height) = size.split_once('x')?;
     Some([width.trim().parse().ok()?, height.trim().parse().ok()?])
+}
+
+/// The Settings page named by `KJK_LAUNCHER_PAGE`, lowercased.
+pub fn page() -> Option<String> {
+    std::env::var("KJK_LAUNCHER_PAGE")
+        .ok()
+        .map(|page| page.trim().to_ascii_lowercase())
 }
 
 /// The tab named by `KJK_LAUNCHER_TAB`, lowercased.

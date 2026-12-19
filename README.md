@@ -26,12 +26,17 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
   first. The launcher saves it in kjk's settings only when kjk finds the game
   there.
 - Each version of kjk is installed in its own folder, so you can go back to
-  an older one on the Versions page. The launcher never deletes a version by
-  itself. "Delete older versions" in Settings deletes every installed
-  version except the selected one.
+  an older one on the Versions page of Settings. The launcher never deletes
+  a version by itself. "Delete older versions" on that page deletes every
+  installed version except the selected one.
 - Before a version starts for the first time, the launcher makes a backup of
   kjk's saves and settings. A newer version can change a save so that an
-  older version cannot read it. Settings lists the backups and restores one.
+  older version cannot read it. The Saves page of Settings lists the backups
+  and restores one. The save editor opens from that page too.
+- Settings has six pages: General, Games, Mods, Saves, Versions and AI. It
+  opens on the page you used last.
+- With "Keep launcher open after Play" on the General page, the window stays
+  open while kjk runs. Play then reads "Running" until kjk exits.
 - Each download is checked against the release's `SHA256SUMS` before it is
   unpacked.
 - When a new version of the launcher is out, the bottom of the window says
@@ -40,12 +45,41 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
 - The launcher works offline. It then says that it could not check GitHub
   for updates, and Play still works.
 
+## Mods
+
+The Mods tab and the Mods lines on Play talk to kjk's mod service,
+`kjk mod serve`, of the version selected for Play. The launcher starts the
+service when it opens and when you select another version, and stops the old
+one. The service tells the launcher about every change to the mods, also the
+changes an AI or the command line makes, so the window shows them at once.
+
+- Play has a line for each installed game with its active profile and its
+  health, such as "Ready · 2 warnings". When a game has two profiles or more,
+  a click on the profile's name picks another profile. A pill beside Play
+  counts the problems and warnings, and a click on it opens Mods.
+- When someone else changed the mods while the launcher was closed, Play
+  says who and how many changes, such as "Claude Code made 3 changes while
+  the launcher was closed." The launcher remembers the newest change it
+  showed for each profile in `launcher.json`.
+- When the service stops, the launcher starts it again, up to 3 times within
+  a minute. After that, Mods offers "Restart mod service" and "Copy report".
+- No release of kjk has the mod service yet. With such a version, Mods says
+  that the mod manager needs a newer kjk.
+
+The AI page of Settings sets what AIs may do with the mods (Allow, Ask first
+or Off) and has Pause AI. It also shows how to connect an AI tool. Every
+setup uses the kjk command in the kjk folder, `bin/kjk` (`bin\kjk.exe` on
+Windows). The launcher points that command at the version selected for Play,
+and points it again when you select another version. On macOS and Linux the
+command is a small shell script. On Windows it is a copy of
+`kjk-launcher-cli.exe` that reads the selected version from `bin\kjk.target`.
+
 ## New lighting
 
 The new lighting is an optional download for KOTOR and KOTOR II. It is made
 for KOTOR with the K1 Community Patch installed, and for KOTOR II with TSLRCM
-installed. The Settings page has a "New lighting" section with a row for each
-of the two games that kjk finds.
+installed. The General page of Settings has a "New lighting" section with a row
+for each of the two games that kjk finds.
 
 1. The launcher first downloads only a small list of the download's areas.
    kjk compares that list with your game files.
@@ -93,7 +127,7 @@ the buttons.
 ## Steam play time
 
 Steam can count the time you play kjk under KOTOR or KOTOR II. Open the
-Settings page and copy the line under "Steam play time". In Steam, open that
+General page of Settings and copy the line under "Steam play time". In Steam, open that
 game's Properties and paste the line into Launch options. The line looks
 like this:
 
@@ -164,6 +198,7 @@ Windows, `~/Library/Application Support/kjk` on macOS and
 | Installed versions | `versions\`, one folder per version, such as `versions\0.19.0\`. Settings has a button to choose another install folder. |
 | The launcher's settings, release lists and downloads | `launcher\` |
 | The launcher's log | `launcher\logs\launcher.log`, and the one before it in `launcher.old.log` |
+| The kjk command for AI tools | `bin\kjk.exe` on Windows, with `bin\kjk.target` beside it, and `bin/kjk` elsewhere |
 
 Settings has a "Move" button that moves the whole kjk folder to another
 place, and the launcher then writes the new place into `moved-to.txt` in the
@@ -202,15 +237,19 @@ Point these variables at scratch folders before a test run:
 | `KJK_LIGHTING_SOURCE=<folder>` | The new lighting comes from this folder instead of the `lighting-` releases. |
 | `KJK_LAUNCHER_OFFLINE=1` | The launcher acts as if GitHub could not be reached. |
 | `KJK_LAUNCHER_SHOT=<file.png>` | The launcher saves a picture of its window and closes. |
-| `KJK_LAUNCHER_TAB=versions` | The window opens on that page (play, versions or settings). |
+| `KJK_LAUNCHER_TAB=mods` | The window opens on that tab (play, mods or settings). `versions` opens the Versions page of Settings. |
+| `KJK_LAUNCHER_PAGE=ai` | Settings opens on that page (general, games, mods, saves, versions or ai). |
+| `KJK_LAUNCHER_WAIT=20` | With `KJK_LAUNCHER_SHOT`, the picture is taken no sooner than 20 seconds after the window opened, so a change made meanwhile shows in it. |
 | `KJK_LAUNCHER_MENU=1` | The version menu is open. `move:<folder>` opens the dialog that asks to move the kjk folder there instead. `type:<text>` opens the dialog for a typed folder path with that text in it. |
 | `KJK_LAUNCHER_KEYS="tab tab enter"` | With `KJK_LAUNCHER_SHOT`, the launcher presses these keys one after another and saves a numbered picture after each. It knows tab, shift+tab, up, down, left, right, enter, space and escape. |
 | `KJK_LAUNCHER_TYPE_PATHS=1` | Every button that chooses a folder opens the launcher's dialog for a typed path instead of the system's folder dialog. |
-| `KJK_LAUNCHER_SCROLL=400` | The Versions or Settings page is scrolled down that many points. |
+| `KJK_LAUNCHER_SCROLL=400` | The Mods tab or the open page of Settings is scrolled down that many points. |
 | `KJK_LAUNCHER_FRAME=windows` | The window has the Windows frame on any system. |
 | `KJK_LAUNCHER_SELF_PRERELEASE=1` | The launcher offers its own pre-releases as updates. |
 
-`tests/stub_kjk.sh` stands in for kjk's `installs` command in the tests.
+`tests/stub_kjk.sh` stands in for kjk's `installs` command in the tests. It
+refuses `mod serve` as every released kjk does. `tests/stub_serve.sh` stands in
+for `kjk mod serve` in the tests of the service client.
 
 Set `KJK_LAUNCHER_GITHUB_TOKEN` if you reach GitHub's limit for anonymous
 checks (60 an hour). An unchanged list does not count against the limit,

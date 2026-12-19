@@ -275,6 +275,7 @@ impl Ready {
             progress,
             cancellable: true,
             items: false,
+            stops_service: false,
             done: rx,
         });
     }
@@ -301,6 +302,7 @@ impl Ready {
             progress,
             cancellable: false,
             items: false,
+            stops_service: false,
             done: rx,
         });
     }

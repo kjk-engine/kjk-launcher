@@ -16,7 +16,6 @@ impl Ready {
             });
             return;
         };
-        self.ask_kjk(ctx, &current);
         let report = match &self.games {
             Games::Known(_, report) => report.clone(),
             _ => None,
@@ -33,7 +32,8 @@ impl Ready {
         }
     }
 
-    /// The version, Play, the update notice and the Setup section.
+    /// The version, Play, the update notice, the games' mods and the Setup
+    /// section.
     fn play_top(
         &mut self,
         ui: &mut egui::Ui,
@@ -46,21 +46,29 @@ impl Ready {
 
         // The buttons are laid out first, so a long version name gets only
         // the room they leave and never runs under them.
-        let can_play = blocked.is_none() && self.job.is_none();
+        let running = self.game_running();
+        let can_play = blocked.is_none() && self.job.is_none() && !running;
         let focus = self.focus_start && can_play;
-        let has_editor = current.editor().is_some();
-        let (_, (play, editor)) = egui::Sides::new().shrink_left().show(
+        let issues = self.issues();
+        let (_, (play, issues)) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| self.version_menu(ui, ctx, &current.tag),
             |ui| {
                 // Play closes the launcher, which would stop a download or
                 // a move half way, so it waits for the job to end.
+                let label = if running { "Running" } else { "Play" };
                 let play = ui
-                    .add_enabled_ui(can_play, |ui| widgets::primary_button(ui, "Play"))
+                    .add_enabled_ui(can_play, |ui| widgets::primary_button(ui, label))
                     .inner;
                 if focus {
                     play.request_focus();
                 }
+                // A click on the pill of problems and warnings opens Mods.
+                let issues = issues.is_some_and(|(words, color, health)| {
+                    widgets::pill(ui, &words, Some(color), false)
+                        .on_hover_text(health)
+                        .clicked()
+                });
                 if let Some(game) = blocked {
                     ui.label(widgets::text(
                         format!("Choose the {} folder to play.", game.name()),
@@ -68,31 +76,14 @@ impl Ready {
                         theme::INK_MUTED,
                     ));
                 }
-                let editor =
-                    has_editor && widgets::secondary_button(ui, "Open the save editor").clicked();
-                (play.clicked(), editor)
+                (play.clicked(), issues)
             },
         );
-        if play {
-            match launch::play(&self.paths, &mut self.config, &self.args) {
-                Ok(started) if self.from_steam => {
-                    // Steam counts the time while the launcher runs: it
-                    // stays, hidden, until kjk exits.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    let mut child = started.child;
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                        std::process::exit(0);
-                    });
-                }
-                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.notice = Some(Notice::Error(e)),
-            }
+        if issues {
+            self.tab = Tab::Mods;
         }
-        if editor {
-            if let Err(e) = launch::save_editor(&self.paths, &self.config) {
-                self.notice = Some(Notice::Error(e));
-            }
+        if play {
+            self.play(ctx);
         }
         if !self.config.launched.contains(&current.tag) && self.config.backup_before_new_version {
             ui.label(widgets::text(
@@ -102,13 +93,40 @@ impl Ready {
             ));
         }
         ui.add_space(theme::SPACE_6);
+        self.running_line(ui);
 
         if let Some(offer) = self.offer().filter(|_| !self.not_now) {
             self.offer_box(ui, ctx, offer);
             ui.add_space(theme::SPACE_6);
         }
 
+        if self.mods_section(ui) {
+            ui.add_space(theme::SPACE_6);
+        }
         self.before_you_play(ui, report);
+    }
+
+    /// Starts the selected version. The window closes, unless the player
+    /// keeps it open after Play. When Steam started the launcher, the
+    /// window hides until kjk exits.
+    fn play(&mut self, ctx: &egui::Context) {
+        match launch::play(&self.paths, &mut self.config, &self.args) {
+            Ok(started) if self.from_steam => {
+                // Steam counts the time while the launcher runs: it
+                // stays, hidden, until kjk exits.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                let mut child = started.child;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    std::process::exit(0);
+                });
+            }
+            Ok(started) if self.config.keep_open_after_play => {
+                self.watch_game(ctx, started.child);
+            }
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.notice = Some(Notice::Error(e)),
+        }
     }
 
     /// "What is new in 0.19.0" and the selected version's release notes on
@@ -199,22 +217,10 @@ impl Ready {
     pub(super) fn before_you_play(&mut self, ui: &mut egui::Ui, report: Option<&Report>) {
         widgets::section_label(ui, "Setup");
         ui.add_space(theme::SPACE_2);
-        if matches!(self.games, Games::Asking(_) | Games::Stale) {
-            ui.label(widgets::text(
-                "The launcher is asking kjk where the games are.",
-                Text::Body,
-                theme::INK_MUTED,
-            ));
+        if self.game_rows_wait(ui, report) {
             return;
         }
-        let Some(report) = report else {
-            ui.label(widgets::text(
-                "This version of kjk cannot report its game folders. It finds them itself when it starts.",
-                Text::Body,
-                theme::INK_MUTED,
-            ));
-            return;
-        };
+        let Some(report) = report else { return };
         let can_collapse = kjk_report::all_ready(report) && !kjk_report::any_refused(report);
         if can_collapse && !self.show_details {
             let ja_missing = report.is_optional(Game::Ja)
@@ -235,6 +241,25 @@ impl Ready {
         if can_collapse && widgets::text_button(ui, "Hide details").clicked() {
             self.show_details = false;
         }
+        self.game_rows(ui, report);
+    }
+
+    /// While the launcher asks kjk where the games are, or when this
+    /// version cannot say, one sentence says so. Returns whether it did.
+    pub(super) fn game_rows_wait(&mut self, ui: &mut egui::Ui, report: Option<&Report>) -> bool {
+        let words = if matches!(self.games, Games::Asking(_) | Games::Stale) {
+            "The launcher is asking kjk where the games are."
+        } else if report.is_none() {
+            "This version of kjk cannot report its game folders. It finds them itself when it starts."
+        } else {
+            return false;
+        };
+        ui.label(widgets::text(words, Text::Body, theme::INK_MUTED));
+        true
+    }
+
+    /// A row for each game, between hairlines.
+    pub(super) fn game_rows(&mut self, ui: &mut egui::Ui, report: &Report) {
         for game in Game::ALL {
             widgets::hairline(ui);
             let status = report.status(game).cloned().unwrap_or(GameStatus::Missing);
@@ -400,7 +425,7 @@ impl Ready {
                         self.start_install(ctx, release, true);
                     }
                     if widgets::secondary_button(ui, "Show all versions").clicked() {
-                        self.tab = Tab::Versions;
+                        self.open_page(settings::Page::Versions);
                     }
                 });
             }
@@ -499,7 +524,7 @@ impl Ready {
                 }
             });
         if show_all {
-            self.tab = Tab::Versions;
+            self.open_page(settings::Page::Versions);
         }
         if add {
             self.add_build();

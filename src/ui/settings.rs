@@ -1,16 +1,114 @@
-//! The Settings page.
+//! The Settings tab: a list of pages on the left (General, Games, Mods,
+//! Saves, Versions and AI) and the open page beside it.
 
 use super::*;
 
 /// The backups listed before "Show all".
 const BACKUPS_SHOWN: usize = 5;
 
+/// The pages of Settings, in the order of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    General,
+    Games,
+    Mods,
+    Saves,
+    Versions,
+    Ai,
+}
+
+impl Page {
+    const ALL: [Page; 6] = [
+        Page::General,
+        Page::Games,
+        Page::Mods,
+        Page::Saves,
+        Page::Versions,
+        Page::Ai,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Page::General => "General",
+            Page::Games => "Games",
+            Page::Mods => "Mods",
+            Page::Saves => "Saves",
+            Page::Versions => "Versions",
+            Page::Ai => "AI",
+        }
+    }
+
+    /// The page's name in the launcher's settings and in
+    /// `KJK_LAUNCHER_PAGE`, such as `versions`.
+    pub(super) fn key(self) -> String {
+        self.name().to_ascii_lowercase()
+    }
+
+    fn from_key(key: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|page| page.key() == key)
+    }
+
+    /// The page Settings opens on: the one `KJK_LAUNCHER_PAGE` names, the
+    /// Versions page for `KJK_LAUNCHER_TAB=versions`, or the page the player
+    /// used last.
+    pub(super) fn from_env(config: &Config) -> Page {
+        let named = shot::page().or_else(|| shot::tab().filter(|tab| tab == "versions"));
+        named
+            .or_else(|| config.settings_page.clone())
+            .and_then(|key| Page::from_key(&key))
+            .unwrap_or(Page::General)
+    }
+}
+
 impl Ready {
+    /// The title, the list of pages, and the open page, which scrolls by
+    /// itself.
     pub(super) fn settings_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         widgets::page_title(ui, "Settings");
-        self.progress(ui);
-        let mut changed = false;
+        let body = ui.available_rect_before_wrap();
+        let nav =
+            egui::Rect::from_min_size(body.min, egui::vec2(theme::SETTINGS_NAV, body.height()));
+        ui.painter().vline(
+            nav.right() - theme::HAIRLINE / 2.0,
+            nav.y_range(),
+            egui::Stroke::new(theme::HAIRLINE, theme::LINE),
+        );
+        let mut chosen = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(nav), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for page in Page::ALL {
+                if widgets::nav_row(ui, page.name(), self.page == page).clicked() {
+                    chosen = Some(page);
+                }
+            }
+        });
+        if let Some(page) = chosen {
+            self.open_page(page);
+        }
+        let pane = egui::Rect::from_min_max(
+            egui::pos2(nav.right() + theme::SPACE_6, body.top()),
+            body.max,
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
+            scroll_area().id_salt(self.page.key()).show(ui, |ui| {
+                self.progress(ui);
+                match self.page {
+                    Page::General => self.general_page(ui, ctx),
+                    Page::Games => self.games_page(ui),
+                    Page::Mods => self.mods_page(ui),
+                    Page::Saves => self.saves_page(ui),
+                    Page::Versions => self.versions_page(ui, ctx),
+                    Page::Ai => self.ai_page(ui),
+                }
+            });
+        });
+        ui.allocate_rect(body, egui::Sense::hover());
+    }
 
+    /// Updates, the new lighting, Startup, the folders, Steam play time and
+    /// the launcher's own version.
+    fn general_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut changed = false;
         widgets::section_label(ui, "Updates");
         let checks = [
             (
@@ -48,29 +146,18 @@ impl Ready {
         self.lighting_section(ui, ctx);
 
         widgets::section_label(ui, "Startup");
-        changed |= widgets::checkbox(
-            ui,
-            &mut self.config.skip_splash,
-            "Skip the splash screen when kjk starts",
-        )
-        .changed();
-        ui.add_space(theme::SPACE_6);
-
-        widgets::section_label(ui, "Storage");
-        changed |= widgets::checkbox(
-            ui,
-            &mut self.config.backup_before_new_version,
-            "Back up the saves before a version starts for the first time",
-        )
-        .changed();
-        let older = !install::older(&self.paths, &self.config).is_empty();
-        let delete = ui
-            .add_enabled_ui(older && self.job.is_none(), |ui| {
-                widgets::compact_button(ui, "Delete older versions")
-            })
-            .inner;
-        if delete.clicked() {
-            self.confirm = Some(Confirm::DeleteOlder);
+        let startup = [
+            (
+                &mut self.config.skip_splash,
+                "Skip the splash screen when kjk starts",
+            ),
+            (
+                &mut self.config.keep_open_after_play,
+                "Keep launcher open after Play",
+            ),
+        ];
+        for (value, label) in startup {
+            changed |= widgets::checkbox(ui, value, label).changed();
         }
         if changed {
             self.not_now = false;
@@ -78,8 +165,6 @@ impl Ready {
         }
         ui.add_space(theme::SPACE_6);
 
-        self.backups_section(ui);
-        ui.add_space(theme::SPACE_6);
         self.folders_section(ui);
         ui.add_space(theme::SPACE_6);
         self.steam_section(ui);
@@ -92,6 +177,97 @@ impl Ready {
                 crate::config::REPO
             ),
         );
+    }
+
+    /// A row for each game, with its folder and its status.
+    fn games_page(&mut self, ui: &mut egui::Ui) {
+        widgets::section_label(ui, "Games");
+        let report = match &self.games {
+            Games::Known(_, report) => report.clone(),
+            _ => None,
+        };
+        if self.game_rows_wait(ui, report.as_ref()) {
+            return;
+        }
+        if let Some(report) = report {
+            self.game_rows(ui, &report);
+        }
+    }
+
+    /// The mod service and the library folder.
+    fn mods_page(&mut self, ui: &mut egui::Ui) {
+        widgets::section_label(ui, "Mod service");
+        self.service_line(ui);
+        ui.add_space(theme::SPACE_6);
+        widgets::section_label(ui, "Library folder");
+        let Some(library) = self
+            .paths
+            .kjk_data
+            .as_ref()
+            .map(|kjk| kjk.join("mods").join("library"))
+        else {
+            widgets::muted(ui, "The launcher cannot find the kjk folder.");
+            return;
+        };
+        let mut open = false;
+        widgets::row(
+            ui,
+            |ui| {
+                widgets::wrapped_mono(ui, &library.display().to_string(), theme::INK_MUTED);
+                widgets::muted(ui, "kjk keeps the mods you add in this folder.");
+            },
+            |ui| {
+                open = ui
+                    .add_enabled_ui(library.is_dir(), |ui| widgets::compact_button(ui, "Open"))
+                    .inner
+                    .clicked();
+            },
+        );
+        if open {
+            launch::open_folder(&library);
+        }
+    }
+
+    /// The save editor, the backups, and whether to back up before a new
+    /// version starts.
+    fn saves_page(&mut self, ui: &mut egui::Ui) {
+        widgets::section_label(ui, "Save editor");
+        let editor = self.current().and_then(Installed::editor).is_some();
+        let mut open = false;
+        widgets::hairline(ui);
+        widgets::row(
+            ui,
+            |ui| {
+                let words = if editor {
+                    "Edit party, items and story flags in your saves."
+                } else {
+                    "The selected version of kjk has no save editor."
+                };
+                widgets::muted(ui, words);
+            },
+            |ui| {
+                if editor {
+                    open = widgets::compact_button(ui, "Open editor").clicked();
+                }
+            },
+        );
+        widgets::hairline(ui);
+        if open {
+            if let Err(e) = launch::save_editor(&self.paths, &self.config) {
+                self.notice = Some(Notice::Error(e));
+            }
+        }
+        ui.add_space(theme::SPACE_6);
+        self.backups_section(ui);
+        ui.add_space(theme::SPACE_4);
+        let backup = widgets::checkbox(
+            ui,
+            &mut self.config.backup_before_new_version,
+            "Back up the saves before a version starts for the first time",
+        );
+        if backup.changed() {
+            self.save();
+        }
     }
 
     /// The "Backups" section: a line per backup, newest first, the five

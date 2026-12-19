@@ -1,12 +1,12 @@
-//! The Versions page: the installed versions, the builds the player added,
-//! and the releases on GitHub, one line each.
+//! The Versions page of Settings: the installed versions, the builds the
+//! player added, and the releases on GitHub, one line each.
 
 use super::*;
 
 impl Ready {
-    pub(super) fn versions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn versions_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(widgets::text("Versions", Text::Title, theme::INK));
+            ui.label(widgets::text("Versions", Text::Heading, theme::INK_BRIGHT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let check = ui.add_enabled_ui(self.checking.is_none(), |ui| {
                     widgets::compact_button(ui, "Check for updates")
@@ -16,8 +16,7 @@ impl Ready {
                 }
             });
         });
-        ui.add_space(theme::SPACE_4);
-        self.progress(ui);
+        ui.add_space(theme::SPACE_3);
 
         let installed = self.installed.clone();
         let releases: Vec<Release> = github::installable(&self.releases, self.config.prereleases)
@@ -84,6 +83,16 @@ impl Ready {
             }
         }
         widgets::hairline(ui);
+        ui.add_space(theme::SPACE_2);
+        let older = !install::older(&self.paths, &self.config).is_empty();
+        let delete = ui
+            .add_enabled_ui(older && self.job.is_none(), |ui| {
+                widgets::compact_button(ui, "Delete older versions")
+            })
+            .inner;
+        if delete.clicked() {
+            self.confirm = Some(Confirm::DeleteOlder);
+        }
         ui.add_space(theme::SPACE_6);
         self.own_builds(ui);
         ui.add_space(theme::SPACE_6);

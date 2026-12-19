@@ -1,6 +1,7 @@
 //! Where things live, and the launcher's settings (`launcher.json`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,15 @@ pub struct Config {
     pub launched: Vec<String>,
     /// Skip kjk's startup splash screen (`KJK_NO_SPLASH=1`).
     pub skip_splash: bool,
+    /// Play leaves the window open instead of closing it.
+    pub keep_open_after_play: bool,
+    /// The newest revision of each profile that the player has seen in the
+    /// launcher, by the profile's slug. Changes after it that someone other
+    /// than the player made show on Play as changes made while the
+    /// launcher was closed.
+    pub last_seen_rev: BTreeMap<String, u64>,
+    /// The Settings page the player opened last, such as `saves`.
+    pub settings_page: Option<String>,
 }
 
 impl Default for Config {
@@ -50,6 +60,9 @@ impl Default for Config {
             keep_backups: 10,
             launched: Vec::new(),
             skip_splash: false,
+            keep_open_after_play: false,
+            last_seen_rev: BTreeMap::new(),
+            settings_page: None,
         }
     }
 }

@@ -1,0 +1,209 @@
+//! The window's side of the mod service: which version's service runs,
+//! the kjk command for AI tools, the changes made while the launcher was
+//! closed, and the game that Play started while the launcher stays open.
+
+use super::*;
+
+/// How often the launcher asks whether a game that started elsewhere still
+/// runs. The service does not say when the game stops.
+const RUNNING_CHECK: Duration = Duration::from_secs(5);
+
+/// The notice after the launcher started a stopped service again.
+const RESTARTED: &str = "The mod service stopped, and the launcher started it again.";
+
+impl Ready {
+    /// Runs on every frame: asks the selected version for its report, keeps
+    /// the service of that version running, points the kjk command at it,
+    /// and takes what the service said.
+    pub(super) fn keep_service(&mut self, ctx: &egui::Context) {
+        if let Some(current) = self.current().cloned() {
+            self.ask_kjk(ctx, &current);
+        }
+        let target = self.service_target();
+        self.service.want(target);
+        self.service.poll();
+        self.point_shim();
+        if self.service.take_restarted() {
+            self.notice = Some(Notice::Warn(RESTARTED.into()));
+        }
+        // Once the service stopped for good, Mods says so in full.
+        let stopped = *self.service.state() == mod_link::State::Stopped;
+        if stopped && matches!(&self.notice, Some(Notice::Warn(words)) if words == RESTARTED) {
+            self.notice = None;
+        }
+        if let Some(error) = self.service.take_errors().pop() {
+            self.notice = Some(Notice::Error(error));
+        }
+        if self.service.take_applies_on_next_start() {
+            self.notice = Some(Notice::Info(
+                "kjk is running. Your change applies the next time kjk starts.".into(),
+            ));
+        }
+        self.look_for_catch_up();
+        let changes = self.service.take_changes();
+        if !changes.is_empty() && self.catch_up_checked {
+            for change in &changes {
+                self.saw_change(change);
+            }
+            self.save();
+        }
+        self.check_running(ctx);
+    }
+
+    /// The service the launcher wants: the one of the version selected for
+    /// Play, once that version's report says whether it is new enough. No
+    /// service runs while a job moves its files.
+    fn service_target(&mut self) -> Option<mod_link::Target> {
+        if self.job.as_ref().is_some_and(|job| job.stops_service) {
+            return None;
+        }
+        let current = self.current()?.clone();
+        if let Games::Known(tag, report) = &self.games {
+            if *tag == current.tag {
+                self.service_for = Some((tag.clone(), report.is_some()));
+            }
+        }
+        let (_, may_start) = self
+            .service_for
+            .as_ref()
+            .filter(|(tag, _)| *tag == current.tag)?;
+        Some(mod_link::Target {
+            program: current.binary(),
+            dir: current.dir.clone(),
+            title: release_menu::title(&current.tag),
+            may_start: *may_start,
+        })
+    }
+
+    /// Points the kjk command for AI tools at the version selected for
+    /// Play, when that version or kjk's folder changed.
+    fn point_shim(&mut self) {
+        let (Some(kjk), Some(program)) = (
+            self.paths.kjk_data.clone(),
+            self.current().map(Installed::binary),
+        ) else {
+            return;
+        };
+        let wanted = (kjk, program);
+        if self.shim_for.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.shim = Some(crate::shim::point(&wanted.0, &wanted.1));
+        self.shim_for = Some(wanted);
+    }
+
+    /// Looks once per session, when the service first answered, for the
+    /// changes that others made to the active profiles while the launcher
+    /// was closed. The first time the launcher meets the service, it has
+    /// seen nothing yet, and the present state counts as seen.
+    fn look_for_catch_up(&mut self) {
+        if self.catch_up_checked || !self.service.is_ready() || !self.service.view().loaded {
+            return;
+        }
+        self.catch_up_checked = true;
+        let view = self.service.view();
+        let active = view.active_slugs();
+        if !self.config.last_seen_rev.is_empty() {
+            self.catch_up = mod_view::unseen(&view.history, &self.config.last_seen_rev, &active);
+        }
+        if self.catch_up.is_empty() {
+            self.mark_seen();
+        }
+    }
+
+    /// Counts the active profiles as seen up to the newest revision.
+    pub(super) fn mark_seen(&mut self) {
+        let view = self.service.view();
+        let rev = view.rev;
+        for slug in view.active_slugs() {
+            self.config.last_seen_rev.insert(slug, rev);
+        }
+        self.save();
+    }
+
+    /// A change that arrived while the launcher was open counts as seen for
+    /// its profiles, unless the player has not reviewed the earlier changes
+    /// to that profile yet. A change that names no profile counts for every
+    /// active profile.
+    fn saw_change(&mut self, change: &mod_view::Change) {
+        let profiles = if change.profiles.is_empty() {
+            self.service.view().active_slugs()
+        } else {
+            change.profiles.clone()
+        };
+        for slug in profiles {
+            if self.catch_up.iter().any(|line| line.touches(&slug)) {
+                continue;
+            }
+            let seen = self.config.last_seen_rev.entry(slug).or_default();
+            *seen = (*seen).max(change.rev);
+        }
+    }
+
+    /// "Review changes": the changes count as seen, and the Mods tab opens.
+    pub(super) fn review_changes(&mut self) {
+        self.catch_up.clear();
+        self.mark_seen();
+        self.tab = Tab::Mods;
+    }
+
+    /// Whether kjk runs: the game that Play started, or a kjk that the
+    /// service says runs.
+    pub(super) fn game_running(&self) -> bool {
+        self.playing.is_some() || (self.service.is_ready() && self.service.view().running)
+    }
+
+    /// While a kjk that started elsewhere runs, asks the service every few
+    /// seconds whether it still runs.
+    fn check_running(&mut self, ctx: &egui::Context) {
+        let elsewhere = self.playing.is_none() && self.service.view().running;
+        if !elsewhere || !self.service.is_ready() {
+            self.running_checked = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let due = self
+            .running_checked
+            .is_none_or(|at| now.duration_since(at) >= RUNNING_CHECK);
+        if due {
+            self.running_checked = Some(now);
+            self.service.refresh();
+        }
+        ctx.request_repaint_after(RUNNING_CHECK);
+    }
+
+    /// Keeps the window open while the game that Play started runs, and
+    /// asks the service again when it ends.
+    pub(super) fn watch_game(&mut self, ctx: &egui::Context, mut child: std::process::Child) {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            let _ = tx.send(());
+            ctx.request_repaint();
+        });
+        self.playing = Some(rx);
+    }
+
+    /// Notices that the game Play started has ended.
+    pub(super) fn poll_game(&mut self) {
+        let ended = self
+            .playing
+            .as_ref()
+            .is_some_and(|rx| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        if ended {
+            self.playing = None;
+            self.service.refresh();
+        }
+    }
+
+    /// The Settings page `page`, opened, and remembered for next time.
+    pub(super) fn open_page(&mut self, page: settings::Page) {
+        self.tab = Tab::Settings;
+        if self.page != page {
+            self.page = page;
+            self.config.settings_page = Some(page.key());
+            self.save();
+        }
+    }
+}

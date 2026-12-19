@@ -13,7 +13,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn color(self) -> egui::Color32 {
+    pub fn color(self) -> egui::Color32 {
         match self {
             Status::Ok => theme::OK,
             Status::Warn => theme::WARN,
@@ -372,10 +372,7 @@ pub fn notice(ui: &mut egui::Ui, status: Status, words: &str) -> bool {
         dismissed = text_button(ui, "Dismiss").clicked();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            let size = egui::vec2(theme::DOT, x_middle(ui, Text::Label) * 2.0);
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter()
-                .circle_filled(rect.center(), theme::DOT / 2.0, status.color());
+            dot(ui, status.color());
             ui.add(egui::Label::new(text(words, Text::Label, theme::INK)).wrap());
         });
     });
@@ -465,25 +462,177 @@ pub fn version_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
     let painter = ui.painter();
     let top = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
     painter.galley(top, galley, theme::INK);
-    let half = theme::CHEVRON / 2.0;
-    let middle = egui::pos2(rect.right() - half, rect.center().y);
+    let middle = egui::pos2(rect.right() - theme::CHEVRON / 2.0, rect.center().y);
     let stroke = Stroke::new(theme::FOCUS_WIDTH, theme::INK);
-    painter.line_segment(
-        [
-            middle + egui::vec2(-half, -half / 2.0),
-            middle + egui::vec2(0.0, half / 2.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            middle + egui::vec2(0.0, half / 2.0),
-            middle + egui::vec2(half, -half / 2.0),
-        ],
-        stroke,
-    );
+    chevron(painter, middle, theme::CHEVRON, stroke);
     focus_outline(ui, &response);
     response
+}
+
+/// A chevron that points down, `width` wide, centred on `middle`.
+fn chevron(painter: &egui::Painter, middle: egui::Pos2, width: f32, stroke: Stroke) {
+    let half = width / 2.0;
+    let tip = middle + egui::vec2(0.0, half / 2.0);
+    painter.line_segment([middle + egui::vec2(-half, -half / 2.0), tip], stroke);
+    painter.line_segment([tip, middle + egui::vec2(half, -half / 2.0)], stroke);
+}
+
+/// A row of the Settings page list, `LIST_ROW` high, with the page's name
+/// in the label style. The open page is `INK` with a 1px `INK` line on the
+/// list's right border, as the top bar marks the open tab. The others are
+/// `INK_FAINT`.
+pub fn nav_row(ui: &mut egui::Ui, words: &str, open: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, theme::LIST_ROW), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if open || response.hovered() {
+        theme::INK
+    } else {
+        theme::INK_FAINT
+    };
+    paint_centred(ui, words, Text::Label, color, rect.left(), rect.center().y);
+    if open {
+        let x = rect.right() - theme::HAIRLINE / 2.0;
+        ui.painter()
+            .vline(x, rect.y_range(), Stroke::new(theme::HAIRLINE, theme::INK));
+    }
+    focus_outline(ui, &response);
+    response
+}
+
+/// A segmented control: the `options` side by side on a `SURFACE` strip
+/// with 2px around them. The chosen one has a `LINE` fill and
+/// `INK_BRIGHT` words, the others `INK_FAINT` words. Returns the option the
+/// player clicked.
+pub fn segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    chosen: Option<T>,
+    options: &[(T, &str)],
+) -> Option<T> {
+    let mut clicked = None;
+    egui::Frame::new()
+        .fill(theme::SURFACE)
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.horizontal(|ui| {
+                for (value, words) in options {
+                    let on = chosen == Some(*value);
+                    let (fill, color) = if on {
+                        (theme::LINE, theme::INK_BRIGHT)
+                    } else {
+                        (egui::Color32::TRANSPARENT, theme::INK_FAINT)
+                    };
+                    let button = egui::Button::new(text(*words, Text::Label, color))
+                        .fill(fill)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM));
+                    let response = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().button_padding =
+                                egui::vec2(theme::PILL_PAD, theme::SPACE_1);
+                            add(ui, button)
+                        })
+                        .inner;
+                    if response.clicked() && !on {
+                        clicked = Some(*value);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// A pill that the player clicks, `PILL` high on a `SURFACE` fill, with
+/// `words` in the body style in `INK_BRIGHT`. A `dot` in its color comes
+/// before the words, and a small chevron after them when the pill opens a
+/// `menu`.
+pub fn pill(
+    ui: &mut egui::Ui,
+    words: &str,
+    dot: Option<egui::Color32>,
+    menu: bool,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        words.to_string(),
+        theme::font(Text::Body),
+        theme::INK_BRIGHT,
+    );
+    let gap = theme::SPACE_2 + theme::DOT;
+    let room = [dot.is_some(), menu].iter().filter(|on| **on).count() as f32 * gap;
+    let size = egui::vec2(galley.size().x + room + 2.0 * theme::PILL_PAD, theme::PILL);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let fill = if response.hovered() {
+        theme::SURFACE_RAISED
+    } else {
+        theme::SURFACE
+    };
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
+    let mut left = rect.left() + theme::PILL_PAD;
+    if let Some(color) = dot {
+        let middle = egui::pos2(left + theme::DOT / 2.0, rect.center().y);
+        painter.circle_filled(middle, theme::DOT / 2.0, color);
+        left += gap;
+    }
+    let top = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    let words_right = left + galley.size().x;
+    painter.galley(top, galley, theme::INK_BRIGHT);
+    if menu {
+        let middle = egui::pos2(
+            words_right + theme::SPACE_2 + theme::DOT / 2.0,
+            rect.center().y,
+        );
+        chevron(
+            painter,
+            middle,
+            theme::DOT,
+            Stroke::new(theme::HAIRLINE * 1.5, theme::INK_FAINT),
+        );
+    }
+    focus_outline(ui, &response);
+    response
+}
+
+/// A health line, such as "Ready · 2 warnings": a dot, then the words in
+/// the label style. Whatever follows the first " · " is in `WARN` when
+/// `issues` is true. With `Status::Error` the dot and all the words are in
+/// `ERROR`.
+pub fn health(ui: &mut egui::Ui, status: Status, line: &str, issues: bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+        let size = egui::vec2(theme::DOT, theme::DOT);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), theme::DOT / 2.0, status.color());
+        let font = theme::font(Text::Label);
+        let mut job = egui::text::LayoutJob::default();
+        let mut part = |words: &str, color: egui::Color32| {
+            job.append(words, 0.0, egui::TextFormat::simple(font.clone(), color));
+        };
+        match line.split_once(" · ") {
+            _ if status == Status::Error => part(line, theme::ERROR),
+            Some((first, rest)) if issues => {
+                part(first, theme::INK);
+                part(" · ", theme::INK);
+                part(rest, theme::WARN);
+            }
+            _ => part(line, theme::INK),
+        }
+        ui.label(job);
+    });
+}
+
+/// A dot in `color`, `DOT` wide, centred on the middle of a line of text
+/// in the label style.
+pub fn dot(ui: &mut egui::Ui, color: egui::Color32) {
+    let size = egui::vec2(theme::DOT, x_middle(ui, Text::Label) * 2.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), theme::DOT / 2.0, color);
 }
 
 /// A row of a menu: words on the left in `style` (a tag in the mono style)
