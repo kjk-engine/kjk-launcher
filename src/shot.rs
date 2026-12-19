@@ -22,7 +22,8 @@
 //! separated by commas. `select:<mod>+<mod>` selects those mods.
 //! `menu:<mod>` opens that mod's right-click menu. `profiles` opens the
 //! profile menu, and `alert` opens the alert card. `search:<words>` types
-//! those words into the search field.
+//! those words into the search field. `flash` takes the picture only after
+//! another program changed a mod and its row started to flash.
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -192,6 +193,7 @@ pub struct ListSetup {
     pub profiles: bool,
     pub alert: bool,
     pub search: Option<String>,
+    pub flash: bool,
 }
 
 /// The setup that `KJK_LAUNCHER_LIST` asks for.
@@ -213,6 +215,7 @@ fn list_setup(text: &str) -> ListSetup {
             Some(("search", words)) => setup.search = Some(words.to_string()),
             _ if part == "profiles" => setup.profiles = true,
             _ if part == "alert" => setup.alert = true,
+            _ if part == "flash" => setup.flash = true,
             _ => eprintln!("KJK_LAUNCHER_LIST: {part} is not a setup"),
         }
     }
@@ -307,13 +310,14 @@ mod tests {
 
     #[test]
     fn the_list_setup_reads_each_part() {
-        let setup = list_setup("select:k1cp+robes, menu:robes,profiles,alert,search:hk");
+        let setup = list_setup("select:k1cp+robes, menu:robes,profiles,alert,search:hk,flash");
         let expected = ListSetup {
             select: vec!["k1cp".into(), "robes".into()],
             menu: Some("robes".into()),
             profiles: true,
             alert: true,
             search: Some("hk".into()),
+            flash: true,
         };
         assert_eq!(setup, expected);
         assert_eq!(list_setup(""), ListSetup::default());

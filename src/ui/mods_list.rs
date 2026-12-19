@@ -74,12 +74,16 @@ pub(super) struct ModsView {
     pub(super) profile_menu: bool,
     /// The picture setup of `KJK_LAUNCHER_LIST`, until the list loads.
     pub(super) setup: Option<shot::ListSetup>,
+    /// Whether the picture waits for a row to flash, which
+    /// `KJK_LAUNCHER_LIST=flash` asks for.
+    pub(super) wait_flash: bool,
 }
 
 impl ModsView {
     pub(super) fn new() -> ModsView {
         let setup = shot::list();
         ModsView {
+            wait_flash: setup.flash,
             setup: (setup != shot::ListSetup::default()).then_some(setup),
             ..ModsView::default()
         }
@@ -160,6 +164,7 @@ impl Ready {
                 {
                     let rows = list::changed(seen, listing);
                     mods.flashes.start(&rows, change, now);
+                    mods.wait_flash = false;
                     let typing = ctx.memory(|m| m.has_focus(search_id()));
                     if mods.drag.is_none() && !typing {
                         mods.scroll_to = rows.first().cloned();

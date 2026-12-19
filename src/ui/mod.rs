@@ -1030,7 +1030,7 @@ impl Ready {
         self.typed_window(ctx);
         self.add_build_window(ctx);
         frame::edges(ctx);
-        let busy = self.busy();
+        let busy = self.busy() || self.mods.wait_flash;
         self.shot.frame(ctx, busy);
     }
 
