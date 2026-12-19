@@ -87,6 +87,13 @@ impl Report {
     pub fn is_optional(&self, game: Game) -> bool {
         self.optional.contains(&game)
     }
+
+    /// Whether `game` is optional for the selected kjk version and kjk did
+    /// not find it. A refused folder does not count, because its row in
+    /// the "Setup" section already says why kjk refused it.
+    pub fn optional_and_missing(&self, game: Game) -> bool {
+        self.is_optional(game) && matches!(self.status(game), None | Some(GameStatus::Missing))
+    }
 }
 
 /// The report in kjk's answer, or `None` when the answer is anything else.
@@ -281,6 +288,7 @@ mod tests {
          "ffmpeg": {"status": "missing"}}"#;
         let r = parse(json).unwrap();
         assert!(r.is_optional(Game::Ja));
+        assert!(r.optional_and_missing(Game::Ja));
         assert!(!r.is_optional(Game::K1));
         assert!(!r.is_optional(Game::Tsl));
         assert_eq!(blocked_by(Some(&r)), None);
@@ -308,5 +316,6 @@ mod tests {
         // section stays open so the player sees why kjk refused it.
         assert_eq!(blocked_by(Some(&refused_ja)), None);
         assert!(!all_ready(&refused_ja));
+        assert!(!refused_ja.optional_and_missing(Game::Ja));
     }
 }
