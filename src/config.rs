@@ -1,7 +1,7 @@
 //! Where things live, and the launcher's settings (`launcher.json`).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +45,12 @@ pub struct Config {
     pub last_seen_rev: BTreeMap<String, u64>,
     /// The Settings page the player opened last, such as `saves`.
     pub settings_page: Option<String>,
+    /// The game that the Mods tab shows, `k1` or `tsl`.
+    pub mods_game: Option<String>,
+    /// The groups the player folded in the Mods list, by the profile's
+    /// slug. The mods that follow a group and belong to none fold under
+    /// the empty name.
+    pub mods_folded: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for Config {
@@ -63,6 +69,8 @@ impl Default for Config {
             keep_open_after_play: false,
             last_seen_rev: BTreeMap::new(),
             settings_page: None,
+            mods_game: None,
+            mods_folded: BTreeMap::new(),
         }
     }
 }

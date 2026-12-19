@@ -1,36 +1,71 @@
-//! The Mods tab, and the parts of Play that show mods: a line per game with
-//! its profile and health, the pill of problems and warnings beside Play,
-//! the line about kjk running, and the changes made while the launcher was
-//! closed.
+//! The Mods tab, and the parts of Play that show mods. The Mods tab has
+//! its header here (the game switch, the profile menu and the health
+//! status) with the profile dialogs, and its states before the list comes.
+//! The list is in `mods_list`. Play shows a line per game with its profile
+//! and health, the pill of problems and warnings beside Play, the line
+//! about kjk running, and the changes made while the launcher was closed.
 
+use super::mods_list::{self, menu_item, menu_line, NOT_YET};
 use super::*;
-use crate::service::{State, Unsupported};
-
-/// The newest changes the Mods tab lists.
-const RECENT: usize = 8;
-
-/// How wide the revision number of a change is.
-const REV_WIDTH: f32 = 40.0;
+use crate::service::view::Profile;
+use crate::service::{Edit, State, Unsupported};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::time::Instant;
 
 /// How wide the profile menu of a game line is.
 const PROFILE_MENU: f32 = 260.0;
 
+/// How long the launcher waits for a profile the player made to appear,
+/// before it stops trying to make it the active one.
+const ACTIVATE_WAIT: Duration = Duration::from_secs(10);
+
+/// A dialog about the profiles of the game that Mods shows.
+pub(super) enum ProfileDialog {
+    /// A new profile with the game only, and its name so far.
+    New(String),
+    /// A copy of the profile `from`.
+    Copy {
+        from: String,
+        name: String,
+    },
+    Rename {
+        slug: String,
+        name: String,
+    },
+    Delete {
+        slug: String,
+        name: String,
+    },
+}
+
+/// What the player picked in the profile menu.
+enum ProfileAction {
+    Use(String),
+    New,
+    Copy,
+    Rename,
+    Lock(bool),
+    Delete,
+}
+
 impl Ready {
-    /// The Mods tab. Until the mod list comes, it shows the state of the
-    /// mod service, the games' profiles and the newest changes.
+    /// The Mods tab. Until the service answers, it shows the state of the
+    /// mod service, with `SPACE_4` around it.
     pub(super) fn mods_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        widgets::page_title(ui, "Mods");
         if self.current().is_none() {
-            self.mods_without_kjk(ui, ctx);
+            mods_list::margin(ui, |ui| self.mods_without_kjk(ui, ctx));
             return;
         }
         match self.service.state().clone() {
-            State::Ready if self.service.view().loaded => self.mods_ready(ui),
+            State::Ready if self.service.view().loaded => self.mods_view(ui),
             State::Idle | State::Starting | State::Ready => {
-                widgets::muted(ui, "Starting mod service…");
+                mods_list::margin(ui, |ui| widgets::muted(ui, "Starting mod service…"));
             }
-            State::Unsupported(why) => self.mods_unsupported(ui, ctx, why),
-            State::Refused(why) => {
+            State::Unsupported(why) => {
+                mods_list::margin(ui, |ui| self.mods_unsupported(ui, ctx, why));
+            }
+            State::Refused(why) => mods_list::margin(ui, |ui| {
                 widgets::panel(ui, |ui| {
                     ui.label(widgets::text(
                         "The mod service refused the launcher",
@@ -39,8 +74,261 @@ impl Ready {
                     ));
                     widgets::muted(ui, why);
                 });
+            }),
+            State::Stopped => mods_list::margin(ui, |ui| self.mods_stopped(ui)),
+        }
+    }
+
+    /// The Mods header, `MODS_HEADER` high: the game switch, a divider, the
+    /// profile menu and the health status on the left, and `Add mod` on the
+    /// right. Below `MODS_NARROW` the health status shows only its dot and
+    /// its counts.
+    pub(super) fn mods_header(&mut self, ui: &mut egui::Ui) {
+        let narrow = ui.ctx().content_rect().width() < theme::MODS_NARROW;
+        let game = self.mods_game();
+        let view = self.service.view();
+        let line = view.game(game.key()).cloned().unwrap_or_default();
+        let profiles: Vec<Profile> = view.profiles_of(game.key()).cloned().collect();
+        let listing = view.listing.as_ref();
+        let health = listing.map(|l| l.health.clone()).or(line.health.clone());
+        let locked = listing.is_some_and(|l| l.locked);
+        let (mut chosen, mut action, mut alert) = (None, None, false);
+        mods_list::strip(ui, theme::MODS_HEADER, |ui, _| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_3;
+            chosen = widgets::segmented(
+                ui,
+                Some(game),
+                &[(Game::K1, Game::K1.name()), (Game::Tsl, Game::Tsl.name())],
+            );
+            divider(ui);
+            if let Some(name) = &line.name {
+                let button = profile_button(ui, name, locked);
+                let open = std::mem::take(&mut self.mods.profile_menu);
+                let command = if button.clicked() {
+                    Some(egui::SetOpenCommand::Toggle)
+                } else {
+                    open.then_some(egui::SetOpenCommand::Bool(true))
+                };
+                egui::Popup::from_response(&button)
+                    .open_memory(command)
+                    .frame(widgets::raised_frame())
+                    .width(PROFILE_MENU)
+                    .align(egui::RectAlign::BOTTOM_START)
+                    .show(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        action = profile_menu(ui, &profiles, locked);
+                    });
             }
-            State::Stopped => self.mods_stopped(ui),
+            if let Some(health) = &health {
+                alert = health_status(ui, health, narrow).clicked();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(false, |ui| widgets::primary_button(ui, "Add mod"))
+                    .response
+                    .on_disabled_hover_text(NOT_YET);
+            });
+        });
+        if let Some(game) = chosen {
+            self.config.mods_game = Some(game.key().to_string());
+            self.mods.selection.clear();
+            self.mods.alert_open = false;
+            self.save();
+        }
+        if alert {
+            self.mods.alert_open = !self.mods.alert_open;
+        }
+        let active = line.active.unwrap_or_default();
+        let name = line.name.unwrap_or_default();
+        match action {
+            Some(ProfileAction::Use(slug)) => self.service.use_profile(&slug),
+            Some(ProfileAction::New) => self.mods.dialog = Some(ProfileDialog::New(String::new())),
+            Some(ProfileAction::Copy) => {
+                let name = format!("{name} copy");
+                self.mods.dialog = Some(ProfileDialog::Copy { from: active, name });
+            }
+            Some(ProfileAction::Rename) => {
+                self.mods.dialog = Some(ProfileDialog::Rename { slug: active, name });
+            }
+            Some(ProfileAction::Delete) => {
+                self.mods.dialog = Some(ProfileDialog::Delete { slug: active, name });
+            }
+            Some(ProfileAction::Lock(on)) => {
+                let command = json!({ "cmd": "lock", "on": on });
+                self.service
+                    .edit(Edit::Commands(vec![command]), move |l| l.locked = on);
+            }
+            None => {}
+        }
+    }
+
+    /// The open profile dialog, and the question before an edit of a
+    /// locked profile.
+    pub(super) fn mods_dialogs(&mut self, ctx: &egui::Context) {
+        self.locked_dialog(ctx);
+        let Some(dialog) = &mut self.mods.dialog else {
+            return;
+        };
+        let (title, button, note) = match dialog {
+            ProfileDialog::New(_) => (
+                "New profile",
+                "Make profile",
+                "The new profile starts with the game only.",
+            ),
+            ProfileDialog::Copy { .. } => (
+                "Copy profile",
+                "Copy profile",
+                "The copy starts with the same mods in the same order.",
+            ),
+            ProfileDialog::Rename { .. } => ("Rename profile", "Rename", ""),
+            ProfileDialog::Delete { .. } => ("Delete profile", "Delete profile", ""),
+        };
+        let (mut submit, mut cancel) = (false, false);
+        let escape = dialogs::dialog(ctx, title, |ui, first| {
+            let ready = match dialog {
+                ProfileDialog::Delete { name, .. } => {
+                    let words = format!(
+                        "Delete the profile {name}? Its mods stay in the library, and Undo brings the profile back."
+                    );
+                    ui.add(
+                        egui::Label::new(widgets::text(words, Text::Body, theme::INK_MUTED)).wrap(),
+                    );
+                    true
+                }
+                ProfileDialog::New(name)
+                | ProfileDialog::Copy { name, .. }
+                | ProfileDialog::Rename { name, .. } => {
+                    let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
+                    let field = widgets::add(ui, field);
+                    if first {
+                        field.request_focus();
+                    }
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if !note.is_empty() {
+                        widgets::muted(ui, note);
+                    }
+                    !name.trim().is_empty()
+                }
+            };
+            submit &= ready;
+            ui.add_space(theme::SPACE_3);
+            ui.horizontal(|ui| {
+                let delete = matches!(dialog, ProfileDialog::Delete { .. });
+                let main = ui.add_enabled_ui(ready, |ui| {
+                    dialogs::main_button(ui, button, first && delete)
+                });
+                submit |= main.inner.clicked();
+                cancel = widgets::secondary_button(ui, "Cancel").clicked();
+            });
+        });
+        if cancel || escape {
+            self.mods.dialog = None;
+        } else if submit {
+            if let Some(dialog) = self.mods.dialog.take() {
+                self.profile_change(dialog);
+            }
+        }
+    }
+
+    /// Sends the answer of a profile dialog to the service. A new profile
+    /// or a copy becomes the active one once the service lists it. A
+    /// deleted profile can come back with Undo.
+    fn profile_change(&mut self, dialog: ProfileDialog) {
+        let game = self.mods_game();
+        let view = self.service.view();
+        let before: BTreeSet<String> = view.profiles.iter().map(|p| p.slug.clone()).collect();
+        let active = view.game(game.key()).and_then(|line| line.active.clone());
+        let mut made = false;
+        let mut undo = None;
+        let commands = match dialog {
+            ProfileDialog::New(name) => {
+                made = true;
+                vec![json!({ "cmd": "profile_new", "name": name.trim(), "game": game.key() })]
+            }
+            ProfileDialog::Copy { from, name } => {
+                made = true;
+                vec![json!({ "cmd": "profile_copy", "from": from, "name": name.trim() })]
+            }
+            ProfileDialog::Rename { slug, name } => {
+                vec![json!({ "cmd": "profile_rename", "slug": slug, "name": name.trim() })]
+            }
+            ProfileDialog::Delete { slug, name } => {
+                // kjk does not delete the active profile, so another one of
+                // the game becomes active first, in the same revision.
+                let other = (view.profiles_of(game.key()))
+                    .find(|p| p.slug != slug)
+                    .map(|p| p.slug.clone());
+                let mut commands = Vec::new();
+                if active.as_deref() == Some(slug.as_str()) {
+                    if let Some(other) = other {
+                        commands.push(json!({ "cmd": "profile_use", "slug": other }));
+                    }
+                }
+                commands.push(json!({ "cmd": "profile_delete", "slug": slug }));
+                undo = Some(format!("Deleted the profile {name}."));
+                commands
+            }
+        };
+        self.service.edit(Edit::Commands(commands), |_| {});
+        if made {
+            self.mods.activate = Some((game.key().to_string(), before, Instant::now()));
+        }
+        if let Some(words) = undo {
+            self.notice = Some(Notice::Undo(words));
+        }
+    }
+
+    /// Makes the profile the player made the active one, once the service
+    /// lists it.
+    pub(super) fn activate_new_profile(&mut self) {
+        let Some((game, before, asked)) = &self.mods.activate else {
+            return;
+        };
+        if asked.elapsed() > ACTIVATE_WAIT {
+            self.mods.activate = None;
+            return;
+        }
+        if self.service.editing() {
+            return;
+        }
+        let made = (self.service.view().profiles_of(game))
+            .find(|p| !before.contains(&p.slug))
+            .map(|p| p.slug.clone());
+        if let Some(slug) = made {
+            self.mods.activate = None;
+            self.service.use_profile(&slug);
+        }
+    }
+
+    /// Asks before an edit of a locked profile. Once the player agrees, the
+    /// launcher does not ask again for that profile until it restarts.
+    fn locked_dialog(&mut self, ctx: &egui::Context) {
+        if self.mods.locked_edit.is_none() {
+            return;
+        }
+        let listing = self.service.view().listing.as_ref();
+        let name = listing.map(|l| l.name.clone()).unwrap_or_default();
+        let slug = listing.map(|l| l.profile.clone()).unwrap_or_default();
+        let (mut change, mut cancel) = (false, false);
+        let escape = dialogs::dialog(ctx, "Change a locked profile?", |ui, first| {
+            let words = format!(
+                "{name} is locked for a playthrough. Changing its mods can change how the saves of that playthrough load."
+            );
+            ui.add(egui::Label::new(widgets::text(words, Text::Body, theme::INK_MUTED)).wrap());
+            ui.add_space(theme::SPACE_3);
+            ui.horizontal(|ui| {
+                change = dialogs::main_button(ui, "Change it", first).clicked();
+                cancel = widgets::secondary_button(ui, "Cancel").clicked();
+            });
+        });
+        if cancel || escape {
+            self.mods.locked_edit = None;
+        } else if change {
+            if let Some((edit, local)) = self.mods.locked_edit.take() {
+                self.mods.unlocked = Some(slug);
+                self.edit_mods(edit, local);
+            }
         }
     }
 
@@ -168,53 +456,6 @@ impl Ready {
         }
     }
 
-    /// The service answers: the line about kjk running, the changes made
-    /// while the launcher was closed, the games, and the newest changes.
-    fn mods_ready(&mut self, ui: &mut egui::Ui) {
-        self.running_line(ui);
-        self.catch_up_card(ui, false);
-        self.mods_section(ui);
-        ui.add_space(theme::SPACE_6);
-        self.recent_changes(ui);
-        ui.add_space(theme::SPACE_6);
-        self.service_line(ui);
-    }
-
-    /// The newest changes, newest first: the revision, who made it, and the
-    /// service's summary. An AI's name is in the AI colour.
-    fn recent_changes(&mut self, ui: &mut egui::Ui) {
-        widgets::section_label(ui, "Recent changes");
-        let history = &self.service.view().history;
-        if history.is_empty() {
-            widgets::muted(ui, "Nobody has changed the mods yet.");
-            return;
-        }
-        for line in history.iter().take(RECENT) {
-            widgets::hairline(ui);
-            widgets::line(ui, |ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(REV_WIDTH, theme::COMPACT),
-                    egui::Sense::hover(),
-                );
-                widgets::paint_centred(
-                    ui,
-                    &line.rev.to_string(),
-                    Text::Mono,
-                    theme::INK_FAINT,
-                    rect.left(),
-                    rect.center().y,
-                );
-                let color = if line.ai { theme::AI } else { theme::INK };
-                ui.label(widgets::text(&line.actor, Text::Label, color));
-                ui.add(
-                    egui::Label::new(widgets::text(line.summary(), Text::Body, theme::INK_MUTED))
-                        .truncate(),
-                );
-            });
-        }
-        widgets::hairline(ui);
-    }
-
     /// One line on the state of the mod service, with Restart when it
     /// stopped.
     pub(super) fn service_line(&mut self, ui: &mut egui::Ui) {
@@ -315,15 +556,8 @@ impl Ready {
                 })
             })
             .collect();
-        // Play names the section after the mods. The Mods tab has that name
-        // in its title already.
-        let label = if self.tab == Tab::Play {
-            self.catch_up_card(ui, true);
-            "Mods"
-        } else {
-            "Games"
-        };
-        widgets::section_label(ui, label);
+        self.catch_up_card(ui, true);
+        widgets::section_label(ui, "Mods");
         ui.add_space(theme::SPACE_2);
         if installed.is_empty() {
             widgets::muted(ui, "Choose a game folder in Setup to manage its mods.");
@@ -426,4 +660,140 @@ impl Ready {
             .collect();
         Some((words, color, lines.join("\n")))
     }
+}
+
+/// The profile menu: the game's profiles with their mod counts, the active
+/// one checked, then what the player can do with the active profile.
+fn profile_menu(ui: &mut egui::Ui, profiles: &[Profile], locked: bool) -> Option<ProfileAction> {
+    let mut picked = None;
+    for profile in profiles {
+        let count = profile.mods.to_string();
+        if menu_item(ui, &profile.name, &count, profile.active, true).clicked() && !profile.active {
+            picked = Some(ProfileAction::Use(profile.slug.clone()));
+        }
+    }
+    menu_line(ui);
+    let lock = if locked {
+        "Unlock profile"
+    } else {
+        "Lock profile"
+    };
+    let items = [
+        ("New profile", ProfileAction::New, true),
+        ("Copy profile", ProfileAction::Copy, true),
+        ("Rename profile", ProfileAction::Rename, true),
+        (lock, ProfileAction::Lock(!locked), true),
+        ("Delete profile", ProfileAction::Delete, profiles.len() > 1),
+    ];
+    for (words, action, enabled) in items {
+        let item = menu_item(ui, words, "", false, enabled);
+        let item = if enabled {
+            item
+        } else {
+            item.on_hover_text("A game keeps at least one profile.")
+        };
+        if item.clicked() {
+            picked = Some(action);
+        }
+    }
+    picked
+}
+
+/// The profile button of the Mods header: the profile's name in the
+/// heading style in `INK_BRIGHT`, a lock sign when it is locked, and a
+/// chevron. It is `PILL` high, with `SURFACE` under the pointer.
+fn profile_button(ui: &mut egui::Ui, name: &str, locked: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        name.to_string(),
+        theme::font(Text::Heading),
+        theme::INK_BRIGHT,
+    );
+    let lock = if locked {
+        theme::SIGN + theme::SPACE_2
+    } else {
+        0.0
+    };
+    let width = galley.size().x + lock + theme::SPACE_1 + theme::SIGN + 2.0 * theme::SPACE_2;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, theme::PILL), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::RADIUS_MD),
+            theme::SURFACE,
+        );
+    }
+    let mut x = rect.left() + theme::SPACE_2;
+    let middle = rect.center().y;
+    if locked {
+        widgets::paint_lock(
+            painter,
+            egui::pos2(x + theme::SIGN / 2.0, middle),
+            theme::INK_MUTED,
+        );
+        x += lock;
+    }
+    let width = galley.size().x;
+    painter.galley(
+        egui::pos2(x, middle - galley.size().y / 2.0),
+        galley,
+        theme::INK_BRIGHT,
+    );
+    let chevron = egui::pos2(x + width + theme::SPACE_1 + theme::SIGN / 2.0, middle);
+    widgets::paint_menu_chevron(painter, chevron, theme::INK_FAINT);
+    let response = if locked {
+        response.on_hover_text("This profile is locked for a playthrough.")
+    } else {
+        response
+    };
+    widgets::focus_outline(ui, &response);
+    response
+}
+
+/// The health status of the Mods header, such as "Ready · 2 warnings". A
+/// click opens or closes the alert card. When `narrow`, only the dot and
+/// the counts show.
+fn health_status(ui: &mut egui::Ui, health: &mod_view::Health, narrow: bool) -> egui::Response {
+    let status = if health.cant_start() {
+        Status::Error
+    } else {
+        Status::Ok
+    };
+    let issues = health.problems + health.warnings > 0;
+    let line = if narrow {
+        health
+            .line
+            .split_once(" · ")
+            .map_or("", |(_, counts)| counts)
+    } else {
+        health.line.as_str()
+    };
+    let shown = ui
+        .scope(|ui| widgets::health(ui, status, line, issues))
+        .response;
+    let response = ui
+        .interact(
+            shown.rect,
+            ui.scope_id().with("health status"),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = if narrow {
+        response.on_hover_text(&health.line)
+    } else {
+        response
+    };
+    widgets::focus_outline(ui, &response);
+    response
+}
+
+/// A 1 by 16 `LINE` divider between the game switch and the profile.
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(theme::HAIRLINE, theme::SPACE_4),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, theme::LINE);
 }

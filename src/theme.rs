@@ -27,6 +27,35 @@ pub const AI: Color32 = Color32::from_rgb(0x8f, 0xb8, 0xff);
 /// `AI` at 12% over `GROUND`, worked out ahead so that it is opaque: the
 /// fill of the cards about an AI's work and the tint of rows an AI changed.
 pub const AI_WASH: Color32 = Color32::from_rgb(0x21, 0x26, 0x2e);
+/// The tint of a row that an AI changed a moment ago: `AI` at 18% over
+/// `GROUND`.
+pub const AI_FLASH: Color32 = over_ground(AI, 180);
+/// The tint of a row that someone other than an AI changed a moment ago,
+/// such as kjk Studio.
+pub const FLASH: Color32 = over_ground(INK, 80);
+/// The light wash of a mod that the selected mod replaces files of: `OK`
+/// at 6.5% over `GROUND`.
+pub const EARLIER_WASH: Color32 = over_ground(OK, 65);
+/// The light wash of a mod that replaces files of the selected mod: `WARN`
+/// at 6.5% over `GROUND`.
+pub const LATER_WASH: Color32 = over_ground(WARN, 65);
+/// The fills of the chips on mod rows: the status colour at 14% over the
+/// row.
+pub const WARN_CHIP: Color32 = over_ground(WARN, 140);
+pub const ERROR_CHIP: Color32 = over_ground(ERROR, 140);
+
+/// `color` at `permille` thousandths of full strength over `GROUND`,
+/// worked out ahead so that the result is opaque.
+pub const fn over_ground(color: Color32, permille: u32) -> Color32 {
+    const fn mix(top: u8, ground: u8, permille: u32) -> u8 {
+        ((top as u32 * permille + ground as u32 * (1000 - permille) + 500) / 1000) as u8
+    }
+    Color32::from_rgb(
+        mix(color.r(), GROUND.r(), permille),
+        mix(color.g(), GROUND.g(), permille),
+        mix(color.b(), GROUND.b(), permille),
+    )
+}
 
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
@@ -84,6 +113,40 @@ pub const PILL_PAD: f32 = 10.0;
 /// The width of a game's name on its line on the Play page.
 pub const GAME_NAME: f32 = 68.0;
 
+/// The height of every row of the Mods list: a mod, a group's header and
+/// the folded Game setup row. `LIST_ROW` stays for Settings.
+pub const MOD_ROW: f32 = 28.0;
+/// The height of the Mods header, with the game switch and the profile.
+pub const MODS_HEADER: f32 = 40.0;
+/// The height of the filter strip under the Mods header.
+pub const FILTER_STRIP: f32 = 32.0;
+/// The height of the alert bar above the list, which has `SPACE_1` above it.
+pub const ALERT_BAR: f32 = 28.0;
+/// The width of the priority number at the start of a mod row.
+pub const MOD_NUMBER: f32 = 22.0;
+/// The side of the check box of a mod row.
+pub const MOD_CHECK: f32 = 16.0;
+/// The side of the pin button of a mod row.
+pub const MOD_PIN: f32 = 20.0;
+/// The width of the drag handle at the end of a mod row.
+pub const MOD_HANDLE: f32 = 8.0;
+/// The width of the search field of the Mods tab.
+pub const SEARCH_WIDTH: f32 = 210.0;
+/// Below this window width, the health status of the Mods header shows
+/// only its dot and its counts.
+pub const MODS_NARROW: f32 = 880.0;
+/// The size of a switch, and of the knob inside it.
+pub const SWITCH: egui::Vec2 = egui::vec2(34.0, 20.0);
+pub const SWITCH_KNOB: f32 = 16.0;
+/// The room between a switch and its words.
+pub const SWITCH_GAP: f32 = 10.0;
+/// The size of the painted signs on mod rows: the fold chevron, the pin
+/// and the lock.
+pub const SIGN: f32 = 8.0;
+/// The width of the left bar of a row that conflicts with the selected mod
+/// or that changed a moment ago.
+pub const ROW_BAR: f32 = 2.0;
+
 /// A dialog's widest content.
 pub const DIALOG_WIDTH: f32 = 440.0;
 
@@ -102,6 +165,10 @@ pub const RESIZE_EDGE: f32 = 6.0;
 /// The window's size when it opens, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [960.0, 600.0];
 pub const WINDOW_MIN: [f32; 2] = [800.0, 520.0];
+
+/// The signs that the launcher writes as text. Geist and egui's own fonts
+/// lack chevrons and check marks, so the launcher paints those.
+pub const TEXT_SIGNS: &str = "‹›×▲▼·…";
 
 /// The text styles of the design system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +456,25 @@ mod tests {
         assert_eq!(font(Text::Mono).family, FontFamily::Monospace);
     }
 
+    /// The signs the launcher writes as text must be in its fonts, or the
+    /// window shows empty boxes in their place.
+    #[test]
+    fn the_fonts_have_every_sign_the_launcher_writes() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        for text in [Text::Body, Text::Label, Text::Mono, Text::Heading] {
+            let id = font(text);
+            for sign in TEXT_SIGNS.chars() {
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&id, sign)),
+                    "{sign} in {text:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn ai_wash_is_ai_at_twelve_percent_over_the_ground() {
         let blend = |ai: u8, ground: u8| (0.12 * ai as f32 + 0.88 * ground as f32).round() as u8;
@@ -398,5 +484,6 @@ mod tests {
             blend(AI.b(), GROUND.b()),
         );
         assert_eq!(AI_WASH, expected);
+        assert_eq!(over_ground(AI, 120), AI_WASH);
     }
 }

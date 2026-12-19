@@ -260,7 +260,7 @@ impl Ready {
         ui.add_space(theme::SPACE_6);
         self.backups_section(ui);
         ui.add_space(theme::SPACE_4);
-        let backup = widgets::checkbox(
+        let backup = widgets::switch(
             ui,
             &mut self.config.backup_before_new_version,
             "Back up the saves before a version starts for the first time",

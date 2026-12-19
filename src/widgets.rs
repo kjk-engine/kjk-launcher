@@ -363,20 +363,31 @@ pub fn status(ui: &mut egui::Ui, status: Status, word: &str) {
     });
 }
 
+/// What the player pressed on a notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoticeClick {
+    pub dismissed: bool,
+    /// The notice's own action, such as Undo.
+    pub action: bool,
+}
+
 /// A notice: the dot in the status color, then the words in the label
 /// style, wrapped over as many lines as they need, and "Dismiss" at the
-/// right end. Returns true when Dismiss is pressed.
-pub fn notice(ui: &mut egui::Ui, status: Status, words: &str) -> bool {
-    let mut dismissed = false;
+/// right end. An `action`, such as "Undo", stands before Dismiss.
+pub fn notice(ui: &mut egui::Ui, status: Status, words: &str, action: Option<&str>) -> NoticeClick {
+    let mut click = NoticeClick::default();
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        dismissed = text_button(ui, "Dismiss").clicked();
+        click.dismissed = text_button(ui, "Dismiss").clicked();
+        if let Some(action) = action {
+            click.action = text_button(ui, action).clicked();
+        }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
             dot(ui, status.color());
             ui.add(egui::Label::new(text(words, Text::Label, theme::INK)).wrap());
         });
     });
-    dismissed
+    click
 }
 
 /// A 1px `LINE` across the width.
@@ -599,7 +610,8 @@ pub fn pill(
 
 /// A health line, such as "Ready · 2 warnings": a dot, then the words in
 /// the label style. Whatever follows the first " · " is in `WARN` when
-/// `issues` is true. With `Status::Error` the dot and all the words are in
+/// `issues` is true, and so is a line of counts alone, such as "2
+/// warnings". With `Status::Error` the dot and all the words are in
 /// `ERROR`.
 pub fn health(ui: &mut egui::Ui, status: Status, line: &str, issues: bool) {
     ui.horizontal(|ui| {
@@ -620,6 +632,7 @@ pub fn health(ui: &mut egui::Ui, status: Status, line: &str, issues: bool) {
                 part(" · ", theme::INK);
                 part(rest, theme::WARN);
             }
+            None if issues => part(line, theme::WARN),
             _ => part(line, theme::INK),
         }
         ui.label(job);
@@ -691,6 +704,182 @@ pub fn row(ui: &mut egui::Ui, left: impl FnOnce(&mut egui::Ui), right: impl FnOn
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
     ui.add_space(theme::SPACE_3);
+}
+
+/// A switch, then `label` in the body style. The switch is a `SWITCH` pill
+/// with a `SWITCH_KNOB` knob. Off, the track is `CONTROL_BORDER` and an
+/// `INK_BRIGHT` knob sits at the left. On, the track is `INK` and a
+/// `GROUND` knob sits at the right. A click on the switch or on its words
+/// turns it over, and so does Space while it has the focus.
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::font(Text::Body), theme::INK);
+    let size = egui::vec2(
+        theme::SWITCH.x + theme::SWITCH_GAP + galley.size().x,
+        theme::SWITCH.y.max(galley.size().y),
+    );
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let state = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, state, label));
+    let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+    let track = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - theme::SWITCH.y / 2.0),
+        theme::SWITCH,
+    );
+    let painter = ui.painter();
+    let radius = CornerRadius::same((theme::SWITCH.y / 2.0) as u8);
+    painter.rect_filled(
+        track,
+        radius,
+        theme::CONTROL_BORDER.lerp_to_gamma(theme::INK, how_on),
+    );
+    let inset = (theme::SWITCH.y - theme::SWITCH_KNOB) / 2.0 + theme::SWITCH_KNOB / 2.0;
+    let x = egui::lerp((track.left() + inset)..=(track.right() - inset), how_on);
+    painter.circle_filled(
+        egui::pos2(x, track.center().y),
+        theme::SWITCH_KNOB / 2.0,
+        theme::INK_BRIGHT.lerp_to_gamma(theme::GROUND, how_on),
+    );
+    let top = egui::pos2(
+        track.right() + theme::SWITCH_GAP,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(top, galley, theme::INK);
+    focus_outline(ui, &response);
+    response
+}
+
+/// Paints the check box of a mod row in `rect`. Off, it is a
+/// `CONTROL_BORDER` outline on `GROUND`. On, it is an `INK_MUTED` outline
+/// on `SURFACE_RAISED` with an `INK` check mark. Under the pointer the
+/// outline is `INK`.
+pub fn paint_check(painter: &egui::Painter, rect: egui::Rect, on: bool, hovered: bool) {
+    let (fill, outline) = if on {
+        (theme::SURFACE_RAISED, theme::INK_MUTED)
+    } else {
+        (theme::GROUND, theme::CONTROL_BORDER)
+    };
+    let outline = if hovered { theme::INK } else { outline };
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(theme::HAIRLINE, outline),
+        egui::StrokeKind::Inside,
+    );
+    if on {
+        let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * rect.width();
+        let mark = vec![at(0.26, 0.52), at(0.43, 0.69), at(0.75, 0.33)];
+        painter.add(egui::Shape::line(mark, Stroke::new(1.5, theme::INK)));
+    }
+}
+
+/// Paints a chip of a mod row: `words` in the label style in `color` on
+/// `fill`, from `left`, centred on `middle`. Returns where the chip is.
+pub fn paint_chip(
+    ui: &egui::Ui,
+    words: &str,
+    fill: egui::Color32,
+    color: egui::Color32,
+    left: f32,
+    middle: f32,
+) -> egui::Rect {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(words.to_string(), theme::font(Text::Label), color);
+    let pad = egui::vec2(6.0, 1.0);
+    let size = galley.size() + 2.0 * pad;
+    let rect = egui::Rect::from_min_size(egui::pos2(left, middle - size.y / 2.0), size);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+    painter.galley(rect.min + pad, galley, color);
+    rect
+}
+
+/// Paints a chevron `SIGN` wide, centred on `middle`: pointing right when
+/// `open` is false, and down when it is true.
+pub fn paint_fold(painter: &egui::Painter, middle: egui::Pos2, open: bool, color: egui::Color32) {
+    let half = theme::SIGN / 2.0;
+    let stroke = Stroke::new(1.5, color);
+    let points = if open {
+        vec![
+            middle + egui::vec2(-half, -half / 2.0),
+            middle + egui::vec2(0.0, half / 2.0),
+            middle + egui::vec2(half, -half / 2.0),
+        ]
+    } else {
+        vec![
+            middle + egui::vec2(-half / 2.0, -half),
+            middle + egui::vec2(half / 2.0, 0.0),
+            middle + egui::vec2(-half / 2.0, half),
+        ]
+    };
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+/// Paints a menu chevron that points down, as after "Restored and fixed"
+/// in the Mods header, `SIGN` wide and centred on `middle`.
+pub fn paint_menu_chevron(painter: &egui::Painter, middle: egui::Pos2, color: egui::Color32) {
+    chevron(painter, middle, theme::SIGN, Stroke::new(1.5, color));
+}
+
+/// Paints a pin centred on `middle`: a round head, a short bar under it
+/// and a point below.
+pub fn paint_pin(painter: &egui::Painter, middle: egui::Pos2, color: egui::Color32) {
+    let s = theme::SIGN;
+    let stroke = Stroke::new(1.5, color);
+    let head = middle + egui::vec2(0.0, -s * 0.3);
+    painter.circle_filled(head, s * 0.32, color);
+    let bar = middle.y + s * 0.1;
+    painter.line_segment(
+        [
+            egui::pos2(middle.x - s * 0.45, bar),
+            egui::pos2(middle.x + s * 0.45, bar),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(middle.x, bar),
+            egui::pos2(middle.x, middle.y + s * 0.7),
+        ],
+        stroke,
+    );
+}
+
+/// Paints a padlock centred on `middle`, for a part of the game that is
+/// always on.
+pub fn paint_lock(painter: &egui::Painter, middle: egui::Pos2, color: egui::Color32) {
+    let s = theme::SIGN;
+    let body =
+        egui::Rect::from_center_size(middle + egui::vec2(0.0, s * 0.2), egui::vec2(s, s * 0.7));
+    painter.rect_filled(body, CornerRadius::same(1), color);
+    let (x0, x1, top) = (middle.x - s * 0.3, middle.x + s * 0.3, middle.y - s * 0.6);
+    let shackle = vec![
+        egui::pos2(x0, body.top()),
+        egui::pos2(x0, top + s * 0.15),
+        egui::pos2(middle.x - s * 0.15, top),
+        egui::pos2(middle.x + s * 0.15, top),
+        egui::pos2(x1, top + s * 0.15),
+        egui::pos2(x1, body.top()),
+    ];
+    painter.add(egui::Shape::line(shackle, Stroke::new(1.5, color)));
+}
+
+/// Paints a drag handle in `rect`: two columns of three dots.
+pub fn paint_handle(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    for column in [0.25, 0.75] {
+        for row in [0.2, 0.5, 0.8] {
+            let at = rect.min + egui::vec2(column * rect.width(), row * rect.height());
+            painter.circle_filled(at, 1.0, color);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ impl Ready {
                     ));
                 }
                 ui.add_space(theme::SPACE_2);
-                let pause = widgets::checkbox(ui, &mut paused, "Pause AI").changed();
+                let pause = widgets::switch(ui, &mut paused, "Pause AI").changed();
                 (mode, pause)
             })
             .inner;

@@ -7,6 +7,7 @@ mod frame;
 mod lighting;
 mod mod_service;
 mod mods;
+mod mods_list;
 mod play;
 mod settings;
 mod versions;
@@ -160,6 +161,8 @@ enum Notice {
     Warn(String),
     Info(String),
     Error(String),
+    /// Something the player can take back, with Undo.
+    Undo(String),
 }
 
 /// What a folder is being chosen for.
@@ -344,6 +347,8 @@ struct Ready {
     /// When the launcher last asked whether a game started elsewhere still
     /// runs.
     running_checked: Option<std::time::Instant>,
+    /// The Mods tab's list, filter, selection and dialogs.
+    mods: mods_list::ModsView,
 }
 
 enum App {
@@ -409,6 +414,7 @@ impl App {
                     catch_up_checked: false,
                     playing: None,
                     running_checked: None,
+                    mods: mods_list::ModsView::new(),
                 };
                 ready.typed = shot::typed_open().map(|text| TypedPath {
                     folder_for: FolderFor::KjkFolder,
@@ -959,9 +965,15 @@ impl Ready {
             ctx.request_repaint_after(wait);
         }
 
+        // The Mods tab's bars and list reach the window's edges.
+        let margin = if self.tab == Tab::Mods {
+            0
+        } else {
+            theme::SPACE_8 as i8
+        };
         let page = egui::Frame::new()
             .fill(theme::GROUND)
-            .inner_margin(egui::Margin::same(theme::SPACE_8 as i8));
+            .inner_margin(egui::Margin::same(margin));
         let bar = egui::Frame::new()
             .fill(theme::GROUND)
             .inner_margin(egui::Margin::symmetric(
@@ -1010,12 +1022,11 @@ impl Ready {
                 // inside their panel. Settings scrolls only its open page.
                 Tab::Play => self.play_tab(ui, ctx),
                 Tab::Settings => self.settings_tab(ui, ctx),
-                Tab::Mods => {
-                    scroll_area().show(ui, |ui| self.mods_tab(ui, ctx));
-                }
+                Tab::Mods => self.mods_tab(ui, ctx),
             });
 
         self.confirm_window(ctx);
+        self.mods_dialogs(ctx);
         self.typed_window(ctx);
         self.add_build_window(ctx);
         frame::edges(ctx);
@@ -1186,14 +1197,21 @@ impl Ready {
 
     /// The notice on its own line above the footer, with Dismiss.
     fn notice_line(&mut self, ui: &mut egui::Ui) {
-        let (status, words) = match &self.notice {
-            Some(Notice::Info(text)) => (Status::Ok, text.clone()),
-            Some(Notice::Warn(text)) => (Status::Warn, text.clone()),
-            Some(Notice::Error(text)) => (Status::Error, text.clone()),
+        let (status, words, action) = match &self.notice {
+            Some(Notice::Info(text)) => (Status::Ok, text.clone(), None),
+            Some(Notice::Warn(text)) => (Status::Warn, text.clone(), None),
+            Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
+            Some(Notice::Undo(text)) => (Status::Ok, text.clone(), Some("Undo")),
             None => return,
         };
         ui.add_space(theme::SPACE_3);
-        if widgets::notice(ui, status, &words) {
+        let click = widgets::notice(ui, status, &words, action);
+        if click.action {
+            let undo = serde_json::json!({ "cmd": "undo" });
+            self.service
+                .edit(mod_link::Edit::Commands(vec![undo]), |_| {});
+        }
+        if click.dismissed || click.action {
             self.notice = None;
         }
         ui.add_space(theme::SPACE_3);

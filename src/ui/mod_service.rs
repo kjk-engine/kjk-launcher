@@ -21,6 +21,7 @@ impl Ready {
         }
         let target = self.service_target();
         self.service.want(target);
+        self.service.show_game(Some(self.mods_game().key()));
         self.service.poll();
         self.point_shim();
         if self.service.take_restarted() {
@@ -34,13 +35,20 @@ impl Ready {
         if let Some(error) = self.service.take_errors().pop() {
             self.notice = Some(Notice::Error(error));
         }
-        if self.service.take_applies_on_next_start() {
+        if self.service.take_conflict() {
+            self.notice = Some(Notice::Warn(mod_link::CONFLICT.into()));
+        }
+        // Mods says that kjk runs above its list, so an edit there shows
+        // no notice (section 9.4 of the plan).
+        if self.service.take_applies_on_next_start() && self.tab != Tab::Mods {
             self.notice = Some(Notice::Info(
                 "kjk is running. Your change applies the next time kjk starts.".into(),
             ));
         }
         self.look_for_catch_up();
+        self.activate_new_profile();
         let changes = self.service.take_changes();
+        self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
             for change in &changes {
                 self.saw_change(change);
