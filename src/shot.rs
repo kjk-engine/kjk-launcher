@@ -15,7 +15,14 @@
 //! Settings down that far. `KJK_LAUNCHER_WAIT=<seconds>` takes the picture
 //! no sooner than that many seconds after the window opened, so that a
 //! change made meanwhile shows in it. `KJK_LAUNCHER_KEYS="tab tab shift+tab enter"` replays
-//! those keys one by one and saves a numbered picture after each.
+//! those keys one by one and saves a numbered picture after each. A key can
+//! have `shift+`, `alt+` and `cmd+` before it (`cmd+` is Ctrl outside
+//! macOS), such as `alt+up` or `cmd+shift+z`.
+//! `KJK_LAUNCHER_LIST` sets up the Mods list for a picture. It takes parts
+//! separated by commas. `select:<mod>+<mod>` selects those mods.
+//! `menu:<mod>` opens that mod's right-click menu. `profiles` opens the
+//! profile menu, and `alert` opens the alert card. `search:<words>` types
+//! those words into the search field.
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -141,14 +148,22 @@ fn save(ctx: &egui::Context, to: PathBuf, close: bool) {
     });
 }
 
-/// A key of `KJK_LAUNCHER_KEYS`: tab, shift+tab, up, down, left, right,
-/// enter, space or escape.
+/// A key of `KJK_LAUNCHER_KEYS`: tab, up, down, left, right, enter, space,
+/// escape or a letter, with any of `shift+`, `alt+` and `cmd+` before it.
 fn key(name: &str) -> Option<(egui::Key, egui::Modifiers)> {
     use egui::Key;
-    let (shift, name) = match name.strip_prefix("shift+") {
-        Some(rest) => (true, rest),
-        None => (false, name),
-    };
+    let mut modifiers = egui::Modifiers::NONE;
+    let mut name = name;
+    loop {
+        let (modifier, rest) = match name.split_once('+') {
+            Some(("shift", rest)) => (egui::Modifiers::SHIFT, rest),
+            Some(("alt", rest)) => (egui::Modifiers::ALT, rest),
+            Some(("cmd", rest)) => (egui::Modifiers::COMMAND, rest),
+            _ => break,
+        };
+        modifiers |= modifier;
+        name = rest;
+    }
     let key = match name {
         "tab" => Key::Tab,
         "up" => Key::ArrowUp,
@@ -158,14 +173,50 @@ fn key(name: &str) -> Option<(egui::Key, egui::Modifiers)> {
         "enter" => Key::Enter,
         "space" => Key::Space,
         "escape" => Key::Escape,
-        _ => return None,
+        letter => Key::from_name(&letter.to_ascii_uppercase())?,
     };
-    let modifiers = if shift {
-        egui::Modifiers::SHIFT
-    } else {
-        egui::Modifiers::NONE
-    };
+    // On macOS, egui reads Cmd as the command key and also sets `mac_cmd`.
+    if modifiers.command && cfg!(target_os = "macos") {
+        modifiers.mac_cmd = true;
+    } else if modifiers.command {
+        modifiers.ctrl = true;
+    }
     Some((key, modifiers))
+}
+
+/// How `KJK_LAUNCHER_LIST` sets up the Mods list for a picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListSetup {
+    pub select: Vec<String>,
+    pub menu: Option<String>,
+    pub profiles: bool,
+    pub alert: bool,
+    pub search: Option<String>,
+}
+
+/// The setup that `KJK_LAUNCHER_LIST` asks for.
+pub fn list() -> ListSetup {
+    let text = std::env::var("KJK_LAUNCHER_LIST").unwrap_or_default();
+    list_setup(&text)
+}
+
+fn list_setup(text: &str) -> ListSetup {
+    let mut setup = ListSetup::default();
+    for part in text
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        match part.split_once(':') {
+            Some(("select", mods)) => setup.select = mods.split('+').map(str::to_string).collect(),
+            Some(("menu", name)) => setup.menu = Some(name.to_string()),
+            Some(("search", words)) => setup.search = Some(words.to_string()),
+            _ if part == "profiles" => setup.profiles = true,
+            _ if part == "alert" => setup.alert = true,
+            _ => eprintln!("KJK_LAUNCHER_LIST: {part} is not a setup"),
+        }
+    }
+    setup
 }
 
 /// The window size `KJK_LAUNCHER_SIZE=<width>x<height>` asks for, in points.
@@ -226,4 +277,45 @@ pub fn add_build() -> Option<Option<PathBuf>> {
 pub fn move_to() -> Option<PathBuf> {
     let menu = std::env::var("KJK_LAUNCHER_MENU").ok()?;
     menu.strip_prefix("move:").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_read_their_modifiers() {
+        use egui::{Key, Modifiers};
+        let command = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        let cases = [
+            ("down", Some((Key::ArrowDown, Modifiers::NONE))),
+            ("shift+tab", Some((Key::Tab, Modifiers::SHIFT))),
+            ("alt+up", Some((Key::ArrowUp, Modifiers::ALT))),
+            ("cmd+f", Some((Key::F, command))),
+            ("cmd+shift+z", Some((Key::Z, command | Modifiers::SHIFT))),
+            ("hyper+x", None),
+            ("nothing", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(key(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_list_setup_reads_each_part() {
+        let setup = list_setup("select:k1cp+robes, menu:robes,profiles,alert,search:hk");
+        let expected = ListSetup {
+            select: vec!["k1cp".into(), "robes".into()],
+            menu: Some("robes".into()),
+            profiles: true,
+            alert: true,
+            search: Some("hk".into()),
+        };
+        assert_eq!(setup, expected);
+        assert_eq!(list_setup(""), ListSetup::default());
+    }
 }
