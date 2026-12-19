@@ -202,11 +202,14 @@ pub enum Line {
     /// A group's header. `key` is the group's name, or `NO_GROUP` for mods
     /// after a group that belong to no group. The header stands above
     /// `count` mods, from the mod at place `first` in the load order (the
-    /// first mod is at place 0).
+    /// first mod is at place 0). `shown` is the number of those mods that
+    /// the filter keeps, which the header shows. Without a filter, it is
+    /// `count`.
     Group {
         key: String,
         first: usize,
         count: usize,
+        shown: usize,
         folded: bool,
     },
     /// A mod, as its index in `Listing::mods` and its priority number. The
@@ -306,6 +309,7 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
                     key,
                     first: at,
                     count: run,
+                    shown: kept.len(),
                     folded,
                 });
             }

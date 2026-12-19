@@ -782,11 +782,13 @@ fn health_status(ui: &mut egui::Ui, health: &mod_view::Health, narrow: bool) -> 
         Status::Ok
     };
     let issues = health.problems + health.warnings > 0;
+    // A narrow window shows only the counts. A line without counts, such
+    // as "Ready", stays whole, so that the dot never stands alone.
     let line = if narrow {
         health
             .line
             .split_once(" · ")
-            .map_or("", |(_, counts)| counts)
+            .map_or(health.line.as_str(), |(_, counts)| counts)
     } else {
         health.line.as_str()
     };

@@ -420,10 +420,14 @@ impl Ready {
                 widgets::dot(ui, issue_color(issue));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     chevron_after(ui, &format!("1 of {count} · Show"), false);
-                    ui.add(
-                        egui::Label::new(widgets::text(issue.title(), Text::Label, theme::INK))
-                            .truncate(),
-                    );
+                    // The sentence starts at the dot, in the room that the
+                    // pager leaves.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(widgets::text(issue.title(), Text::Label, theme::INK))
+                                .truncate(),
+                        );
+                    });
                 });
             });
         });
@@ -549,7 +553,9 @@ impl Ready {
             );
             let name = number + theme::SPACE_2 + theme::MOD_CHECK + theme::SPACE_2;
             widgets::paint_centred(ui, "Mod", Text::Label, theme::INK_FAINT, name, middle);
+            let name_end = name + widgets::width(ui, "Mod", Text::Label) + theme::SPACE_4;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_3;
                 ui.add_enabled_ui(false, |ui| widgets::text_button(ui, "Sort"))
                     .response
                     .on_disabled_hover_text("Sort is not ready yet.");
@@ -559,10 +565,14 @@ impl Ready {
                         "Showing {} of {} mods. Clear the filter to drag mods.",
                         frame.lines.shown, frame.lines.total
                     );
-                    ui.add(
-                        egui::Label::new(widgets::text(note, Text::Label, theme::INK_FAINT))
-                            .truncate(),
-                    );
+                    // The note keeps clear of "Mod" on the left.
+                    let room = (ui.available_rect_before_wrap().right() - name_end).max(0.0);
+                    ui.allocate_ui(egui::vec2(room, ui.available_height()), |ui| {
+                        ui.add(
+                            egui::Label::new(widgets::text(note, Text::Label, theme::INK_FAINT))
+                                .truncate(),
+                        );
+                    });
                 }
             });
         });
@@ -582,8 +592,11 @@ impl Ready {
                 let top = at as f32 * theme::MOD_ROW;
                 let (offset, height) = self.mods.scrolled;
                 if top < offset || top + theme::MOD_ROW > offset + height {
-                    area = area
-                        .vertical_scroll_offset((top - (height - theme::MOD_ROW) / 2.0).max(0.0));
+                    // The row goes to the middle, but the list never
+                    // scrolls past its last row.
+                    let end = frame.lines.lines.len() as f32 * theme::MOD_ROW - height;
+                    let middle = top - (height - theme::MOD_ROW) / 2.0;
+                    area = area.vertical_scroll_offset(middle.min(end).max(0.0));
                 }
             }
         }
@@ -668,8 +681,8 @@ impl Ready {
                 part_line(ui, rect, id, frame, &frame.listing.mods[*index], events)
             }
             Line::Group {
-                key, count, folded, ..
-            } => group_line(ui, rect, id, frame, line, key, *count, *folded, events),
+                key, shown, folded, ..
+            } => group_line(ui, rect, id, frame, line, key, *shown, *folded, events),
             Line::Mod { index, number } => {
                 self.mod_line(ui, rect, id, frame, *index, *number, events)
             }

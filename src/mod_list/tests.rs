@@ -83,9 +83,9 @@ fn shown(
             Line::Setup => "setup".to_string(),
             Line::Part(index) => listing.mods[*index].name.clone(),
             Line::Group {
-                key, count, folded, ..
+                key, shown, folded, ..
             } => format!(
-                "[{} {count}]{}",
+                "[{} {shown}]{}",
                 group_title(key),
                 if *folded { "+" } else { "" }
             ),
@@ -230,13 +230,14 @@ fn groups_head_each_run_and_fold() {
     for (folded, expected) in cases {
         assert_eq!(shown(&list, &all, &folded, false), expected);
     }
-    // A filter unfolds every group and leaves out headers with no kept mod.
+    // A filter unfolds every group, leaves out headers with no kept mod, and
+    // counts only the kept mods.
     let search = Filter {
         search: "C".into(),
         ..Filter::default()
     };
     let folded = BTreeSet::from(["Fixes".to_string()]);
-    assert_eq!(shown(&list, &search, &folded, false), "setup [Fixes 2] 3c");
+    assert_eq!(shown(&list, &search, &folded, false), "setup [Fixes 1] 3c");
     // Without groups there are no headers, and an open Game setup lists
     // the parts of the game.
     let plain = listing("ab");

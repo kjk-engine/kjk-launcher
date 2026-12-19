@@ -29,7 +29,8 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Frames drawn before the picture is taken.
+/// Frames in a row with nothing loading before the picture is taken. A menu
+/// that opened when the last reply came in has faded in by then.
 const SETTLE: u32 = 20;
 /// Frames between two replayed keys, and how many frames after a key its
 /// picture is taken.
@@ -40,6 +41,8 @@ const KEY_SHOT: u32 = 5;
 pub struct Shot {
     to: Option<PathBuf>,
     frames: u32,
+    /// Frames in a row with nothing loading.
+    calm: u32,
     /// No picture before this time (`KJK_LAUNCHER_WAIT`).
     not_before: Option<std::time::Instant>,
     asked: bool,
@@ -94,11 +97,12 @@ impl Shot {
             return;
         };
         self.frames += 1;
+        self.calm = if busy { 0 } else { self.calm + 1 };
         ctx.request_repaint();
         if self.asked {
             return;
         }
-        if self.start.is_none() && self.frames >= SETTLE && !busy {
+        if self.start.is_none() && self.calm >= SETTLE {
             self.start = Some(self.frames);
         }
         let Some(start) = self.start else {
