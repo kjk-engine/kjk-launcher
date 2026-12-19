@@ -35,6 +35,8 @@ pub struct Config {
     pub launched: Vec<String>,
     /// Skip kjk's startup splash screen (`KJK_NO_SPLASH=1`).
     pub skip_splash: bool,
+    /// The player dismissed the notice that kjk did not find Jedi Academy.
+    pub ja_notice_dismissed: bool,
 }
 
 impl Default for Config {
@@ -50,6 +52,7 @@ impl Default for Config {
             keep_backups: 10,
             launched: Vec::new(),
             skip_splash: false,
+            ja_notice_dismissed: false,
         }
     }
 }

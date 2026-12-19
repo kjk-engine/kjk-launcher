@@ -23,6 +23,9 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
   From kjk 0.26 on, Jedi Academy is optional. Without it, kjk plays in
   Classic KOTOR mode. Versions of kjk before 0.26 also need Jedi Academy
   before Play is enabled.
+- When kjk 0.26 or later does not find Jedi Academy, the Play page shows a
+  notice with "Choose folder" and "Dismiss". A player who dismisses it can
+  still choose the folder under "Show details" in the Setup list.
 - Under the Setup list, the Play page shows the release notes of the
   selected version.
 - "Choose folder" lets you pick a game's folder. kjk checks the folder
