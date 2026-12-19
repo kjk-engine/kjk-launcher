@@ -1,0 +1,806 @@
+//! The Mods tab's load order list without its drawing (section 6.3 of
+//! `docs/mod-manager-plan.md` in kjk). This module decides which lines the
+//! list shows, what the filter keeps, what the selection is, which commands
+//! a move, a toggle or a pin sends, which rows replace each other's files,
+//! and which rows flash after another program changed them. The window
+//! draws what this module decides, and the tests check the decisions
+//! without a window.
+
+use crate::service::view::{Change, Listing, ModRow, PERSON};
+use eframe::egui::{Key, Modifiers};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+/// How long a row flashes after another program changed it.
+pub const FLASH: Duration = Duration::from_secs(2);
+
+/// How long the flash stays at full strength before it fades out.
+const FLASH_FULL: Duration = Duration::from_millis(1500);
+
+/// The fold key of the mods that follow a group but belong to no group.
+pub const NO_GROUP: &str = "";
+
+/// The underline tabs of the filter strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    All,
+    /// Only the mods with a problem or a warning.
+    Issues,
+}
+
+/// The sub-filters of `Filter ▾` that the launcher can apply by itself.
+/// `Updates` and `Workshop` wait for the mod index and for Workshop rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    /// The player's own mods in My mods.
+    Mine,
+    /// The mods that are turned off.
+    Off,
+}
+
+impl Only {
+    pub const ALL: [Only; 2] = [Only::Mine, Only::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Only::Mine => "My mods",
+            Only::Off => "Off",
+        }
+    }
+
+    fn keeps(self, row: &ModRow) -> bool {
+        match self {
+            Only::Mine => row.mine(),
+            Only::Off => !row.enabled,
+        }
+    }
+}
+
+/// What the filter strip keeps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filter {
+    pub tab: Tab,
+    pub only: Option<Only>,
+    /// The words in the search field.
+    pub search: String,
+}
+
+impl Filter {
+    /// Whether the filter hides any mod. While it does, the list cannot be
+    /// dragged and `Alt+Up` and `Alt+Down` do nothing.
+    pub fn active(&self) -> bool {
+        self.tab != Tab::All || self.only.is_some() || !self.search.trim().is_empty()
+    }
+
+    /// Whether the list shows `row`, which has the issues in `marks`.
+    pub fn keeps(&self, row: &ModRow, marks: Option<&Marks>) -> bool {
+        let flagged = row.paused.is_some() || marks.is_some_and(Marks::flagged);
+        let search = self.search.trim().to_lowercase();
+        (self.tab == Tab::All || flagged)
+            && self.only.is_none_or(|only| only.keeps(row))
+            && (search.is_empty()
+                || row.name.to_lowercase().contains(&search)
+                || row.title().to_lowercase().contains(&search))
+    }
+}
+
+/// What the list shows beside one mod: its problems, its warnings, and the
+/// mods it replaces files of or that replace its files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    pub problems: usize,
+    pub warnings: usize,
+    /// The earlier mods whose files this mod replaces.
+    pub replaces: BTreeSet<String>,
+    /// The later mods that replace files of this mod.
+    pub replaced_by: BTreeSet<String>,
+}
+
+impl Marks {
+    /// Whether the mod has a problem or a warning.
+    pub fn flagged(&self) -> bool {
+        self.problems + self.warnings > 0
+    }
+}
+
+/// The marks of every mod that an issue names. The service sends one
+/// warning for each file that one mod replaces in another, and the counters
+/// count mods, so many warnings about one pair count once.
+pub fn marks(listing: &Listing) -> HashMap<String, Marks> {
+    let position: HashMap<&str, usize> = (listing.mods.iter().enumerate())
+        .map(|(at, row)| (row.name.as_str(), at))
+        .collect();
+    let mut marks: HashMap<String, Marks> = HashMap::new();
+    for issue in &listing.issues {
+        for name in &issue.mods {
+            let mark = marks.entry(name.clone()).or_default();
+            if issue.is_problem() {
+                mark.problems += 1;
+            } else {
+                mark.warnings += 1;
+            }
+        }
+        if !issue.replaces() {
+            continue;
+        }
+        for earlier in &issue.mods {
+            for later in &issue.mods {
+                let (Some(a), Some(b)) =
+                    (position.get(earlier.as_str()), position.get(later.as_str()))
+                else {
+                    continue;
+                };
+                if a < b {
+                    let entry = marks.entry(later.clone()).or_default();
+                    entry.replaces.insert(earlier.clone());
+                    let entry = marks.entry(earlier.clone()).or_default();
+                    entry.replaced_by.insert(later.clone());
+                }
+            }
+        }
+    }
+    marks
+}
+
+/// The status chip of a mod row, besides the name of an AI during a flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chip {
+    /// The mod's files are gone from the disk (`M109`). The chip is red.
+    FilesMissing,
+    /// A problem pauses the mod, and the game starts without it.
+    Paused,
+}
+
+impl Chip {
+    pub fn of(row: &ModRow) -> Option<Chip> {
+        match row.paused.as_deref()? {
+            "M109" => Some(Chip::FilesMissing),
+            _ => Some(Chip::Paused),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Chip::FilesMissing => "Files missing",
+            Chip::Paused => "Paused",
+        }
+    }
+}
+
+/// The partner tint of a row while another mod is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Partner {
+    /// The selected mod replaces files of this earlier mod. The tint is
+    /// green.
+    Earlier,
+    /// This later mod replaces files of the selected mod. The tint is amber.
+    Later,
+}
+
+/// The partner tint of `name` while `selected` is the only selected mod.
+pub fn partner(marks: &HashMap<String, Marks>, selected: &str, name: &str) -> Option<Partner> {
+    let mark = marks.get(selected)?;
+    if mark.replaces.contains(name) {
+        Some(Partner::Earlier)
+    } else if mark.replaced_by.contains(name) {
+        Some(Partner::Later)
+    } else {
+        None
+    }
+}
+
+/// One 28-pixel line of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    /// The Game setup row, folded or unfolded.
+    Setup,
+    /// A part of the game while Game setup is unfolded, as its index in
+    /// `Listing::mods`.
+    Part(usize),
+    /// A group's header. `key` is the group's name, or `NO_GROUP` for mods
+    /// after a group that belong to no group. The header stands above
+    /// `count` mods, from the mod at place `first` in the load order (the
+    /// first mod is at place 0).
+    Group {
+        key: String,
+        first: usize,
+        count: usize,
+        folded: bool,
+    },
+    /// A mod, as its index in `Listing::mods` and its priority number. The
+    /// first mod is number 1, and a mod with a higher number replaces the
+    /// files of mods with lower numbers.
+    Mod { index: usize, number: usize },
+}
+
+/// The lines of the list, and how many mods the filter shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub lines: Vec<Line>,
+    /// How many mods the filter keeps, in folded groups too.
+    pub shown: usize,
+    /// How many mods the profile has.
+    pub total: usize,
+}
+
+impl Lines {
+    /// The names of the mod rows in the order the list shows them.
+    pub fn names<'a>(&self, listing: &'a Listing) -> Vec<&'a str> {
+        (self.lines.iter())
+            .filter_map(|line| match line {
+                Line::Mod { index, .. } => Some(listing.mods[*index].name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The position of the row of mod `name`.
+    pub fn row_of(&self, listing: &Listing, name: &str) -> Option<usize> {
+        self.lines.iter().position(
+            |line| matches!(line, Line::Mod { index, .. } if listing.mods[*index].name == name),
+        )
+    }
+}
+
+/// How the list is folded and filtered.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape<'a> {
+    pub filter: &'a Filter,
+    /// The keys of the folded groups.
+    pub folded: &'a BTreeSet<String>,
+    /// Whether Game setup shows each part of the game.
+    pub setup_open: bool,
+    pub marks: &'a HashMap<String, Marks>,
+}
+
+/// The lines of `listing`: Game setup, then each mod in load order under
+/// its group's header. A header starts each run of mods of one group. When
+/// the profile has groups, mods that follow a group and belong to none get a
+/// header of their own, so that they do not seem to belong to the group
+/// above. The filter shows the headers of groups with a kept mod only, and
+/// it unfolds every group, so that each kept mod shows.
+pub fn lines(listing: &Listing, shape: Shape) -> Lines {
+    let mut out = Lines {
+        lines: vec![Line::Setup],
+        ..Lines::default()
+    };
+    if shape.setup_open {
+        out.lines.extend(
+            (listing.mods.iter().enumerate())
+                .filter(|(_, row)| row.foundation())
+                .map(|(index, _)| Line::Part(index)),
+        );
+    }
+    let filtering = shape.filter.active();
+    let mods: Vec<(usize, &ModRow)> = (listing.mods.iter().enumerate())
+        .filter(|(_, row)| !row.foundation())
+        .collect();
+    out.total = mods.len();
+    let group_of = |row: &ModRow| listing.group_of(&row.name).map(str::to_string);
+    let mut at = 0;
+    while at < mods.len() {
+        let group = group_of(mods[at].1);
+        let run = mods[at..]
+            .iter()
+            .take_while(|(_, row)| group_of(row) == group)
+            .count();
+        let header = group.clone().or_else(|| {
+            let after_group = at > 0 && listing.groups.as_ref().is_some_and(|g| !g.is_empty());
+            after_group.then(|| NO_GROUP.to_string())
+        });
+        let kept: Vec<(usize, usize)> = (at..at + run)
+            .filter(|i| {
+                let (_, row) = mods[*i];
+                shape.filter.keeps(row, shape.marks.get(&row.name))
+            })
+            .map(|i| (mods[i].0, i + 1))
+            .collect();
+        out.shown += kept.len();
+        let mut folded = false;
+        if let Some(key) = header {
+            if !(filtering && kept.is_empty()) {
+                folded = !filtering && shape.folded.contains(&key);
+                out.lines.push(Line::Group {
+                    key,
+                    first: at,
+                    count: run,
+                    folded,
+                });
+            }
+        }
+        if !folded {
+            out.lines.extend(
+                kept.into_iter()
+                    .map(|(index, number)| Line::Mod { index, number }),
+            );
+        }
+        at += run;
+    }
+    out
+}
+
+/// The words of a group header: its name, or "No group".
+pub fn group_title(key: &str) -> &str {
+    if key == NO_GROUP {
+        "No group"
+    } else {
+        key
+    }
+}
+
+/// The names of the mods under the group header `line`.
+pub fn group_mods(listing: &Listing, line: &Line) -> Vec<String> {
+    match line {
+        Line::Group { first, count, .. } => order(listing)
+            .into_iter()
+            .skip(*first)
+            .take(*count)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The mods' names in load order, without the parts of the game.
+pub fn order(listing: &Listing) -> Vec<String> {
+    listing.mods().map(|row| row.name.clone()).collect()
+}
+
+/// `order` with the selected mods one row up or down. Each run of selected
+/// mods trades places with the mod next to it. A run at the top that moves
+/// up, or at the bottom that moves down, stays.
+pub fn nudge(order: &[String], selected: &BTreeSet<String>, up: bool) -> Vec<String> {
+    let mut new = order.to_vec();
+    if !up {
+        new.reverse();
+    }
+    for at in 1..new.len() {
+        if selected.contains(&new[at]) && !selected.contains(&new[at - 1]) {
+            new.swap(at, at - 1);
+        }
+    }
+    if !up {
+        new.reverse();
+    }
+    new
+}
+
+/// `order` with the selected mods at the top or at the bottom, in their
+/// order.
+pub fn to_end(order: &[String], selected: &BTreeSet<String>, top: bool) -> Vec<String> {
+    let (picked, rest): (Vec<String>, Vec<String>) = order
+        .iter()
+        .cloned()
+        .partition(|name| selected.contains(name));
+    if top {
+        [picked, rest].concat()
+    } else {
+        [rest, picked].concat()
+    }
+}
+
+/// `order` with the selected mods dropped just above the mod `before`, or
+/// at the bottom when `before` is `None`. When the player drops the mods on
+/// a selected mod, they go above the first mod below it that is not
+/// selected.
+pub fn drop_at(order: &[String], selected: &BTreeSet<String>, before: Option<&str>) -> Vec<String> {
+    let target = before.and_then(|before| {
+        let from = order.iter().position(|name| name == before)?;
+        order[from..].iter().find(|name| !selected.contains(*name))
+    });
+    let (picked, mut rest): (Vec<String>, Vec<String>) = order
+        .iter()
+        .cloned()
+        .partition(|name| selected.contains(name));
+    let at = target
+        .and_then(|target| rest.iter().position(|name| name == target))
+        .unwrap_or(rest.len());
+    rest.splice(at..at, picked);
+    rest
+}
+
+/// The commands that put the mods in `moved` where `new` has them: one
+/// `move` for each, from the top down. The first mod goes to the top, and
+/// every other one goes just after the mod above it in `new`. Each moved
+/// mod gets its command, because a mod that keeps its place among the moved
+/// mods can still need one.
+pub fn move_commands(new: &[String], moved: &BTreeSet<String>) -> Vec<Value> {
+    (new.iter().enumerate())
+        .filter(|(_, name)| moved.contains(*name))
+        .map(|(at, name)| {
+            let to = match at {
+                0 => json!("top"),
+                _ => json!({ "after": new[at - 1] }),
+            };
+            json!({ "cmd": "move", "name": name, "to": to })
+        })
+        .collect()
+}
+
+/// Puts the mods of `listing` in the order `new`, as the window shows a
+/// move before the service answers. The parts of the game keep their
+/// places.
+pub fn reorder(listing: &mut Listing, new: &[String]) {
+    let mut rows: HashMap<String, ModRow> = (listing.mods.iter())
+        .filter(|row| !row.foundation())
+        .map(|row| (row.name.clone(), row.clone()))
+        .collect();
+    let mut next = new.iter();
+    for slot in listing.mods.iter_mut().filter(|row| !row.foundation()) {
+        if let Some(row) = next.next().and_then(|name| rows.remove(name)) {
+            *slot = row;
+        }
+    }
+}
+
+/// One command `cmd` for each mod in `names`, such as `pin` or `remove`.
+pub fn each(cmd: &str, names: &[String]) -> Vec<Value> {
+    names
+        .iter()
+        .map(|name| json!({ "cmd": cmd, "name": name }))
+        .collect()
+}
+
+/// Whether turning the mods `names` on or off turns them on: it does when
+/// one of them is off.
+pub fn turns_on(listing: &Listing, names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| listing.find(name).is_some_and(|row| !row.enabled))
+}
+
+/// The commands that turn the mods `names` on or off. A mod that already
+/// is in that state gets no command.
+pub fn switch_commands(listing: &Listing, names: &[String], on: bool) -> Vec<Value> {
+    let changing: Vec<String> = (names.iter())
+        .filter(|name| listing.find(name).is_some_and(|row| row.enabled != on))
+        .cloned()
+        .collect();
+    each(if on { "enable" } else { "disable" }, &changing)
+}
+
+/// Sets each of `names` on or off in `listing`, as the window shows the
+/// change before the service answers.
+pub fn set_enabled(listing: &mut Listing, names: &[String], on: bool) {
+    for row in listing
+        .mods
+        .iter_mut()
+        .filter(|row| names.contains(&row.name))
+    {
+        row.enabled = on;
+    }
+}
+
+/// The selected mods, by name, so that the selection stays when a new list
+/// arrives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Selection {
+    names: BTreeSet<String>,
+    /// Where `Shift+Click` and `Shift+Up` start their range.
+    anchor: Option<String>,
+    /// The row that `Up` and `Down` move from.
+    focus: Option<String>,
+}
+
+impl Selection {
+    pub fn names(&self) -> &BTreeSet<String> {
+        &self.names
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The one selected mod, when exactly one is selected.
+    pub fn single(&self) -> Option<&str> {
+        match self.names.len() {
+            1 => self.names.first().map(String::as_str),
+            _ => None,
+        }
+    }
+
+    pub fn focus(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
+    /// The selected mods in load order.
+    pub fn in_order(&self, order: &[String]) -> Vec<String> {
+        order
+            .iter()
+            .filter(|name| self.names.contains(*name))
+            .cloned()
+            .collect()
+    }
+
+    /// A click selects only `name`.
+    pub fn click(&mut self, name: &str) {
+        self.names = BTreeSet::from([name.to_string()]);
+        self.anchor = Some(name.to_string());
+        self.focus = Some(name.to_string());
+    }
+
+    /// `Ctrl+Click` (`Cmd+Click` on macOS) adds `name` or takes it out.
+    pub fn toggle(&mut self, name: &str) {
+        if !self.names.remove(name) {
+            self.names.insert(name.to_string());
+        }
+        self.anchor = Some(name.to_string());
+        self.focus = Some(name.to_string());
+    }
+
+    /// `Shift+Click` selects the rows from the anchor to `name`, in the
+    /// order the list shows them.
+    pub fn extend(&mut self, name: &str, visible: &[&str]) {
+        let anchor = self.anchor.clone().unwrap_or_else(|| name.to_string());
+        let (Some(a), Some(b)) = (
+            visible.iter().position(|n| *n == anchor),
+            visible.iter().position(|n| *n == name),
+        ) else {
+            self.click(name);
+            return;
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        self.names = visible[from..=to].iter().map(|n| n.to_string()).collect();
+        self.anchor = Some(anchor);
+        self.focus = Some(name.to_string());
+    }
+
+    /// `Up` or `Down` moves the selection one row, and with `Shift` it
+    /// extends the selection. With nothing selected, `Down` selects the
+    /// first row and `Up` the last one.
+    pub fn step(&mut self, visible: &[&str], down: bool, extend: bool) {
+        let Some(last) = visible.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .focus
+            .as_deref()
+            .and_then(|focus| visible.iter().position(|n| *n == focus));
+        let next = match (at, down) {
+            (Some(at), true) => (at + 1).min(last),
+            (Some(at), false) => at.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        if extend && at.is_some() {
+            self.extend(visible[next], visible);
+        } else {
+            self.click(visible[next]);
+        }
+    }
+
+    /// Selects nothing.
+    pub fn clear(&mut self) {
+        *self = Selection::default();
+    }
+
+    /// Forgets the mods that `listing` no longer has.
+    pub fn retain(&mut self, listing: &Listing) {
+        self.names.retain(|name| listing.find(name).is_some());
+        for slot in [&mut self.anchor, &mut self.focus] {
+            if slot
+                .as_deref()
+                .is_some_and(|name| listing.find(name).is_none())
+            {
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// What a key does in the list (section 6.3, "Keyboard").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// `Up` or `Down` moves the selection, and `Shift` extends it.
+    Step { down: bool, extend: bool },
+    /// `Alt+Up` or `Alt+Down` moves the selected mods one row.
+    Nudge { up: bool },
+    /// `Space` turns the selected mods on or off.
+    Switch,
+    /// `Enter` opens the inspector.
+    Inspect,
+    /// `Ctrl+F` (`Cmd+F` on macOS) jumps to the search field.
+    Search,
+    /// `Ctrl+Z` (`Cmd+Z`) takes back the newest change.
+    Undo,
+    /// `Ctrl+Shift+Z` (`Cmd+Shift+Z`) applies a taken-back change again.
+    Redo,
+    /// `Escape` closes what is open, or clears the selection.
+    Escape,
+}
+
+/// What `key` with exactly the modifiers `modifiers` does. `command` is
+/// `Cmd` on macOS and `Ctrl` elsewhere.
+pub fn key_action(key: Key, modifiers: Modifiers) -> Option<KeyAction> {
+    let plain = modifiers.is_none();
+    let shift_only = modifiers == Modifiers::SHIFT;
+    let alt_only = modifiers.alt && !modifiers.shift && !modifiers.command && !modifiers.ctrl;
+    let command = modifiers.command && !modifiers.alt;
+    match key {
+        Key::ArrowUp | Key::ArrowDown => {
+            let down = key == Key::ArrowDown;
+            if plain || shift_only {
+                Some(KeyAction::Step {
+                    down,
+                    extend: shift_only,
+                })
+            } else if alt_only {
+                Some(KeyAction::Nudge { up: !down })
+            } else {
+                None
+            }
+        }
+        Key::Space if plain => Some(KeyAction::Switch),
+        Key::Enter if plain => Some(KeyAction::Inspect),
+        Key::Escape if plain => Some(KeyAction::Escape),
+        Key::F if command && !modifiers.shift => Some(KeyAction::Search),
+        Key::Z if command && modifiers.shift => Some(KeyAction::Redo),
+        Key::Z if command => Some(KeyAction::Undo),
+        _ => None,
+    }
+}
+
+/// How strong a row's flash is `elapsed` after it started: full for 1.5
+/// seconds, then fading to nothing at 2 seconds.
+pub fn flash_strength(elapsed: Duration) -> f32 {
+    if elapsed <= FLASH_FULL {
+        1.0
+    } else if elapsed >= FLASH {
+        0.0
+    } else {
+        let fade = (FLASH - FLASH_FULL).as_secs_f32();
+        (FLASH - elapsed).as_secs_f32() / fade
+    }
+}
+
+/// The mods that differ between two lists of one profile: mods that are
+/// new, mods whose state changed, and mods that moved. A mod moved when it
+/// is not part of the longest sequence of mods that kept their order.
+pub fn changed(old: &Listing, new: &Listing) -> Vec<String> {
+    let kept = kept_order(&order(old), &order(new));
+    new.mods()
+        .filter(|row| match old.find(&row.name) {
+            None => true,
+            Some(before) => before != *row || !kept.contains(&row.name),
+        })
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+/// The longest sequence of names that `old` and `new` both have in the
+/// same order.
+fn kept_order(old: &[String], new: &[String]) -> BTreeSet<String> {
+    let (n, m) = (old.len(), new.len());
+    let mut table = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old[i] == new[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let mut kept = BTreeSet::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old[i] == new[j] {
+            kept.insert(old[i].clone());
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
+/// The newest change that someone other than the player made to `profile`
+/// after revision `from` and up to revision `to`. The player's own changes
+/// never flash.
+pub fn others_change<'a>(
+    changes: &'a [Change],
+    profile: &str,
+    from: u64,
+    to: u64,
+) -> Option<&'a Change> {
+    changes
+        .iter()
+        .filter(|change| change.rev > from && change.rev <= to && change.actor != PERSON)
+        .filter(|change| change.profiles.is_empty() || change.profiles.iter().any(|p| p == profile))
+        .max_by_key(|change| change.rev)
+}
+
+/// A row that flashes: when it started, and who made the change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flash {
+    pub started: Instant,
+    pub actor: String,
+    pub ai: bool,
+}
+
+/// The rows that flash, by mod name.
+#[derive(Clone, Debug, Default)]
+pub struct Flashes {
+    rows: HashMap<String, Flash>,
+}
+
+impl Flashes {
+    /// Starts the flash of each of `names`, for `change`. Each row flashes
+    /// once, for two seconds.
+    pub fn start(&mut self, names: &[String], change: &Change, now: Instant) {
+        for name in names {
+            let flash = Flash {
+                started: now,
+                actor: change.actor.clone(),
+                ai: change.ai,
+            };
+            self.rows.insert(name.clone(), flash);
+        }
+    }
+
+    /// The flash of `name` and its strength at `now`, while it lasts.
+    pub fn get(&self, name: &str, now: Instant) -> Option<(&Flash, f32)> {
+        let flash = self.rows.get(name)?;
+        let strength = flash_strength(now.saturating_duration_since(flash.started));
+        (strength > 0.0).then_some((flash, strength))
+    }
+
+    /// Forgets the flashes that ended. Returns whether one still lasts, so
+    /// that the window draws again.
+    pub fn prune(&mut self, now: Instant) -> bool {
+        self.rows
+            .retain(|_, flash| now.saturating_duration_since(flash.started) < FLASH);
+        !self.rows.is_empty()
+    }
+}
+
+/// The issues in the order the alert bar pages through them: problems
+/// first, then warnings, each in the service's order.
+pub fn alert_order(listing: &Listing) -> Vec<usize> {
+    let (mut problems, warnings): (Vec<usize>, Vec<usize>) =
+        (0..listing.issues.len()).partition(|at| listing.issues[*at].is_problem());
+    problems.extend(warnings);
+    problems
+}
+
+/// The name of a part of the game in the Game setup rows.
+pub fn part_title(row: &ModRow, game: &str) -> String {
+    match row.kind.as_str() {
+        "install" => game.to_string(),
+        "override" => "Override folder".into(),
+        "workshop" => "Steam Workshop".into(),
+        "movie_duels" => "Movie Duels".into(),
+        _ => row.name.clone(),
+    }
+}
+
+/// The `part` that the command `foundation` takes for a part of the game
+/// that the player can turn on or off.
+pub fn part_key(row: &ModRow) -> Option<&'static str> {
+    match row.kind.as_str() {
+        "override" => Some("override"),
+        "workshop" => Some("workshop"),
+        _ => None,
+    }
+}
+
+/// The folded Game setup row's summary: the parts of the game that are on,
+/// such as "KOTOR, Override folder".
+pub fn setup_summary(listing: &Listing, game: &str) -> String {
+    (listing.mods.iter())
+        .filter(|row| row.foundation() && row.enabled)
+        .map(|row| part_title(row, game))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests;
