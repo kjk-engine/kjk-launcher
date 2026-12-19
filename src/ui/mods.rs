@@ -486,22 +486,42 @@ impl Ready {
         });
     }
 
-    /// "kjk is running": edits wait for its next start.
+    /// The line on Play while kjk runs. Edits wait for its next start.
     pub(super) fn running_line(&mut self, ui: &mut egui::Ui) {
         if !self.game_running() {
             return;
         }
+        let words = self.running_words(None);
         widgets::panel(ui, |ui| {
             ui.horizontal(|ui| {
                 widgets::dot(ui, theme::OK);
-                ui.label(widgets::text(
-                    "kjk is running. Your edits apply the next time kjk starts.",
-                    Text::Label,
-                    theme::INK,
-                ));
+                ui.label(widgets::text(words, Text::Label, theme::INK));
             });
         });
         ui.add_space(theme::SPACE_4);
+    }
+
+    /// The sentence about kjk running. When the service says which game kjk
+    /// plays, it names the game and its profile, as section 6.8 of the plan
+    /// asks. `game` picks the game to name, and `None` takes the first game
+    /// that kjk plays.
+    pub(super) fn running_words(&self, game: Option<Game>) -> String {
+        let playing = (self.service.view().playing.iter())
+            .filter_map(|line| Some((Game::from_key(&line.game)?, line.name.as_deref())))
+            .find(|(played, _)| game.is_none_or(|game| game == *played));
+        match playing {
+            Some((game, Some(name))) => format!(
+                "{} is running with {name}. Your edits apply next time {} starts.",
+                game.name(),
+                game.name()
+            ),
+            Some((game, None)) => format!(
+                "{} is running. Your edits apply next time {} starts.",
+                game.name(),
+                game.name()
+            ),
+            None => "kjk is running. Your edits apply the next time kjk starts.".to_string(),
+        }
     }
 
     /// The changes that others made while the launcher was closed, on an

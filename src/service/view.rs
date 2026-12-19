@@ -22,6 +22,10 @@ pub struct View {
     pub rev: u64,
     /// Whether kjk runs, by the service's last `status`.
     pub running: bool,
+    /// The games that a running kjk plays, by the same `status`. It is empty
+    /// while kjk shows its main menu, and with a service that does not
+    /// send it.
+    pub playing: Vec<Playing>,
     /// Each game with its active profile.
     pub games: Vec<GameLine>,
     pub profiles: Vec<Profile>,
@@ -66,6 +70,16 @@ impl View {
         }
         issues
     }
+}
+
+/// A game that a running kjk plays, in the reply to `status`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Playing {
+    /// The game key, `k1` or `tsl`.
+    pub game: String,
+    /// The name of the profile that the game plays.
+    pub name: Option<String>,
 }
 
 /// One game in the reply to `status`.
@@ -529,15 +543,23 @@ mod tests {
 
     #[test]
     fn reads_the_m2_service_replies() {
-        let status = r#"{"rev":12,"running":false,"games":[
+        let status = r#"{"rev":12,"running":true,"games":[
             {"game":"k1","active":"restored","name":"Restored and fixed",
              "health":{"state":"ready","problems":0,"warnings":2,"paused":[],
                        "install_check":"current","line":"Ready · 2 warnings"}},
-            {"game":"tsl","active":null,"name":null,"health":null}]}"#;
+            {"game":"tsl","active":null,"name":null,"health":null}],
+            "playing":[{"game":"k1","profile":"restored","name":"Restored and fixed",
+                        "since":1766130000}]}"#;
         let status: serde_json::Value = serde_json::from_str(status).unwrap();
         let games: Vec<GameLine> = serde_json::from_value(status["games"].clone()).unwrap();
         assert_eq!(games[0].health.as_ref().unwrap().line, "Ready · 2 warnings");
         assert_eq!(games[1].active, None);
+        let playing: Vec<Playing> = serde_json::from_value(status["playing"].clone()).unwrap();
+        let expected = Playing {
+            game: "k1".into(),
+            name: Some("Restored and fixed".into()),
+        };
+        assert_eq!(playing, [expected]);
         let access: Access = serde_json::from_str(r#"{"mode":"ask","paused":true}"#).unwrap();
         assert_eq!(
             access,

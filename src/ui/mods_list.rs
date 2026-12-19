@@ -387,11 +387,12 @@ impl Ready {
         if !open && !self.catch_up.is_empty() {
             slot(ui, |ui| self.catch_up_card(ui, false));
         } else if !open && self.game_running() {
+            let words = self.running_words(Some(self.mods_game()));
             slot(ui, |ui| {
                 bordered(ui, theme::SURFACE, theme::LINE, |ui| {
                     bar_line(ui, |ui| {
                         widgets::dot(ui, theme::OK);
-                        ui.label(widgets::text(RUNNING, Text::Label, theme::INK));
+                        ui.label(widgets::text(words, Text::Label, theme::INK));
                     });
                 });
             });
@@ -1616,9 +1617,6 @@ fn short(label: &str) -> String {
 fn search_id() -> egui::Id {
     egui::Id::unique("mods search")
 }
-
-/// The line about kjk running.
-pub(super) const RUNNING: &str = "kjk is running. Your edits apply the next time kjk starts.";
 
 /// The words under the pointer on a control that the next part of the mod
 /// manager connects.

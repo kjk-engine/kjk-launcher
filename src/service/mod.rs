@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-use view::{Access, Change, GameLine, HistoryLine, Listing, Mode, Profile, View};
+use view::{Access, Change, GameLine, HistoryLine, Listing, Mode, Playing, Profile, View};
 
 /// The protocol versions this launcher knows.
 pub const PROTOCOLS: [u32; 1] = [1];
@@ -525,6 +525,7 @@ impl Client {
                     self.view.rev = result.get("rev").and_then(Value::as_u64).unwrap_or(0);
                     self.view.running =
                         result.get("running").and_then(Value::as_bool) == Some(true);
+                    self.view.playing = read::<Vec<Playing>>(result.get("playing"));
                     self.view.games = read::<Vec<GameLine>>(result.get("games"));
                 }
                 Ask::Profiles => self.view.profiles = read::<Vec<Profile>>(Some(&result)),
