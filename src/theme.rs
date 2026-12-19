@@ -21,6 +21,12 @@ pub const WARN: Color32 = Color32::from_rgb(0xf2, 0xad, 0x4d);
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x73, 0x6b);
 /// The shade over the page while a dialog is open.
 pub const SCRIM: Color32 = Color32::from_black_alpha(140);
+/// AI blue. It marks an AI's presence, an AI's waiting plans and the names
+/// of AIs, and nothing else. Nothing decorative uses it.
+pub const AI: Color32 = Color32::from_rgb(0x8f, 0xb8, 0xff);
+/// `AI` at 12% over `GROUND`, worked out ahead so that it is opaque: the
+/// fill of the cards about an AI's work and the tint of rows an AI changed.
+pub const AI_WASH: Color32 = Color32::from_rgb(0x21, 0x26, 0x2e);
 
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
@@ -67,6 +73,16 @@ pub const ROW_CONTROLS: f32 = 240.0;
 pub const COLUMN_MAX: f32 = 300.0;
 /// The height of the footer's line.
 pub const FOOTER_ROW: f32 = 32.0;
+/// The width of the list of pages on the left of Settings.
+pub const SETTINGS_NAV: f32 = 160.0;
+/// The height of a game's line under Mods on the Play page.
+pub const GAME_LINE: f32 = 44.0;
+/// The height of a pill, such as a game's profile on the Play page.
+pub const PILL: f32 = 28.0;
+/// A pill's room at each side of its words.
+pub const PILL_PAD: f32 = 10.0;
+/// The width of a game's name on its line on the Play page.
+pub const GAME_NAME: f32 = 68.0;
 
 /// A dialog's widest content.
 pub const DIALOG_WIDTH: f32 = 440.0;
@@ -371,5 +387,16 @@ mod tests {
             assert_eq!(font(text).size, size, "{text:?}");
         }
         assert_eq!(font(Text::Mono).family, FontFamily::Monospace);
+    }
+
+    #[test]
+    fn ai_wash_is_ai_at_twelve_percent_over_the_ground() {
+        let blend = |ai: u8, ground: u8| (0.12 * ai as f32 + 0.88 * ground as f32).round() as u8;
+        let expected = Color32::from_rgb(
+            blend(AI.r(), GROUND.r()),
+            blend(AI.g(), GROUND.g()),
+            blend(AI.b(), GROUND.b()),
+        );
+        assert_eq!(AI_WASH, expected);
     }
 }
