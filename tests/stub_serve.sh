@@ -10,6 +10,11 @@
 #   refuse      refuses the launcher's hello
 #   crash       says hello, reads the launcher's hello and exits with 1
 #   crash_once  crashes on its first start only, then acts as ok
+#   conflict    as ok, but refuses every edit with REV_CONFLICT, as if
+#               another program changed the mods first
+# Each edit it applies (an `apply`, or a batch's `end`) adds one revision,
+# and `list` names the newest one. A `run` line with the word "broken" in it
+# fails, and so does the `end` of its batch.
 # When its input ends, it writes "stopped" into the log and exits.
 if [ "$1" != "mod" ] || [ "$2" != "serve" ]; then
   exit 2
@@ -34,6 +39,23 @@ reply() {
   echo "{\"type\":\"reply\",\"id\":$1,\"ok\":true,\"result\":$2}"
 }
 
+refuse() {
+  echo "{\"type\":\"reply\",\"id\":$1,\"ok\":false,\"error_code\":\"$2\",\"message\":\"$3\"}"
+}
+
+# An edit: refused in conflict mode, else one more revision.
+edit() {
+  if [ "$mode" = "conflict" ]; then
+    refuse "$1" REV_CONFLICT "The mods changed since revision 3. They are at revision 4 now."
+  else
+    rev=$((rev + 1))
+    reply "$1" "{\"rev\":$rev,\"changed\":true,\"applies_on_next_start\":false}"
+  fi
+}
+
+rev=3
+broken=""
+
 while IFS= read -r line; do
   echo "$line" >> "$log"
   rest=${line#*\"id\":}
@@ -42,7 +64,7 @@ while IFS= read -r line; do
   op=${rest%%\"*}
   case "$mode:$op" in
     refuse:hello)
-      echo "{\"type\":\"reply\",\"id\":$id,\"ok\":false,\"error_code\":\"PERSON_ONLY\",\"message\":\"kjk refuses the actor You for this action when an AI coding tool runs the command.\"}" ;;
+      refuse "$id" PERSON_ONLY "kjk refuses the actor You for this action when an AI coding tool runs the command." ;;
     crash:hello)
       exit 1 ;;
     *:hello)
@@ -58,10 +80,28 @@ while IFS= read -r line; do
       reply "$id" '{"mode":"allow","paused":false}' ;;
     *:history)
       reply "$id" '[{"rev":3,"time":1,"actor":"Claude Code","ai":true,"untrusted_metadata":{"untrusted":true,"summary":"enable k1cp"}}]' ;;
+    *:list)
+      reply "$id" "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[{\"name\":\"install\",\"kind\":\"install\",\"enabled\":true},{\"name\":\"override\",\"kind\":\"override\",\"enabled\":true},{\"name\":\"k1cp\",\"kind\":\"tsl_patch\",\"enabled\":true,\"pinned\":true},{\"name\":\"bigger-blasters\",\"kind\":\"mod_folder\",\"enabled\":true},{\"name\":\"hk-voice\",\"kind\":\"mod_folder\",\"enabled\":true,\"paused\":\"M109\"},{\"name\":\"robes\",\"kind\":\"mod_folder\",\"enabled\":false}],\"health\":{\"state\":\"ready\",\"problems\":1,\"warnings\":1,\"paused\":[\"hk-voice\"],\"line\":\"Ready · 1 problem · 1 warning\"},\"issues\":[{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":{\"title\":\"Files of hk-voice are missing\"}},{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"fixes\":[],\"untrusted_metadata\":{\"title\":\"bigger-blasters replaces files of k1cp\"}}],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}]}" ;;
     *:apply)
-      reply "$id" '{"rev":4,"applies_on_next_start":false}' ;;
+      edit "$id" ;;
+    *:begin)
+      broken=""
+      reply "$id" '{"batch":true}' ;;
+    *:run)
+      case "$line" in
+        *broken*)
+          broken=yes
+          refuse "$id" BAD_COMMAND "broken is not a command." ;;
+        *) reply "$id" '{"queued":1}' ;;
+      esac ;;
+    *:end)
+      if [ -n "$broken" ]; then
+        refuse "$id" BAD_COMMAND "The batch applies nothing, because one of its requests failed."
+      else
+        edit "$id"
+      fi ;;
     *)
-      echo "{\"type\":\"reply\",\"id\":$id,\"ok\":false,\"error_code\":\"BAD_REQUEST\",\"message\":\"$op is not a request\"}" ;;
+      refuse "$id" BAD_REQUEST "$op is not a request" ;;
   esac
 done
 echo stopped >> "$log"

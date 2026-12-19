@@ -38,9 +38,9 @@ fn client() -> Client {
     Client::new(Arc::new(|| {}))
 }
 
-/// Reads the service until `done`, and fails after ten seconds.
+/// Reads the service until `done`, and fails after twenty seconds.
 fn wait_until(client: &mut Client, what: &str, done: impl Fn(&Client) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !done(client) {
         assert!(
             Instant::now() < deadline,
@@ -216,21 +216,146 @@ fn the_launcher_changes_profiles_and_access_as_the_player() {
     client.use_profile("default-k1");
     client.set_mode(Mode::Off);
     client.set_paused(true);
-    let expected = [
-        r#""commands":[{"cmd":"profile_use","slug":"default-k1"}]"#,
-        r#""expect_rev":3"#,
-        r#""change":"off""#,
-        r#""change":"pause""#,
-    ];
+    wait_received(
+        &mut client,
+        &target,
+        &[
+            r#""commands":[{"cmd":"profile_use","slug":"default-k1"}]"#,
+            r#""expect_rev":3"#,
+            r#""change":"off""#,
+            r#""change":"pause""#,
+        ],
+    );
+    assert!(!received(&target).contains(r#""actor":"Claude"#));
+}
+
+/// Reads the service until the stand-in service of `target` received every
+/// one of `parts`, and fails after five seconds.
+fn wait_received(client: &mut Client, target: &Target, parts: &[&str]) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         client.poll();
-        let log = received(&target);
-        if expected.iter().all(|part| log.contains(part)) {
-            break;
+        let log = received(target);
+        if parts.iter().all(|part| log.contains(part)) {
+            return;
         }
         assert!(Instant::now() < deadline, "{log}");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!received(&target).contains(r#""actor":"Claude"#));
+}
+
+/// A client that lists the mods of K1 from the stand-in service in `mode`,
+/// once the list arrived.
+fn listing(name: &str, mode: &str) -> (Target, Client) {
+    let target = stub(name, mode, "0.27.0");
+    let mut client = client();
+    client.want(Some(target.clone()));
+    client.show_game(Some("k1"));
+    wait_until(&mut client, "the list", |c| c.view().listing.is_some());
+    (target, client)
+}
+
+/// Turns `name` off, as the player, in the list and in the service.
+fn turn_off(client: &mut Client, name: &str) {
+    let command = json!({ "cmd": "disable", "name": name });
+    client.edit(Edit::Commands(vec![command]), |listing| {
+        if let Some(row) = listing.mods.iter_mut().find(|row| row.name == name) {
+            row.enabled = false;
+        }
+    });
+}
+
+fn enabled(client: &Client, name: &str) -> bool {
+    let listing = client.view().listing.as_ref().unwrap();
+    listing.find(name).unwrap().enabled
+}
+
+/// Whether the client has no edit out and a refresh brought the list of
+/// the newest revision.
+fn settled(client: &Client) -> bool {
+    !client.editing() && client.refreshing == 0 && loaded(client)
+}
+
+#[test]
+fn the_list_of_the_game_that_mods_shows_loads_with_every_refresh() {
+    let (target, client) = listing("list", "ok");
+    assert!(received(&target).contains(r#""game":"k1","id""#));
+    let listing = client.view().listing.as_ref().unwrap();
+    assert_eq!(listing.profile, "restored");
+    assert_eq!(listing.mods().count(), 4, "two foundations are left out");
+    assert!(listing.find("k1cp").unwrap().pinned);
+    assert_eq!(
+        listing.find("hk-voice").unwrap().paused.as_deref(),
+        Some("M109")
+    );
+    assert_eq!(listing.issues.len(), 2);
+    assert_eq!(listing.group_of("k1cp"), Some("Fixes"));
+    assert_eq!(client.view().shown, 3);
+}
+
+#[test]
+fn edits_go_one_at_a_time_each_with_the_revision_the_last_answer_named() {
+    let (target, mut client) = listing("edits", "ok");
+    turn_off(&mut client, "bigger-blasters");
+    turn_off(&mut client, "k1cp");
+    // The window shows both edits at once.
+    assert!(!enabled(&client, "bigger-blasters"));
+    assert!(!enabled(&client, "k1cp"));
+    wait_until(&mut client, "both edits", settled);
+    let applies: Vec<String> = received(&target)
+        .lines()
+        .filter(|line| line.contains(r#""op":"apply""#))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(applies.len(), 2);
+    assert!(applies[0].contains(r#""expect_rev":3"#), "{}", applies[0]);
+    assert!(
+        applies[0].contains(r#""profile":"restored""#),
+        "{}",
+        applies[0]
+    );
+    assert!(applies[1].contains(r#""expect_rev":4"#), "{}", applies[1]);
+    assert_eq!(client.view().shown, 5);
+    assert!(client.take_errors().is_empty());
+    assert!(!client.take_conflict());
+}
+
+#[test]
+fn a_rev_conflict_drops_the_waiting_edits_reloads_the_list_and_tells_once() {
+    let (target, mut client) = listing("conflict", "conflict");
+    turn_off(&mut client, "bigger-blasters");
+    turn_off(&mut client, "k1cp");
+    wait_until(&mut client, "the reload", |c| {
+        settled(c) && received(&target).matches(r#""op":"list""#).count() >= 2
+    });
+    assert_eq!(received(&target).matches(r#""op":"apply""#).count(), 1);
+    // The list is the service's again, without the refused edits.
+    assert!(enabled(&client, "bigger-blasters"));
+    assert!(enabled(&client, "k1cp"));
+    assert!(client.take_conflict());
+    assert!(!client.take_conflict(), "the player is told once");
+    assert!(client.take_errors().is_empty(), "a conflict is no error");
+}
+
+#[test]
+fn a_fix_goes_as_one_batch_and_a_failed_batch_says_why() {
+    let cases: [(&str, &[&str]); 2] = [
+        ("remove hk-voice", &[]),
+        ("broken thing", &["broken is not a command."]),
+    ];
+    for (line, errors) in cases {
+        let (target, mut client) = listing(&format!("batch-{}", line.len()), "ok");
+        client.edit(Edit::Lines(vec![line.to_string()]), |_| {});
+        wait_until(&mut client, line, settled);
+        let log = received(&target);
+        for part in [
+            r#""expect_rev":3,"id""#,
+            r#""op":"begin","profile":"restored""#,
+            &format!(r#""line":"{line}""#),
+            r#""op":"end""#,
+        ] {
+            assert!(log.contains(part), "{line}: {part} in {log}");
+        }
+        assert_eq!(client.take_errors(), errors, "{line}");
+    }
 }

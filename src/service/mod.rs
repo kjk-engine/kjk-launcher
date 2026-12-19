@@ -24,10 +24,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-use view::{Access, Change, GameLine, HistoryLine, Mode, Profile, View};
+use view::{Access, Change, GameLine, HistoryLine, Listing, Mode, Profile, View};
 
 /// The protocol versions this launcher knows.
 pub const PROTOCOLS: [u32; 1] = [1];
+
+/// What the launcher tells the player when the service refused an edit
+/// with `REV_CONFLICT`.
+pub const CONFLICT: &str =
+    "Another program changed the mods first, so the launcher did not make your change and loaded the new list.";
 
 /// The first release of kjk with the mod service, once there is one. While
 /// it is `None`, the Mods tab says that no release has the mod manager yet.
@@ -38,11 +43,10 @@ pub const SERVICE_SINCE: Option<&str> = None;
 pub const RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
-/// How long the service may take to write its `hello`.
-#[cfg(not(test))]
+/// How long the service may take to write its `hello`. The tests use the
+/// same time, because a stand-in service started while other tests run can
+/// take more than two seconds to say hello on a Mac.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-pub const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long a service that the launcher stops may take to end before it
 /// is killed.
@@ -118,10 +122,35 @@ enum Ask {
     Profiles,
     Access,
     History,
-    /// A change from the launcher, such as another active profile.
+    /// The mods of the active profile of the game that Mods shows.
+    List,
+    /// A change from the launcher, such as another active profile. It is
+    /// also the `end` of a batch.
     Apply,
+    /// The `begin` of a batch and each of its `run` lines.
+    Batch,
     /// The player's change to the AI access mode or to Pause AI.
     AccessChange,
+}
+
+impl Ask {
+    /// Whether the request is part of a refresh.
+    fn refreshes(self) -> bool {
+        matches!(
+            self,
+            Ask::Status | Ask::Profiles | Ask::Access | Ask::History | Ask::List
+        )
+    }
+}
+
+/// One edit of the player, which the service applies as one revision.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Commands as JSON, such as `{"cmd": "enable", "name": "k1cp"}`.
+    Commands(Vec<Value>),
+    /// Text commands, such as the commands of an issue's fix. They go
+    /// between `begin` and `end`.
+    Lines(Vec<String>),
 }
 
 /// What the reading threads tell the client.
@@ -163,6 +192,18 @@ pub struct Client {
     changes: Vec<Change>,
     /// The refusals of the launcher's own requests, as sentences.
     errors: Vec<String>,
+    /// Whether the service refused an edit with `REV_CONFLICT` since the
+    /// window last asked.
+    conflict: bool,
+    /// The game whose active profile the Mods tab lists, `k1` or `tsl`.
+    list_game: Option<String>,
+    /// The edits that wait to be sent. Each one goes when the service has
+    /// answered the one before it, with the revision that answer named.
+    outbox: VecDeque<Edit>,
+    /// Whether an edit is out and not answered yet.
+    sending: bool,
+    /// Why a request of the open batch failed.
+    batch_error: Option<String>,
     /// Whether a change of the launcher waits for the next start of kjk.
     applies_on_next_start: bool,
     /// The service's lines on its standard error, newest last.
@@ -190,6 +231,11 @@ impl Client {
             view: View::default(),
             changes: Vec::new(),
             errors: Vec::new(),
+            conflict: false,
+            list_game: None,
+            outbox: VecDeque::new(),
+            sending: false,
+            batch_error: None,
             applies_on_next_start: false,
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
@@ -272,11 +318,20 @@ impl Client {
             });
         }
         self.state = State::Idle;
+        self.forget();
+    }
+
+    /// Forgets what the service said and the edits that wait for it. A new
+    /// run of the service starts from nothing.
+    fn forget(&mut self) {
         self.asked.clear();
         self.refreshing = 0;
         self.refresh_again = false;
         self.hello = None;
         self.view = View::default();
+        self.outbox.clear();
+        self.sending = false;
+        self.batch_error = None;
     }
 
     /// Stops the service and waits until it ended, for an action that moves
@@ -294,11 +349,7 @@ impl Client {
         let Some(target) = self.target.clone() else {
             return;
         };
-        self.asked.clear();
-        self.refreshing = 0;
-        self.refresh_again = false;
-        self.hello = None;
-        self.view = View::default();
+        self.forget();
         self.starts += 1;
         // Each run has its own error lines, so that a run that ends late
         // never writes into the next one's.
@@ -436,10 +487,7 @@ impl Client {
         else {
             return;
         };
-        let refresh = matches!(
-            ask,
-            Ask::Status | Ask::Profiles | Ask::Access | Ask::History
-        );
+        let refresh = ask.refreshes();
         if refresh {
             self.refreshing = self.refreshing.saturating_sub(1);
         }
@@ -449,14 +497,23 @@ impl Client {
             let sentence = (message.get("message").and_then(Value::as_str))
                 .unwrap_or("The mod service refused the request.")
                 .to_string();
-            if ask == Ask::Hello {
-                self.stop();
-                self.state = State::Refused(sentence);
-                return;
-            }
-            self.errors.push(sentence);
-            if message.get("error_code").and_then(Value::as_str) == Some("REV_CONFLICT") {
-                self.refresh();
+            let conflict =
+                message.get("error_code").and_then(Value::as_str) == Some("REV_CONFLICT");
+            match ask {
+                Ask::Hello => {
+                    self.stop();
+                    self.state = State::Refused(sentence);
+                    return;
+                }
+                // A game without an active profile has no list. The Mods
+                // tab says so itself, so this is no notice.
+                Ask::List => self.view.listing = None,
+                // The batch's `end` fails too, and says why then.
+                Ask::Batch => {
+                    self.batch_error.get_or_insert(sentence);
+                }
+                Ask::Apply => self.edit_refused(sentence, conflict),
+                _ => self.errors.push(sentence),
             }
         } else {
             match ask {
@@ -475,10 +532,14 @@ impl Client {
                     self.view.access = Some(read::<Access>(Some(&result)));
                 }
                 Ask::History => self.view.history = read::<Vec<HistoryLine>>(Some(&result)),
-                Ask::Apply => {
-                    self.applies_on_next_start =
-                        result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
-                }
+                // A list that does not read is left out, so that the window
+                // never shows an empty list in its place.
+                Ask::List => match serde_json::from_value::<Listing>(result) {
+                    Ok(listing) => self.listed(listing),
+                    Err(why) => push_log(&self.log, &format!("The list did not read: {why}")),
+                },
+                Ask::Batch => {}
+                Ask::Apply => self.edit_applied(&result),
             }
         }
         if refresh && self.refreshing == 0 {
@@ -516,29 +577,161 @@ impl Client {
             self.refresh_again = true;
             return;
         }
-        let asks = [
+        let mut asks = vec![
             (Ask::Status, json!({ "op": "status" })),
             (Ask::Profiles, json!({ "op": "profiles" })),
             (Ask::Access, json!({ "op": "access" })),
             (Ask::History, json!({ "op": "history", "count": HISTORY })),
         ];
+        if let Some(game) = &self.list_game {
+            asks.push((Ask::List, json!({ "op": "list", "game": game })));
+        }
         for (ask, request) in asks {
             self.refreshing += 1;
             self.ask(ask, request);
         }
     }
 
-    /// Makes `slug` the active profile of its game, as the player.
-    pub fn use_profile(&mut self, slug: &str) {
-        self.apply(json!([{ "cmd": "profile_use", "slug": slug }]));
+    /// Lists the mods of the active profile of `game` (`k1` or `tsl`) from
+    /// now on, or of no game.
+    pub fn show_game(&mut self, game: Option<&str>) {
+        if self.list_game.as_deref() == game {
+            return;
+        }
+        self.list_game = game.map(str::to_string);
+        self.view.listing = None;
+        self.view.shown = 0;
+        self.refresh();
     }
 
-    /// Applies `commands` as one revision, as the player. The service
-    /// refuses them when another program changed the mods since the
-    /// revision the launcher shows.
-    fn apply(&mut self, commands: Value) {
-        let request = json!({ "op": "apply", "commands": commands, "expect_rev": self.view.rev });
-        self.ask(Ask::Apply, request);
+    /// A new list from the service. While the player's edits are out, the
+    /// list stays as the window shows it, and the refresh after the last
+    /// answer brings the service's list. A list older than the one shown is
+    /// a refresh that started before an edit, and it is left out too.
+    fn listed(&mut self, listing: Listing) {
+        if self.editing() {
+            return;
+        }
+        let same_profile =
+            (self.view.listing.as_ref()).is_some_and(|shown| shown.profile == listing.profile);
+        if same_profile && listing.rev < self.view.shown {
+            return;
+        }
+        self.view.shown = listing.rev;
+        self.view.listing = Some(listing);
+    }
+
+    /// Whether an edit of the player waits for the service's answer.
+    pub fn editing(&self) -> bool {
+        self.sending || !self.outbox.is_empty()
+    }
+
+    /// The revision the window shows: the list's, or the newest revision
+    /// when no list shows.
+    fn expect_rev(&self) -> u64 {
+        if self.view.listing.is_some() {
+            self.view.shown
+        } else {
+            self.view.rev
+        }
+    }
+
+    /// Makes `slug` the active profile of its game, as the player.
+    pub fn use_profile(&mut self, slug: &str) {
+        let command = json!({ "cmd": "profile_use", "slug": slug });
+        self.edit(Edit::Commands(vec![command]), |_| {});
+    }
+
+    /// Sends `edit` as the player, as one revision. `local` makes the same
+    /// change in the list the window shows, so that the window shows it at
+    /// once. Edits go one at a time, each with the revision that the answer
+    /// to the one before it named. The service refuses an edit when another
+    /// program changed the mods since that revision.
+    pub fn edit(&mut self, edit: Edit, local: impl FnOnce(&mut Listing)) {
+        if !self.is_ready() {
+            return;
+        }
+        if let Some(listing) = self.view.listing.as_mut() {
+            local(listing);
+        }
+        self.outbox.push_back(edit);
+        self.send_next();
+    }
+
+    /// Sends the next waiting edit, unless one is out.
+    fn send_next(&mut self) {
+        if self.sending {
+            return;
+        }
+        let Some(edit) = self.outbox.pop_front() else {
+            return;
+        };
+        let mut request = self.edit_target();
+        request["expect_rev"] = json!(self.expect_rev());
+        self.sending = true;
+        match edit {
+            Edit::Commands(commands) => {
+                request["op"] = json!("apply");
+                request["commands"] = json!(commands);
+                self.ask(Ask::Apply, request);
+            }
+            Edit::Lines(lines) => {
+                self.batch_error = None;
+                request["op"] = json!("begin");
+                self.ask(Ask::Batch, request);
+                for line in lines {
+                    self.ask(Ask::Batch, json!({ "op": "run", "line": line }));
+                }
+                self.ask(Ask::Apply, json!({ "op": "end" }));
+            }
+        }
+        // A request that could not be written ends the run, and the next
+        // poll starts the service again.
+        if !self.asked.values().any(|ask| *ask == Ask::Apply) {
+            self.sending = false;
+        }
+    }
+
+    /// The profile an edit changes: the one the list shows, or else the
+    /// active profile of the game that Mods shows. The service needs one of
+    /// them when both games have an active profile.
+    fn edit_target(&self) -> Value {
+        match (&self.view.listing, &self.list_game) {
+            (Some(listing), _) => json!({ "profile": listing.profile }),
+            (None, Some(game)) => json!({ "game": game }),
+            (None, None) => json!({}),
+        }
+    }
+
+    /// The service applied an edit: the list shows its revision now, and
+    /// the next edit goes.
+    fn edit_applied(&mut self, result: &Value) {
+        self.sending = false;
+        self.applies_on_next_start =
+            result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
+        if let Some(rev) = result.get("rev").and_then(Value::as_u64) {
+            self.view.shown = self.view.shown.max(rev);
+            self.view.rev = self.view.rev.max(rev);
+        }
+        self.send_next();
+        if !self.editing() {
+            self.refresh();
+        }
+    }
+
+    /// The service refused an edit. The edits after it were made on a list
+    /// that did not happen, so they are dropped, and the list loads again.
+    fn edit_refused(&mut self, sentence: String, conflict: bool) {
+        self.sending = false;
+        self.outbox.clear();
+        if conflict {
+            self.conflict = true;
+        } else {
+            self.errors
+                .push(self.batch_error.take().unwrap_or(sentence));
+        }
+        self.batch_error = None;
+        self.refresh();
     }
 
     /// Picks the AI access mode, as the player.
@@ -567,6 +760,12 @@ impl Client {
     /// The refusals of the launcher's requests since the last call.
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
+    }
+
+    /// Whether the service refused an edit with `REV_CONFLICT` since the
+    /// last call. The client has asked for the new list already.
+    pub fn take_conflict(&mut self) -> bool {
+        std::mem::take(&mut self.conflict)
     }
 
     /// The changes that arrived since the last call.

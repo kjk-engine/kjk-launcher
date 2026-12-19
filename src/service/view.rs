@@ -28,6 +28,12 @@ pub struct View {
     pub access: Option<Access>,
     /// The newest revisions, newest first.
     pub history: Vec<HistoryLine>,
+    /// The mods of the profile that the Mods tab shows, with the window's
+    /// own edits already in it while the service has not answered them.
+    pub listing: Option<Listing>,
+    /// The revision that the mod list shows. The launcher sends it with
+    /// every edit, so that the service refuses an edit made on an old list.
+    pub shown: u64,
     /// Whether every reply of the first refresh came in.
     pub loaded: bool,
 }
@@ -200,6 +206,167 @@ impl HistoryLine {
             .as_ref()
             .is_none_or(|changed| changed.iter().any(|p| p == profile))
     }
+}
+
+/// The reply to `list`: the mods of one profile in load order, with its
+/// health and its issues.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Listing {
+    /// The profile's slug.
+    pub profile: String,
+    pub name: String,
+    /// `k1` or `tsl`.
+    pub game: String,
+    pub locked: bool,
+    /// The revision that the service read the profile at.
+    pub rev: u64,
+    /// Every layer of the profile in load order: the parts of the game
+    /// first, then the mods. A mod lower in the list loads later and
+    /// replaces files of the mods above it.
+    pub mods: Vec<ModRow>,
+    pub health: Health,
+    pub issues: Vec<Issue>,
+    /// The profile's groups. kjk's M2 service does not send them yet, and
+    /// then the list shows no groups.
+    pub groups: Option<Vec<Group>>,
+}
+
+impl Listing {
+    /// The mods in load order, without the parts of the game.
+    pub fn mods(&self) -> impl Iterator<Item = &ModRow> {
+        self.mods.iter().filter(|row| !row.foundation())
+    }
+
+    /// The mod named `name`.
+    pub fn find(&self, name: &str) -> Option<&ModRow> {
+        self.mods.iter().find(|row| row.name == name)
+    }
+
+    /// The group of the mod `name`.
+    pub fn group_of(&self, name: &str) -> Option<&str> {
+        let groups = self.groups.as_deref()?;
+        groups
+            .iter()
+            .find(|group| group.mods.iter().any(|m| m == name))
+            .map(|group| group.name.as_str())
+    }
+}
+
+/// One layer of a profile in the reply to `list`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModRow {
+    /// The layer's name, which the commands use, such as `k1cp`.
+    pub name: String,
+    /// `install`, `override`, `workshop` and `movie_duels` are parts of the
+    /// game. `mod_folder`, `tsl_patch` and `kjkmod` are mods.
+    pub kind: String,
+    pub enabled: bool,
+    pub pinned: bool,
+    /// The library entry, such as `k1cp@1.10.0`.
+    pub library: Option<String>,
+    /// The code of the problem that pauses the mod, such as `M109`.
+    pub paused: Option<String>,
+    /// The mod's folder or archive, its install option and its hidden
+    /// files, which come from the mod, so the service marks them as written
+    /// by others.
+    pub untrusted_metadata: Value,
+}
+
+impl ModRow {
+    /// Whether the layer is a part of the game rather than a mod.
+    pub fn foundation(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "install" | "override" | "workshop" | "movie_duels"
+        )
+    }
+
+    /// The name to show. The service sends a mod's own title when it has
+    /// one, and kjk's M2 service sends only the layer's name.
+    pub fn title(&self) -> &str {
+        self.untrusted_metadata
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
+
+    /// Whether the mod is one of the player's own mods in My mods
+    /// (`<kjk>/studio/projects/`).
+    pub fn mine(&self) -> bool {
+        self.untrusted_metadata
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.replace('\\', "/").contains("studio/projects/"))
+    }
+}
+
+/// One issue of a profile in the reply to `list`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Issue {
+    /// The stable code, such as `M202`.
+    pub code: String,
+    /// `problem` or `warning`.
+    pub severity: String,
+    /// The layer names the issue is about.
+    pub mods: Vec<String>,
+    /// The mod that kjk pauses, for a problem.
+    pub paused: Option<String>,
+    pub fixes: Vec<Fix>,
+    /// The title and the file, which can quote a mod's text.
+    pub untrusted_metadata: Value,
+}
+
+/// The codes of the warnings where one mod replaces another mod's files or
+/// records.
+pub const REPLACES: [&str; 4] = ["M201", "M202", "M207", "M208"];
+
+impl Issue {
+    pub fn is_problem(&self) -> bool {
+        self.severity == "problem" || (self.severity.is_empty() && self.code.starts_with("M1"))
+    }
+
+    /// The sentence that says what kjk found.
+    pub fn title(&self) -> &str {
+        self.untrusted_metadata
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    /// The second line of the issue's card, when the service sends one.
+    pub fn body(&self) -> Option<&str> {
+        self.untrusted_metadata
+            .get("body")
+            .and_then(Value::as_str)
+            .filter(|body| !body.trim().is_empty())
+    }
+
+    /// Whether one of the issue's mods replaces files of another one.
+    pub fn replaces(&self) -> bool {
+        REPLACES.contains(&self.code.as_str()) && self.mods.len() >= 2
+    }
+}
+
+/// A fix of an issue: a button's label and the text commands it runs as
+/// one revision.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Fix {
+    pub label: String,
+    pub commands: Vec<String>,
+}
+
+/// A named group of mods (`[[manager.groups]]` in the profile).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub name: String,
+    /// The layer names in the group.
+    pub mods: Vec<String>,
 }
 
 /// A `change` message: a new revision, from any program.
