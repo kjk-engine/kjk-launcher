@@ -19,6 +19,7 @@ pub mod notes;
 pub mod own;
 pub mod run;
 pub mod selfupdate;
+pub mod service;
 pub mod shot;
 pub mod size;
 pub mod theme;

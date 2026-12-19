@@ -1,0 +1,731 @@
+//! The launcher's link to kjk's mod service, `kjk mod serve` (sections 5.3
+//! and 5.5 of `docs/mod-manager-plan.md` in kjk).
+//!
+//! The launcher starts `kjk mod serve` from the kjk version selected for
+//! Play. The service speaks JSON, one message per line, on its standard
+//! input and output. It first writes a `hello` message with its protocol
+//! version. The launcher answers with its own `hello`, which names it as the
+//! launcher, so every change the launcher sends counts as the player's.
+//! After that the service answers each request with a `reply`, and writes a
+//! `change` message whenever any program changes the mods.
+//!
+//! A thread reads the service's lines and wakes the window only when a line
+//! arrives, so an idle launcher never asks the service on a timer. A
+//! service that exits is started again, up to three times within one
+//! minute. After that the client stops and waits for the player.
+
+pub mod view;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use view::{Access, Change, GameLine, HistoryLine, Mode, Profile, View};
+
+/// The protocol versions this launcher knows.
+pub const PROTOCOLS: [u32; 1] = [1];
+
+/// The first release of kjk with the mod service, once there is one. While
+/// it is `None`, the Mods tab says that no release has the mod manager yet.
+pub const SERVICE_SINCE: Option<&str> = None;
+
+/// How many times the launcher starts a stopped service again within
+/// `RESTART_WINDOW`, before it waits for the player.
+pub const RESTARTS: usize = 3;
+pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long the service may take to write its `hello`.
+#[cfg(not(test))]
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a service that the launcher stops may take to end before it
+/// is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How many lines of the service's error output the report keeps.
+const LOG_LINES: usize = 40;
+
+/// How many revisions the launcher asks for.
+const HISTORY: usize = 50;
+
+/// Wakes the window, so that it reads the service's new lines.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The kjk version whose service the launcher wants.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    /// The kjk program, run as `<program> mod serve`.
+    pub program: PathBuf,
+    /// The folder the service starts in.
+    pub dir: PathBuf,
+    /// The version as a player reads it, such as "kjk 0.27.0".
+    pub title: String,
+    /// Whether the launcher may start the program. A kjk that cannot even
+    /// report its game folders is too old for `mod serve`, so the launcher
+    /// does not start it at all.
+    pub may_start: bool,
+}
+
+/// Where the link to the service is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// No kjk version is selected, or the launcher has not started the
+    /// service of the selected one yet.
+    Idle,
+    /// The service started and the handshake is not done yet.
+    Starting,
+    /// The handshake is done, and the service answers.
+    Ready,
+    /// The selected kjk has no mod service that this launcher can use.
+    Unsupported(Unsupported),
+    /// The service refused the launcher's `hello`, for the reason given.
+    Refused(String),
+    /// The service stopped `RESTARTS` times within `RESTART_WINDOW`.
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// The kjk version has no `mod serve`.
+    NoService,
+    /// The service speaks a protocol this launcher does not know.
+    Protocol(u32),
+}
+
+/// The service's first message.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Hello {
+    pub protocol: u32,
+    /// The kjk version, such as `0.27.0`.
+    pub kjk: String,
+    pub rev: u64,
+    /// The kjk folder that the service manages.
+    pub root: PathBuf,
+}
+
+/// What a request asked, so that its reply finds its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    Hello,
+    Status,
+    Profiles,
+    Access,
+    History,
+    /// A change from the launcher, such as another active profile.
+    Apply,
+    /// The player's change to the AI access mode or to Pause AI.
+    AccessChange,
+}
+
+/// What the reading threads tell the client.
+enum Event {
+    Line(String),
+    /// The service ended, with how it ended.
+    Ended(Option<ExitStatus>),
+}
+
+/// One run of the service.
+struct Run {
+    child: Arc<Mutex<Child>>,
+    stdin: Option<ChildStdin>,
+    events: mpsc::Receiver<Event>,
+    started: Instant,
+    /// Whether the service wrote its `hello`.
+    said_hello: bool,
+}
+
+/// The launcher's link to the mod service of one kjk version at a time.
+pub struct Client {
+    wake: Wake,
+    target: Option<Target>,
+    run: Option<Run>,
+    state: State,
+    /// When the launcher started a stopped service again by itself.
+    restarts: Vec<Instant>,
+    /// Whether a restart happened that the window has not told yet.
+    restarted: bool,
+    next_id: u64,
+    asked: HashMap<u64, Ask>,
+    /// How many replies of the running refresh are still out, and whether
+    /// another refresh waits for them.
+    refreshing: usize,
+    refresh_again: bool,
+    hello: Option<Hello>,
+    view: View,
+    /// The changes that arrived since the window last took them.
+    changes: Vec<Change>,
+    /// The refusals of the launcher's own requests, as sentences.
+    errors: Vec<String>,
+    /// Whether a change of the launcher waits for the next start of kjk.
+    applies_on_next_start: bool,
+    /// The service's lines on its standard error, newest last.
+    log: Arc<Mutex<VecDeque<String>>>,
+    /// How the last run ended.
+    last_end: Option<String>,
+    /// How many runs the client started, for the tests.
+    starts: usize,
+}
+
+impl Client {
+    pub fn new(wake: Wake) -> Client {
+        Client {
+            wake,
+            target: None,
+            run: None,
+            state: State::Idle,
+            restarts: Vec::new(),
+            restarted: false,
+            next_id: 1,
+            asked: HashMap::new(),
+            refreshing: 0,
+            refresh_again: false,
+            hello: None,
+            view: View::default(),
+            changes: Vec::new(),
+            errors: Vec::new(),
+            applies_on_next_start: false,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            last_end: None,
+            starts: 0,
+        }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    pub fn hello(&self) -> Option<&Hello> {
+        self.hello.as_ref()
+    }
+
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    /// Whether the client waits for the handshake or for a refresh, so that
+    /// a picture of the window waits too.
+    pub fn settling(&self) -> bool {
+        self.state == State::Starting || (self.is_ready() && !self.view.loaded)
+    }
+
+    /// How long until the client must look at a service that has not said
+    /// hello, so that the window wakes then.
+    pub fn next_check(&self) -> Option<Duration> {
+        let run = self.run.as_ref().filter(|run| !run.said_hello)?;
+        Some(HELLO_TIMEOUT.saturating_sub(run.started.elapsed()))
+    }
+
+    /// Wants the service of `target`, or no service. The old service stops
+    /// and the new one starts when the target changes. The same target
+    /// changes nothing.
+    pub fn want(&mut self, target: Option<Target>) {
+        if self.target == target {
+            return;
+        }
+        self.stop();
+        self.restarts.clear();
+        self.target = target;
+        match &self.target {
+            None => self.state = State::Idle,
+            Some(target) if !target.may_start => {
+                self.state = State::Unsupported(Unsupported::NoService);
+            }
+            Some(_) => self.start(),
+        }
+    }
+
+    /// Starts the service again after the player pressed Restart.
+    pub fn restart(&mut self) {
+        self.stop();
+        self.restarts.clear();
+        if self.target.as_ref().is_some_and(|target| target.may_start) {
+            self.start();
+        }
+    }
+
+    /// Stops the service and forgets what it said. The target stays, so
+    /// the next `want` of the same target does nothing; call `want(None)`
+    /// first to start it again later.
+    pub fn stop(&mut self) {
+        if let Some(run) = self.run.take() {
+            let Run { child, stdin, .. } = run;
+            // The end of its input stops the service by itself. One that
+            // does not stop in time is killed.
+            drop(stdin);
+            std::thread::spawn(move || {
+                reap(&child);
+            });
+        }
+        self.state = State::Idle;
+        self.asked.clear();
+        self.refreshing = 0;
+        self.refresh_again = false;
+        self.hello = None;
+        self.view = View::default();
+    }
+
+    /// Stops the service and waits until it ended, for an action that moves
+    /// or removes its files. A running program cannot be moved or removed
+    /// on Windows.
+    pub fn shut_down(&mut self) {
+        let child = self.run.as_ref().map(|run| run.child.clone());
+        self.want(None);
+        if let Some(child) = child {
+            reap(&child);
+        }
+    }
+
+    fn start(&mut self) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        self.asked.clear();
+        self.refreshing = 0;
+        self.refresh_again = false;
+        self.hello = None;
+        self.view = View::default();
+        self.starts += 1;
+        // Each run has its own error lines, so that a run that ends late
+        // never writes into the next one's.
+        self.log = Arc::new(Mutex::new(VecDeque::new()));
+        match spawn(&target, self.wake.clone(), self.log.clone()) {
+            Ok(run) => {
+                self.run = Some(run);
+                self.state = State::Starting;
+            }
+            Err(why) => {
+                self.last_end = Some(why);
+                self.ended(false);
+            }
+        }
+    }
+
+    /// Reads what the service said since the last call. The window calls
+    /// it on every frame. It never waits.
+    pub fn poll(&mut self) {
+        while let Some(run) = &self.run {
+            let event = match run.events.try_recv() {
+                Ok(event) => event,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => Event::Ended(None),
+            };
+            match event {
+                Event::Line(line) => self.line(&line),
+                Event::Ended(status) => {
+                    let said_hello = run.said_hello;
+                    self.last_end = Some(describe_end(status));
+                    self.run = None;
+                    self.ended(said_hello);
+                }
+            }
+        }
+        let silent = self
+            .run
+            .as_ref()
+            .is_some_and(|run| !run.said_hello && run.started.elapsed() >= HELLO_TIMEOUT);
+        if silent {
+            self.stop();
+            self.last_end = Some(format!(
+                "The mod service did not answer within {} seconds.",
+                HELLO_TIMEOUT.as_secs()
+            ));
+            self.ended(false);
+        }
+    }
+
+    /// The service ended without the launcher asking. A kjk without `mod
+    /// serve` says so before any hello. Any other end counts as a stop, and
+    /// the client starts the service again unless it stopped too often.
+    fn ended(&mut self, said_hello: bool) {
+        if !said_hello && self.no_service() {
+            self.state = State::Unsupported(Unsupported::NoService);
+            return;
+        }
+        if matches!(self.state, State::Unsupported(_) | State::Refused(_)) {
+            return;
+        }
+        let now = Instant::now();
+        self.restarts
+            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+        if self.restarts.len() >= RESTARTS {
+            self.state = State::Stopped;
+            return;
+        }
+        self.restarts.push(now);
+        self.restarted = true;
+        self.start();
+    }
+
+    /// Whether the last run's error output is a kjk that does not know the
+    /// command `mod serve`: the command-line parser's refusal, or exit code
+    /// 2 with nothing said.
+    fn no_service(&self) -> bool {
+        let log = self.log_text();
+        let parser = ["unrecognized subcommand", "unexpected argument", "Usage:"]
+            .iter()
+            .any(|words| log.contains(words));
+        let silent_refusal = log.trim().is_empty() && self.last_end.as_deref() == Some(EXIT_2);
+        parser || silent_refusal
+    }
+
+    fn log_text(&self) -> String {
+        self.log
+            .lock()
+            .map(|log| log.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
+    }
+
+    fn line(&mut self, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            push_log(&self.log, line);
+            return;
+        };
+        match message.get("type").and_then(Value::as_str) {
+            Some("hello") => self.said_hello(message),
+            Some("reply") => self.reply(&message),
+            Some("change") => {
+                let change: Change = serde_json::from_value(message).unwrap_or_default();
+                self.view.rev = self.view.rev.max(change.rev);
+                self.changes.push(change);
+                self.refresh();
+            }
+            // Progress of long work comes with the add sheet.
+            Some("progress") => {}
+            _ => push_log(&self.log, line),
+        }
+    }
+
+    fn said_hello(&mut self, message: Value) {
+        let hello: Hello = serde_json::from_value(message).unwrap_or_default();
+        if let Some(run) = &mut self.run {
+            run.said_hello = true;
+        }
+        if !PROTOCOLS.contains(&hello.protocol) {
+            self.stop();
+            self.state = State::Unsupported(Unsupported::Protocol(hello.protocol));
+            return;
+        }
+        self.view.rev = hello.rev;
+        self.hello = Some(hello);
+        // The launcher's requests count as the player's, with the actor
+        // "You".
+        self.ask(
+            Ask::Hello,
+            json!({ "op": "hello", "client": "launcher", "actor": view::PERSON }),
+        );
+    }
+
+    fn reply(&mut self, message: &Value) {
+        let Some(ask) =
+            (message.get("id").and_then(Value::as_u64)).and_then(|id| self.asked.remove(&id))
+        else {
+            return;
+        };
+        let refresh = matches!(
+            ask,
+            Ask::Status | Ask::Profiles | Ask::Access | Ask::History
+        );
+        if refresh {
+            self.refreshing = self.refreshing.saturating_sub(1);
+        }
+        let ok = message.get("ok").and_then(Value::as_bool) == Some(true);
+        let result = message.get("result").cloned().unwrap_or(Value::Null);
+        if !ok {
+            let sentence = (message.get("message").and_then(Value::as_str))
+                .unwrap_or("The mod service refused the request.")
+                .to_string();
+            if ask == Ask::Hello {
+                self.stop();
+                self.state = State::Refused(sentence);
+                return;
+            }
+            self.errors.push(sentence);
+            if message.get("error_code").and_then(Value::as_str) == Some("REV_CONFLICT") {
+                self.refresh();
+            }
+        } else {
+            match ask {
+                Ask::Hello => {
+                    self.state = State::Ready;
+                    self.refresh();
+                }
+                Ask::Status => {
+                    self.view.rev = result.get("rev").and_then(Value::as_u64).unwrap_or(0);
+                    self.view.running =
+                        result.get("running").and_then(Value::as_bool) == Some(true);
+                    self.view.games = read::<Vec<GameLine>>(result.get("games"));
+                }
+                Ask::Profiles => self.view.profiles = read::<Vec<Profile>>(Some(&result)),
+                Ask::Access | Ask::AccessChange => {
+                    self.view.access = Some(read::<Access>(Some(&result)));
+                }
+                Ask::History => self.view.history = read::<Vec<HistoryLine>>(Some(&result)),
+                Ask::Apply => {
+                    self.applies_on_next_start =
+                        result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
+                }
+            }
+        }
+        if refresh && self.refreshing == 0 {
+            self.view.loaded = true;
+            if std::mem::take(&mut self.refresh_again) {
+                self.refresh();
+            }
+        }
+    }
+
+    /// Sends one request and remembers what it asked.
+    fn ask(&mut self, ask: Ask, mut request: Value) {
+        let Some(stdin) = self.run.as_mut().and_then(|run| run.stdin.as_mut()) else {
+            return;
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        request["id"] = json!(id);
+        // A service that went away ends its run, which the next poll reads.
+        if writeln!(stdin, "{request}")
+            .and_then(|()| stdin.flush())
+            .is_ok()
+        {
+            self.asked.insert(id, ask);
+        }
+    }
+
+    /// Asks again for the games, the profiles, the access mode and the
+    /// history. A refresh that runs already is followed by one more.
+    pub fn refresh(&mut self) {
+        if !self.is_ready() {
+            return;
+        }
+        if self.refreshing > 0 {
+            self.refresh_again = true;
+            return;
+        }
+        let asks = [
+            (Ask::Status, json!({ "op": "status" })),
+            (Ask::Profiles, json!({ "op": "profiles" })),
+            (Ask::Access, json!({ "op": "access" })),
+            (Ask::History, json!({ "op": "history", "count": HISTORY })),
+        ];
+        for (ask, request) in asks {
+            self.refreshing += 1;
+            self.ask(ask, request);
+        }
+    }
+
+    /// Makes `slug` the active profile of its game, as the player.
+    pub fn use_profile(&mut self, slug: &str) {
+        self.apply(json!([{ "cmd": "profile_use", "slug": slug }]));
+    }
+
+    /// Applies `commands` as one revision, as the player. The service
+    /// refuses them when another program changed the mods since the
+    /// revision the launcher shows.
+    fn apply(&mut self, commands: Value) {
+        let request = json!({ "op": "apply", "commands": commands, "expect_rev": self.view.rev });
+        self.ask(Ask::Apply, request);
+    }
+
+    /// Picks the AI access mode, as the player.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.ask(
+            Ask::AccessChange,
+            json!({ "op": "access", "change": mode.word() }),
+        );
+    }
+
+    /// Turns Pause AI on or off, as the player.
+    pub fn set_paused(&mut self, paused: bool) {
+        let change = if paused { "pause" } else { "resume" };
+        self.ask(
+            Ask::AccessChange,
+            json!({ "op": "access", "change": change }),
+        );
+    }
+
+    /// Whether the launcher started the service again by itself since the
+    /// last call.
+    pub fn take_restarted(&mut self) -> bool {
+        std::mem::take(&mut self.restarted)
+    }
+
+    /// The refusals of the launcher's requests since the last call.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.errors)
+    }
+
+    /// The changes that arrived since the last call.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Whether a change of the launcher came back since the last call
+    /// with the word that it waits for the next start of kjk.
+    pub fn take_applies_on_next_start(&mut self) -> bool {
+        std::mem::take(&mut self.applies_on_next_start)
+    }
+
+    /// A report for a chat or a bug report: the version, the program, how
+    /// the service ended, and its last error lines.
+    pub fn report(&self) -> String {
+        let mut text = String::from("kjk mod service report\n");
+        if let Some(target) = &self.target {
+            text.push_str(&format!("Version: {}\n", target.title));
+            text.push_str(&format!("Program: {}\n", target.program.display()));
+        }
+        text.push_str(&format!(
+            "The launcher started the service {} times.\n",
+            self.starts
+        ));
+        if let Some(end) = &self.last_end {
+            text.push_str(&format!("The last run ended like this: {end}\n"));
+        }
+        let log = self.log_text();
+        if !log.trim().is_empty() {
+            text.push_str("The service's last error lines:\n");
+            text.push_str(&log);
+            text.push('\n');
+        }
+        text
+    }
+
+    /// How many runs the client started.
+    pub fn starts(&self) -> usize {
+        self.starts
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// How a run ends with exit code 2, the code of a command that kjk's
+/// command-line parser refuses.
+const EXIT_2: &str = "The service exited with code 2.";
+
+fn describe_end(status: Option<ExitStatus>) -> String {
+    match status.and_then(|status| status.code()) {
+        Some(2) => EXIT_2.to_string(),
+        Some(code) => format!("The service exited with code {code}."),
+        None => "The service ended without an exit code.".to_string(),
+    }
+}
+
+/// `value` read as `T`, or `T`'s default when it does not read.
+fn read<T: for<'de> Deserialize<'de> + Default>(value: Option<&Value>) -> T {
+    value
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn push_log(log: &Mutex<VecDeque<String>>, line: &str) {
+    if let Ok(mut log) = log.lock() {
+        log.push_back(line.to_string());
+        while log.len() > LOG_LINES {
+            log.pop_front();
+        }
+    }
+}
+
+/// Starts `<program> mod serve` with threads that read its output.
+fn spawn(target: &Target, wake: Wake, log: Arc<Mutex<VecDeque<String>>>) -> Result<Run, String> {
+    let mut command = Command::new(&target.program);
+    command
+        .args(["mod", "serve"])
+        .envs(crate::config::kjk_env())
+        .current_dir(existing(&target.dir))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::run::no_window(&mut command);
+    let mut child = command.spawn().map_err(|e| {
+        format!(
+            "The launcher could not start {}: {e}",
+            target.program.display()
+        )
+    })?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let child = Arc::new(Mutex::new(child));
+    let (tx, events) = mpsc::channel();
+    if let Some(stderr) = stderr {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                push_log(&log, &line);
+            }
+        });
+    }
+    let reaped = child.clone();
+    std::thread::spawn(move || {
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(Event::Line(line)).is_err() {
+                    return;
+                }
+                wake();
+            }
+        }
+        let status = reap(&reaped);
+        // The error output may still be on its way when the service ends.
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = tx.send(Event::Ended(status));
+        wake();
+    });
+    Ok(Run {
+        child,
+        stdin,
+        events,
+        started: Instant::now(),
+        said_hello: false,
+    })
+}
+
+/// The folder itself, or the current folder when it is gone.
+fn existing(dir: &Path) -> &Path {
+    if dir.is_dir() {
+        dir
+    } else {
+        Path::new(".")
+    }
+}
+
+/// Waits for the service to end, and kills it when it takes longer than
+/// `STOP_GRACE`.
+fn reap(child: &Mutex<Child>) -> Option<ExitStatus> {
+    let deadline = Instant::now() + STOP_GRACE;
+    loop {
+        {
+            let mut child = child.lock().ok()?;
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => {}
+                _ => {
+                    let _ = child.kill();
+                    return child.wait().ok();
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;
