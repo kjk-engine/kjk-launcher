@@ -215,7 +215,7 @@ impl Ready {
             ));
             return;
         };
-        let can_collapse = kjk_report::all_ready(report) && !kjk_report::any_refused(report);
+        let can_collapse = kjk_report::all_ready(report);
         if can_collapse && !self.show_details {
             let ja_missing = report.is_optional(Game::Ja)
                 && !matches!(report.status(Game::Ja), Some(GameStatus::Found { .. }));
@@ -260,15 +260,10 @@ impl Ready {
         };
         let checking = self.folder_check.as_ref().map(|check| check.game);
         let (mut pick, mut typed) = (false, false);
-        let title = if optional {
-            format!("{} (Optional)", game.name())
-        } else {
-            game.name().to_string()
-        };
         widgets::row(
             ui,
             |ui| {
-                ui.label(widgets::text(title, Text::Heading, theme::INK));
+                ui.label(widgets::text(game.name(), Text::Heading, theme::INK));
                 match status {
                     GameStatus::Found { path, .. } | GameStatus::Refused { path, .. } => {
                         widgets::wrapped_mono(ui, &path.display().to_string(), theme::INK_MUTED);
@@ -376,7 +371,7 @@ impl Ready {
             theme::INK,
         ));
         ui.label(widgets::text(
-            "kjk needs your own copies of KOTOR, KOTOR II and Jedi Academy. It finds them the first time it starts.",
+            "kjk needs your own copies of KOTOR and KOTOR II. From kjk 0.26 on, Jedi Academy is optional and adds real-time combat. kjk finds the games the first time it starts.",
             Text::Body,
             theme::INK_MUTED,
         ));

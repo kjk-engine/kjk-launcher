@@ -19,7 +19,10 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
 - When a new version of kjk is out, the Play page says so. You can read the
   release notes, skip the version, or update.
 - The "Setup" list shows whether kjk finds KOTOR, KOTOR II and
-  Jedi Academy. Play stays disabled until kjk finds all three games.
+  Jedi Academy. Play stays disabled until kjk finds KOTOR and KOTOR II.
+  From kjk 0.26 on, Jedi Academy is optional. Without it, kjk plays in
+  Classic KOTOR mode. Versions of kjk before 0.26 also need Jedi Academy
+  before Play is enabled.
 - Under the Setup list, the Play page shows the release notes of the
   selected version.
 - "Choose folder" lets you pick a game's folder. kjk checks the folder
