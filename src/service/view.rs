@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The actor of the player's own changes.
 pub const PERSON: &str = "You";
@@ -40,6 +41,14 @@ pub struct View {
     pub shown: u64,
     /// Whether every reply of the first refresh came in.
     pub loaded: bool,
+    /// The service's last `state` message, from a service with the feature
+    /// `state`.
+    pub live: Option<Live>,
+    /// Every mod in the library.
+    pub library: Vec<LibraryEntry>,
+    /// The plans that wait for the player, and the ones the service still
+    /// keeps after they were decided.
+    pub plans: Vec<Plan>,
 }
 
 impl View {
@@ -59,6 +68,18 @@ impl View {
             .iter()
             .filter_map(|line| line.active.clone())
             .collect()
+    }
+
+    /// The library entry of `key` (`<id>@<version>`).
+    pub fn entry(&self, key: &str) -> Option<&LibraryEntry> {
+        self.library.iter().find(|entry| entry.key() == key)
+    }
+
+    /// The name of the profile `slug`.
+    pub fn profile_name(&self, slug: &str) -> Option<&str> {
+        (self.profiles.iter())
+            .find(|p| p.slug == slug)
+            .map(|p| p.name.as_str())
     }
 
     /// The problems and warnings of every active profile together.
@@ -192,6 +213,18 @@ pub struct HistoryLine {
     /// M2 does not list them yet, and then the revision counts for every
     /// active profile.
     pub profiles: Option<Vec<String>>,
+    /// The AI session that made the change, such as `mcp-3`.
+    pub session: Option<String>,
+    /// The plan that the player approved, for a change that waited.
+    pub plan: Option<String>,
+    pub approved_by: Option<String>,
+    /// The revision that an undo took back, or that a redo applied again,
+    /// once the service names them. Until then the launcher reads the
+    /// summary.
+    pub undo_of: Option<u64>,
+    pub redo_of: Option<u64>,
+    /// The mods that the change touched, once the service names them.
+    pub mods: Option<Vec<String>>,
     /// The summary, which can name a mod's files, so the service marks it
     /// as written by others.
     pub untrusted_metadata: Value,
@@ -392,6 +425,195 @@ pub struct Change {
     pub ai: bool,
     /// The slugs of the changed profiles.
     pub profiles: Vec<String>,
+}
+
+/// A `state` message: what changed outside the revisions. The service
+/// sends one after each change of these fields.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Live {
+    pub running: bool,
+    pub playing: Vec<Playing>,
+    pub access: Access,
+    /// The plans that wait for the player, oldest first.
+    pub waiting: Vec<String>,
+    /// The programs connected to the service now.
+    pub clients: Vec<Connected>,
+    pub folders: Folders,
+}
+
+impl Live {
+    /// The connected AIs.
+    pub fn ais(&self) -> impl Iterator<Item = &Connected> {
+        self.clients.iter().filter(|client| client.kind == "ai")
+    }
+}
+
+/// A program connected to the service: the launcher or an AI.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Connected {
+    pub id: String,
+    /// `launcher` or `ai`.
+    pub kind: String,
+    /// The actor's name, such as "Claude Code".
+    pub name: String,
+    pub session: Option<String>,
+    /// Seconds since the Unix epoch.
+    pub since: u64,
+}
+
+/// The mods folders, in a `state` message and in the reply to `folders`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Folders {
+    pub library: PathBuf,
+    pub default_library: PathBuf,
+    pub downloads: PathBuf,
+    /// Whether kjk keeps a copy of each archive that the player adds.
+    pub keep_downloads: bool,
+}
+
+/// One mod in the library, in the reply to `library`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LibraryEntry {
+    pub id: String,
+    pub version: String,
+    /// The layer kind it becomes, such as `tsl_patch`.
+    pub layer_kind: String,
+    pub game: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+    /// Seconds since the Unix epoch.
+    pub added: u64,
+    /// The slugs of the profiles that use it.
+    pub used_by: Vec<String>,
+    /// The name, the archive it came from and the install options, which
+    /// come from the mod.
+    pub untrusted_metadata: Value,
+}
+
+impl LibraryEntry {
+    /// The name that commands use, `<id>@<version>`.
+    pub fn key(&self) -> String {
+        format!("{}@{}", self.id, self.version)
+    }
+
+    pub fn name(&self) -> &str {
+        text_of(&self.untrusted_metadata, "name").unwrap_or(&self.id)
+    }
+
+    /// The archive or folder the mod came from.
+    pub fn source(&self) -> Option<&str> {
+        text_of(&self.untrusted_metadata, "source")
+    }
+
+    pub fn options(&self) -> Vec<ModOption> {
+        options_of(&self.untrusted_metadata)
+    }
+}
+
+/// An install option of a patcher mod.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModOption {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// The reply to `inspect`: what an archive or folder holds, before it is
+/// added.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Inspection {
+    /// `kjk_mod`, `packed`, `tsl_patch` or `plain_files`.
+    pub kind: String,
+    pub id: String,
+    pub game: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+    /// The name, the version, the archive's name and the install options.
+    pub untrusted_metadata: Value,
+}
+
+impl Inspection {
+    pub fn name(&self) -> &str {
+        text_of(&self.untrusted_metadata, "name").unwrap_or(&self.id)
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        text_of(&self.untrusted_metadata, "version")
+    }
+
+    pub fn options(&self) -> Vec<ModOption> {
+        options_of(&self.untrusted_metadata)
+    }
+
+    /// The kind as a player reads it.
+    pub fn kind_words(&self) -> &'static str {
+        match self.kind.as_str() {
+            "kjk_mod" => "kjk mod",
+            "packed" => "Packed kjk mod",
+            "tsl_patch" => "Patcher",
+            _ => "Plain files",
+        }
+    }
+}
+
+/// A plan that waits for the player's approval, in the reply to `pending`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub plan_id: String,
+    /// `waiting`, `approved`, `rejected`, `stale` or `expired`.
+    pub status: String,
+    /// `ask_first`, or `saves_need_mod` when saves need a mod it removes.
+    pub reason: String,
+    pub created: u64,
+    pub expires: u64,
+    pub actor: String,
+    pub session: Option<String>,
+    pub profile: Option<String>,
+    pub expect_rev: u64,
+    pub predicted: Predicted,
+    pub saves_count: Option<usize>,
+    /// The summary, the commands and the newest save's name.
+    pub untrusted_metadata: Value,
+}
+
+impl Plan {
+    /// The plan's commands as the service wrote them.
+    pub fn commands(&self) -> Vec<Value> {
+        (self.untrusted_metadata.get("commands"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.status == "waiting"
+    }
+}
+
+/// What a change would do, as its dry run answered.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Predicted {
+    pub health: Option<Health>,
+    pub issues_added: Vec<Issue>,
+    pub issues_solved: Vec<Issue>,
+}
+
+/// The text field `key` of `metadata`, unless it is empty.
+fn text_of<'a>(metadata: &'a Value, key: &str) -> Option<&'a str> {
+    (metadata.get(key).and_then(Value::as_str)).filter(|text| !text.trim().is_empty())
+}
+
+fn options_of(metadata: &Value) -> Vec<ModOption> {
+    (metadata.get("options").cloned())
+        .and_then(|options| serde_json::from_value(options).ok())
+        .unwrap_or_default()
 }
 
 /// The problems and warnings of the active profiles together.

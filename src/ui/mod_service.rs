@@ -5,7 +5,8 @@
 use super::*;
 
 /// How often the launcher asks whether a game that started elsewhere still
-/// runs. The service does not say when the game stops.
+/// runs, for a service without `state` messages, which does not say when
+/// the game stops.
 const RUNNING_CHECK: Duration = Duration::from_secs(5);
 
 /// The notice after the launcher started a stopped service again.
@@ -162,10 +163,11 @@ impl Ready {
     }
 
     /// While a kjk that started elsewhere runs, asks the service every few
-    /// seconds whether it still runs.
+    /// seconds whether it still runs. A service with `state` messages says
+    /// so by itself, so the launcher never asks it.
     fn check_running(&mut self, ctx: &egui::Context) {
         let elsewhere = self.playing.is_none() && self.service.view().running;
-        if !elsewhere || !self.service.is_ready() {
+        if !elsewhere || !self.service.is_ready() || self.service.has("state") {
             self.running_checked = None;
             return;
         }

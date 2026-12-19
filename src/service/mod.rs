@@ -112,6 +112,14 @@ pub struct Hello {
     pub rev: u64,
     /// The kjk folder that the service manages.
     pub root: PathBuf,
+    /// What the service can do beyond protocol 1, such as `state`.
+    pub features: Vec<String>,
+}
+
+impl Hello {
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
 }
 
 /// What a request asked, so that its reply finds its place.
@@ -124,6 +132,9 @@ enum Ask {
     History,
     /// The mods of the active profile of the game that Mods shows.
     List,
+    Library,
+    /// The plans that wait for the player.
+    Pending,
     /// A change from the launcher, such as another active profile. It is
     /// also the `end` of a batch.
     Apply,
@@ -131,6 +142,8 @@ enum Ask {
     Batch,
     /// The player's change to the AI access mode or to Pause AI.
     AccessChange,
+    /// A request whose answer a part of the window waits for.
+    Query(Query),
 }
 
 impl Ask {
@@ -138,9 +151,57 @@ impl Ask {
     fn refreshes(self) -> bool {
         matches!(
             self,
-            Ask::Status | Ask::Profiles | Ask::Access | Ask::History | Ask::List
+            Ask::Status
+                | Ask::Profiles
+                | Ask::Access
+                | Ask::History
+                | Ask::List
+                | Ask::Library
+                | Ask::Pending
         )
     }
+}
+
+/// A request whose answer a part of the window waits for. Each kind has at
+/// most one request out: a new one replaces the old one, whose answer the
+/// client then drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Query {
+    /// What an archive or folder holds (`inspect`).
+    Inspect,
+    /// What a change would do (`apply` with `dry_run`).
+    DryRun,
+    /// The adds of the add sheet, as one revision.
+    Add,
+    /// The player's answer to a plan (`approve` or `reject`).
+    Decide,
+    /// A read or a change of the mods folders (`folders`).
+    Folders,
+    /// Why kjk reports an issue (`explain`).
+    Explain,
+}
+
+/// The service's answer to a query: its result, or its refusal.
+pub type Answer = Result<Value, Refusal>;
+
+/// A request that the service refused.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Refusal {
+    /// The stable code, such as `PATH_DENIED`.
+    pub code: String,
+    /// The service's sentence.
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+/// How far a long request has come, from the service's `progress` messages.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    /// `unpack`, `copy` or `check`.
+    pub stage: String,
+    pub done: u64,
+    pub total: u64,
 }
 
 /// One edit of the player, which the service applies as one revision.
@@ -212,6 +273,11 @@ pub struct Client {
     last_end: Option<String>,
     /// How many runs the client started, for the tests.
     starts: usize,
+    /// The newest request of each query, and the answers that came in.
+    queries: HashMap<Query, u64>,
+    answers: HashMap<Query, Answer>,
+    /// The newest `progress` message of each request that is out.
+    progress: HashMap<u64, Progress>,
 }
 
 impl Client {
@@ -240,7 +306,15 @@ impl Client {
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
             starts: 0,
+            queries: HashMap::new(),
+            answers: HashMap::new(),
+            progress: HashMap::new(),
         }
+    }
+
+    /// Whether the service has `feature`.
+    pub fn has(&self, feature: &str) -> bool {
+        self.hello.as_ref().is_some_and(|hello| hello.has(feature))
     }
 
     pub fn state(&self) -> &State {
@@ -332,6 +406,19 @@ impl Client {
         self.outbox.clear();
         self.sending = false;
         self.batch_error = None;
+        // A query that was out when the service stopped fails, so that the
+        // part of the window that waits for it stops waiting.
+        for (query, _) in self.queries.drain() {
+            self.answers.insert(
+                query,
+                Err(Refusal {
+                    code: "IO".into(),
+                    message: "The mod service stopped before it answered.".into(),
+                    hint: None,
+                }),
+            );
+        }
+        self.progress.clear();
     }
 
     /// Stops the service and waits until it ended, for an action that moves
@@ -455,9 +542,28 @@ impl Client {
                 self.changes.push(change);
                 self.refresh();
             }
-            // Progress of long work comes with the add sheet.
-            Some("progress") => {}
+            Some("progress") => {
+                if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                    self.progress.insert(id, read(Some(&message)));
+                }
+            }
+            Some("state") => self.live(read::<view::Live>(Some(&message))),
             _ => push_log(&self.log, line),
+        }
+    }
+
+    /// A `state` message: kjk started or stopped, the access changed, a
+    /// plan waits, or a program connected. A change to the waiting plans
+    /// refreshes, which asks for the plans again.
+    fn live(&mut self, live: view::Live) {
+        let waiting_before = (self.view.live.as_ref()).map(|before| before.waiting.clone());
+        self.view.running = live.running;
+        self.view.playing = live.playing.clone();
+        self.view.access = Some(live.access);
+        let plans_changed = waiting_before.as_ref() != Some(&live.waiting);
+        self.view.live = Some(live);
+        if plans_changed {
+            self.refresh();
         }
     }
 
@@ -493,6 +599,10 @@ impl Client {
         }
         let ok = message.get("ok").and_then(Value::as_bool) == Some(true);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
+        if let Ask::Query(query) = ask {
+            self.answered(query, message, ok, result);
+            return;
+        }
         if !ok {
             let sentence = (message.get("message").and_then(Value::as_str))
                 .unwrap_or("The mod service refused the request.")
@@ -523,12 +633,17 @@ impl Client {
                 }
                 Ask::Status => {
                     self.view.rev = result.get("rev").and_then(Value::as_u64).unwrap_or(0);
-                    self.view.running =
-                        result.get("running").and_then(Value::as_bool) == Some(true);
-                    self.view.playing = read::<Vec<Playing>>(result.get("playing"));
+                    // A service with `state` messages says when kjk starts
+                    // and stops, so its last message counts.
+                    if self.view.live.is_none() {
+                        self.view.running =
+                            result.get("running").and_then(Value::as_bool) == Some(true);
+                        self.view.playing = read::<Vec<Playing>>(result.get("playing"));
+                    }
                     self.view.games = read::<Vec<GameLine>>(result.get("games"));
                 }
                 Ask::Profiles => self.view.profiles = read::<Vec<Profile>>(Some(&result)),
+                Ask::Access if self.view.live.is_some() => {}
                 Ask::Access | Ask::AccessChange => {
                     self.view.access = Some(read::<Access>(Some(&result)));
                 }
@@ -539,7 +654,9 @@ impl Client {
                     Ok(listing) => self.listed(listing),
                     Err(why) => push_log(&self.log, &format!("The list did not read: {why}")),
                 },
-                Ask::Batch => {}
+                Ask::Library => self.view.library = read(Some(&result)),
+                Ask::Pending => self.view.plans = read(Some(&result)),
+                Ask::Batch | Ask::Query(_) => {}
                 Ask::Apply => self.edit_applied(&result),
             }
         }
@@ -551,21 +668,111 @@ impl Client {
         }
     }
 
-    /// Sends one request and remembers what it asked.
-    fn ask(&mut self, ask: Ask, mut request: Value) {
-        let Some(stdin) = self.run.as_mut().and_then(|run| run.stdin.as_mut()) else {
+    /// The answer to a query. Only the newest request of each kind counts.
+    /// An add that the service applied counts as an edit, so the list shows
+    /// its revision and loads again.
+    fn answered(&mut self, query: Query, message: &Value, ok: bool, result: Value) {
+        let id = message.get("id").and_then(Value::as_u64);
+        self.progress.retain(|out, _| Some(*out) != id);
+        if self.queries.get(&query).copied() != id {
             return;
+        }
+        self.queries.remove(&query);
+        let answer = if ok {
+            if matches!(query, Query::Add | Query::Decide) {
+                self.made_revision(&result);
+            }
+            Ok(result)
+        } else {
+            let text = |key: &str| message.get(key).and_then(Value::as_str).map(str::to_string);
+            Err(Refusal {
+                code: text("error_code").unwrap_or_default(),
+                message: text("message")
+                    .unwrap_or_else(|| "The mod service refused the request.".into()),
+                hint: text("hint"),
+            })
         };
+        self.answers.insert(query, answer);
+    }
+
+    /// Sends one request and remembers what it asked. Returns its ID, or
+    /// `None` when no service runs.
+    fn ask(&mut self, ask: Ask, mut request: Value) -> Option<u64> {
+        let stdin = self.run.as_mut().and_then(|run| run.stdin.as_mut())?;
         let id = self.next_id;
         self.next_id += 1;
         request["id"] = json!(id);
         // A service that went away ends its run, which the next poll reads.
-        if writeln!(stdin, "{request}")
+        writeln!(stdin, "{request}")
             .and_then(|()| stdin.flush())
-            .is_ok()
-        {
-            self.asked.insert(id, ask);
+            .ok()?;
+        self.asked.insert(id, ask);
+        Some(id)
+    }
+
+    /// Sends `request` as the newest query of its kind. The answer of an
+    /// older one of the same kind is dropped.
+    pub fn query(&mut self, query: Query, request: Value) {
+        self.answers.remove(&query);
+        if !self.is_ready() {
+            self.answers.insert(
+                query,
+                Err(Refusal {
+                    code: "IO".into(),
+                    message: "The mod service is not running.".into(),
+                    hint: None,
+                }),
+            );
+            return;
         }
+        match self.ask(Ask::Query(query), request) {
+            Some(id) => {
+                self.queries.insert(query, id);
+            }
+            None => self.cancel(query),
+        }
+    }
+
+    /// Forgets the query, so that its answer is dropped when it comes.
+    pub fn cancel(&mut self, query: Query) {
+        if let Some(id) = self.queries.remove(&query) {
+            self.progress.remove(&id);
+        }
+        self.answers.remove(&query);
+    }
+
+    /// Whether a query of this kind is out.
+    pub fn asking(&self, query: Query) -> bool {
+        self.queries.contains_key(&query)
+    }
+
+    /// The answer of the query, once it came. The window takes it once.
+    pub fn take_answer(&mut self, query: Query) -> Option<Answer> {
+        self.answers.remove(&query)
+    }
+
+    /// How far the query has come, from its `progress` messages.
+    pub fn progress_of(&self, query: Query) -> Option<&Progress> {
+        self.progress.get(self.queries.get(&query)?)
+    }
+
+    /// Sends the `apply` of `commands` to `target` (`{"profile": slug}` or
+    /// `{"game": key}`) as a query. `dry_run` asks only what it would do.
+    pub fn apply_query(
+        &mut self,
+        query: Query,
+        target: Value,
+        commands: Vec<Value>,
+        dry_run: bool,
+    ) {
+        let mut request = target;
+        request["op"] = json!("apply");
+        request["commands"] = json!(commands);
+        request["expect_rev"] = json!(self.view.rev.max(self.view.shown));
+        if dry_run {
+            request["dry_run"] = json!(true);
+        }
+        self.query(query, request);
     }
 
     /// Asks again for the games, the profiles, the access mode and the
@@ -583,6 +790,8 @@ impl Client {
             (Ask::Profiles, json!({ "op": "profiles" })),
             (Ask::Access, json!({ "op": "access" })),
             (Ask::History, json!({ "op": "history", "count": HISTORY })),
+            (Ask::Library, json!({ "op": "library" })),
+            (Ask::Pending, json!({ "op": "pending" })),
         ];
         if let Some(game) = &self.list_game {
             asks.push((Ask::List, json!({ "op": "list", "game": game })));
@@ -710,6 +919,13 @@ impl Client {
         self.sending = false;
         self.applies_on_next_start =
             result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
+        self.made_revision(result);
+    }
+
+    /// A request of the launcher made the revision that `result` names.
+    /// The list shows it, the next edit goes with it, and the list loads
+    /// again once no edit is out.
+    fn made_revision(&mut self, result: &Value) {
         if let Some(rev) = result.get("rev").and_then(Value::as_u64) {
             self.view.shown = self.view.shown.max(rev);
             self.view.rev = self.view.rev.max(rev);

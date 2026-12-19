@@ -359,3 +359,140 @@ fn a_fix_goes_as_one_batch_and_a_failed_batch_says_why() {
         assert_eq!(client.take_errors(), errors, "{line}");
     }
 }
+
+#[test]
+fn a_state_message_updates_kjk_the_access_and_the_waiting_plans() {
+    let mut client = client();
+    client.want(Some(stub("live", "live", "0.27.0")));
+    wait_until(&mut client, "the plan", |c| {
+        settled(c) && !c.view().plans.is_empty()
+    });
+    assert!(client.has("state") && client.has("groups"));
+    assert!(!client.has("export"));
+    let view = client.view();
+    let live = view.live.as_ref().unwrap();
+    assert!(view.running);
+    assert_eq!(view.playing[0].name.as_deref(), Some("Restored and fixed"));
+    assert_eq!(view.access.unwrap().mode, Mode::Ask);
+    assert_eq!(
+        live.ais().map(|ai| ai.name.as_str()).collect::<Vec<_>>(),
+        ["Claude Code"]
+    );
+    assert_eq!(view.plans[0].plan_id, "plan-1");
+    assert_eq!(view.plans[0].commands()[0]["cmd"], "disable");
+    assert_eq!(view.plans[0].predicted.health.as_ref().unwrap().warnings, 1);
+    assert_eq!(view.library.len(), 2);
+    assert_eq!(view.library[0].key(), "k1cp@1.10.0");
+    assert_eq!(view.library[0].options().len(), 2);
+    assert!(view.library[1].used_by.is_empty());
+}
+
+/// The answer to `query`, once the service sent it.
+fn answer(client: &mut Client, query: Query) -> Answer {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        client.poll();
+        if let Some(answer) = client.take_answer(query) {
+            return answer;
+        }
+        assert!(Instant::now() < deadline, "no answer to {query:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn inspect_answers_what_an_archive_holds_or_why_it_cannot_be_read() {
+    let (_, mut client) = listing("inspect", "ok");
+    let cases = [
+        ("/mods/new.zip", Ok("New Mod")),
+        ("/mods/broken.zip", Err("ARCHIVE_INVALID")),
+        ("/mods/old.rar", Err("ARCHIVE_INVALID")),
+    ];
+    for (path, expected) in cases {
+        client.query(Query::Inspect, json!({ "op": "inspect", "path": path }));
+        assert!(client.asking(Query::Inspect));
+        let answer = answer(&mut client, Query::Inspect);
+        match (answer, expected) {
+            (Ok(value), Ok(name)) => {
+                let found: view::Inspection = serde_json::from_value(value).unwrap();
+                assert_eq!(found.name(), name);
+                assert_eq!(found.options().len(), 2);
+            }
+            (Err(refusal), Err(code)) => assert_eq!(refusal.code, code, "{path}"),
+            (other, _) => panic!("{path}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_newer_query_or_a_cancel_drops_the_older_answer() {
+    let (target, mut client) = listing("replace", "ok");
+    for path in ["/mods/first.zip", "/mods/tsl.zip"] {
+        client.query(Query::Inspect, json!({ "op": "inspect", "path": path }));
+    }
+    let value = answer(&mut client, Query::Inspect).unwrap();
+    assert_eq!(value["id"], "tsl-mod");
+    client.query(
+        Query::Inspect,
+        json!({ "op": "inspect", "path": "/mods/x.zip" }),
+    );
+    client.cancel(Query::Inspect);
+    wait_until(&mut client, "the third reply", |_| {
+        received(&target).matches(r#""op":"inspect""#).count() == 3
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    client.poll();
+    assert!(client.take_answer(Query::Inspect).is_none());
+}
+
+#[test]
+fn a_dry_run_changes_nothing_and_an_add_makes_a_revision() {
+    let (target, mut client) = listing("adds", "ok");
+    let add = json!({ "cmd": "add", "path": "/mods/new.zip", "at": "end" });
+    let to = json!({ "profile": "restored" });
+    client.apply_query(Query::DryRun, to.clone(), vec![add.clone()], true);
+    let dry = answer(&mut client, Query::DryRun).unwrap();
+    assert_eq!(dry["issues_added"].as_array().unwrap().len(), 1);
+    assert_eq!(client.view().rev, 3);
+    client.apply_query(Query::Add, to, vec![add], false);
+    answer(&mut client, Query::Add).unwrap();
+    wait_until(&mut client, "the refresh", settled);
+    assert_eq!(client.view().shown, 4);
+    assert!(received(&target).contains(r#""dry_run":true"#));
+}
+
+#[test]
+fn a_library_move_reports_its_progress_and_what_moved() {
+    let (_, mut client) = listing("folders", "ok");
+    client.query(
+        Query::Folders,
+        json!({ "op": "folders", "library": "/new/library" }),
+    );
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let answer = loop {
+        client.poll();
+        if let Some(progress) = client.progress_of(Query::Folders) {
+            seen.push(progress.done);
+        }
+        if let Some(answer) = client.take_answer(Query::Folders) {
+            break answer;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let value = answer.unwrap();
+    assert_eq!(value["moved"]["files"], 2);
+    assert!(client.progress_of(Query::Folders).is_none());
+    // The progress may arrive in the same poll as the reply.
+    assert!(seen.iter().all(|done| *done <= 2), "{seen:?}");
+}
+
+#[test]
+fn a_query_without_a_service_fails_at_once() {
+    let mut client = client();
+    client.query(Query::Inspect, json!({ "op": "inspect", "path": "/x" }));
+    let refusal = client.take_answer(Query::Inspect).unwrap().unwrap_err();
+    assert!(refusal.message.contains("not running"));
+    assert!(!client.asking(Query::Inspect));
+}
