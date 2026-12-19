@@ -147,7 +147,7 @@ fn move_to_top_and_bottom_keep_the_selected_mods_in_their_order() {
 }
 
 #[test]
-fn a_drop_lands_above_the_row_under_the_pointer() {
+fn a_drop_puts_the_mods_above_the_row_under_the_pointer() {
     let cases = [
         ("b", Some("e"), "acdbe"),
         ("de", Some("a"), "deabc"),
@@ -164,7 +164,7 @@ fn a_drop_lands_above_the_row_under_the_pointer() {
 /// Every selection of five mods, moved every way the list moves mods: the
 /// service ends with the order the window shows.
 #[test]
-fn the_move_commands_give_the_service_the_order_the_window_shows() {
+fn after_the_move_commands_the_service_has_the_order_the_window_shows() {
     let order = names("abcde");
     for mask in 1u32..(1 << order.len()) {
         let selected: BTreeSet<String> = (order.iter().enumerate())
