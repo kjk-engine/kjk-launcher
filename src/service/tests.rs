@@ -527,8 +527,11 @@ fn files_export_and_import_talk_to_the_service() {
         false,
     );
     let imported = answer(&mut client, Query::ProfileImport).unwrap();
-    assert_eq!(imported["name"], "Imported");
-    assert_eq!(imported["matched"].as_array().unwrap().len(), 1);
+    assert_eq!(imported["results"][0]["name"], "Imported");
+    assert_eq!(
+        imported["results"][0]["matched"].as_array().unwrap().len(),
+        1
+    );
     wait_until(&mut client, "the import refresh", settled);
     assert_eq!(client.view().shown, 4);
     assert!(received(&target).contains(r#""op":"profile_export""#));

@@ -102,7 +102,7 @@ while IFS= read -r line; do
           reply "$id" "{\"rev\":$rev,\"changed\":true,\"dry_run\":true,\"issues_added\":[{\"code\":\"M202\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"new-mod\"],\"untrusted_metadata\":{\"title\":\"new-mod replaces a conversation of k1cp\"}}],\"issues_solved\":[]}" ;;
         *'"cmd":"profile_import"'*)
           rev=$((rev + 1))
-          reply "$id" "{\"rev\":$rev,\"changed\":true,\"profile\":\"imported\",\"name\":\"Imported\",\"game\":\"k1\",\"matched\":[{\"layer\":\"k1cp\",\"library\":\"k1cp@1.10.0\"}],\"missing\":[]}" ;;
+          reply "$id" "{\"rev\":$rev,\"changed\":true,\"results\":[{\"changed\":true,\"profile\":\"imported\",\"name\":\"Imported\",\"game\":\"k1\",\"matched\":[{\"layer\":\"k1cp\",\"library\":\"k1cp@1.10.0\"}],\"missing\":[]}]}" ;;
         *) edit "$id" ;;
       esac ;;
     *:library)

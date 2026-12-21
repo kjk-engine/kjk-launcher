@@ -410,20 +410,7 @@ impl Ready {
             .take_answer(crate::service::Query::ProfileExport)
         {
             self.notice = Some(match answer {
-                Ok(value) => {
-                    let mods = value["mods"].as_u64().unwrap_or(0) as usize;
-                    let local = value["local_mods"].as_u64().unwrap_or(0) as usize;
-                    let text = if local > 0 {
-                        format!(
-                            "Exported the profile with {} ({} outside the library).",
-                            count(mods, "mod"),
-                            local
-                        )
-                    } else {
-                        format!("Exported the profile with {}.", count(mods, "mod"))
-                    };
-                    Notice::Info(text)
-                }
+                Ok(value) => Notice::Info(profile_export_notice(&value)),
                 Err(refusal) => Notice::Error(refusal.message),
             });
         }
@@ -432,21 +419,7 @@ impl Ready {
             .take_answer(crate::service::Query::ProfileImport)
         {
             self.notice = Some(match answer {
-                Ok(value) => {
-                    let name = value["name"].as_str().unwrap_or("the profile");
-                    let matched = value["matched"].as_array().map_or(0, Vec::len);
-                    let missing = value["missing"].as_array().map_or(0, Vec::len);
-                    let text = if missing > 0 {
-                        format!(
-                            "Imported {name} with {} matched and {} paused as missing.",
-                            count(matched, "mod"),
-                            missing
-                        )
-                    } else {
-                        format!("Imported {name} with {}.", count(matched, "mod"))
-                    };
-                    Notice::Info(text)
-                }
+                Ok(value) => Notice::Info(profile_import_notice(&value)),
                 Err(refusal) => Notice::Error(refusal.message),
             });
         }
@@ -1012,4 +985,84 @@ fn divider(ui: &mut egui::Ui) {
         egui::Sense::hover(),
     );
     ui.painter().rect_filled(rect, 0.0, theme::LINE);
+}
+
+/// The notice shown after `profile_export` succeeds.
+fn profile_export_notice(value: &serde_json::Value) -> String {
+    let mods = value["mods"].as_u64().unwrap_or(0) as usize;
+    let local = value["local_mods"].as_u64().unwrap_or(0) as usize;
+    if local > 0 {
+        format!(
+            "Exported the profile with {} ({} outside the library).",
+            count(mods, "mod"),
+            local
+        )
+    } else {
+        format!("Exported the profile with {}.", count(mods, "mod"))
+    }
+}
+
+/// The notice shown after `apply` runs `profile_import`. Per-command output
+/// lives in `results[0]`.
+fn profile_import_notice(value: &serde_json::Value) -> String {
+    let item = value
+        .get("results")
+        .and_then(|results| results.get(0))
+        .unwrap_or(value);
+    let name = item["name"].as_str().unwrap_or("the profile");
+    let matched = item["matched"].as_array().map_or(0, Vec::len);
+    let missing = item["missing"].as_array().map_or(0, Vec::len);
+    if missing > 0 {
+        format!(
+            "Imported {name} with {} matched and {} paused as missing.",
+            count(matched, "mod"),
+            missing
+        )
+    } else {
+        format!("Imported {name} with {}.", count(matched, "mod"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{profile_export_notice, profile_import_notice};
+    use serde_json::json;
+
+    #[test]
+    fn profile_transfer_notices_read_real_reply_shapes() {
+        assert_eq!(
+            profile_export_notice(&json!({ "mods": 2, "local_mods": 0 })),
+            "Exported the profile with 2 mods."
+        );
+        assert_eq!(
+            profile_export_notice(&json!({ "mods": 3, "local_mods": 1 })),
+            "Exported the profile with 3 mods (1 outside the library)."
+        );
+        let matched_only = json!({
+            "rev": 4,
+            "changed": true,
+            "results": [{
+                "name": "Restored",
+                "matched": [{ "layer": "k1cp" }],
+                "missing": []
+            }]
+        });
+        assert_eq!(
+            profile_import_notice(&matched_only),
+            "Imported Restored with 1 mod."
+        );
+        let with_missing = json!({
+            "rev": 5,
+            "changed": true,
+            "results": [{
+                "name": "Shared",
+                "matched": [{ "layer": "a" }, { "layer": "b" }],
+                "missing": [{ "layer": "c" }]
+            }]
+        });
+        assert_eq!(
+            profile_import_notice(&with_missing),
+            "Imported Shared with 2 mods matched and 1 paused as missing."
+        );
+    }
 }
