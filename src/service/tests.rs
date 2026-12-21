@@ -496,3 +496,40 @@ fn a_query_without_a_service_fails_at_once() {
     assert!(refusal.message.contains("not running"));
     assert!(!client.asking(Query::Inspect));
 }
+
+#[test]
+fn files_export_and_import_talk_to_the_service() {
+    let (target, mut client) = listing("mod-list-features", "ok");
+    assert!(client.has("file_search"));
+    assert!(client.has("ignore_warnings"));
+    assert!(client.has("touched_mods"));
+    assert!(client.has("profile_export_import"));
+
+    client.query(
+        Query::Files,
+        json!({ "op": "files", "profile": "restored", "query": "vandar" }),
+    );
+    let found = answer(&mut client, Query::Files).unwrap();
+    assert_eq!(found["matches"][0]["mod"], "k1cp");
+
+    client.query(
+        Query::ProfileExport,
+        json!({ "op": "profile_export", "profile": "restored", "path": "/tmp/restored.kjkprofile" }),
+    );
+    let exported = answer(&mut client, Query::ProfileExport).unwrap();
+    assert_eq!(exported["mods"], 2);
+    assert_eq!(exported["local_mods"], 1);
+
+    client.apply_query(
+        Query::ProfileImport,
+        json!({ "game": "k1" }),
+        vec![json!({ "cmd": "profile_import", "path": "/tmp/restored.kjkprofile" })],
+        false,
+    );
+    let imported = answer(&mut client, Query::ProfileImport).unwrap();
+    assert_eq!(imported["name"], "Imported");
+    assert_eq!(imported["matched"].as_array().unwrap().len(), 1);
+    wait_until(&mut client, "the import refresh", settled);
+    assert_eq!(client.view().shown, 4);
+    assert!(received(&target).contains(r#""op":"profile_export""#));
+}

@@ -40,7 +40,7 @@ if [ "$mode" = "old" ]; then
 fi
 protocol=1
 if [ "$mode" = "newer" ]; then protocol=2; fi
-echo "{\"type\":\"hello\",\"protocol\":$protocol,\"kjk\":\"$kjk\",\"rev\":3,\"root\":\"/kjk\",\"features\":[\"state\",\"folders\",\"groups\"]}"
+echo "{\"type\":\"hello\",\"protocol\":$protocol,\"kjk\":\"$kjk\",\"rev\":3,\"root\":\"/kjk\",\"features\":[\"state\",\"folders\",\"groups\",\"file_search\",\"ignore_warnings\",\"touched_mods\",\"profile_export_import\"]}"
 
 reply() {
   echo "{\"type\":\"reply\",\"id\":$1,\"ok\":true,\"result\":$2}"
@@ -77,7 +77,7 @@ while IFS= read -r line; do
     *:hello)
       reply "$id" '{"protocol":1,"person":true,"session":"serve-1"}'
       if [ "$mode" = "change" ]; then
-        echo '{"type":"change","rev":4,"time":1,"actor":"Claude Code","ai":true,"profiles":["restored"],"untrusted_metadata":{"untrusted":true,"summary":"disable k1cp"}}'
+        echo '{"type":"change","rev":4,"time":1,"actor":"Claude Code","ai":true,"profiles":["restored"],"mods":["k1cp"],"untrusted_metadata":{"untrusted":true,"summary":"disable k1cp"}}'
       fi
       if [ "$mode" = "live" ]; then
         echo '{"type":"state","running":true,"playing":[{"game":"k1","profile":"restored","name":"Restored and fixed","since":1}],"access":{"mode":"ask","paused":false},"waiting":["plan-1"],"clients":[{"id":"c1","kind":"launcher","name":"launcher","since":1},{"id":"c2","kind":"ai","name":"Claude Code","session":"mcp-1","since":1}],"folders":{"library":"/kjk/mods/library","default_library":"/kjk/mods/library","downloads":"/kjk/mods/downloads","keep_downloads":false}}'
@@ -92,10 +92,17 @@ while IFS= read -r line; do
       reply "$id" '[{"rev":3,"time":1,"actor":"Claude Code","ai":true,"untrusted_metadata":{"untrusted":true,"summary":"enable k1cp"}}]' ;;
     *:list)
       reply "$id" "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[{\"name\":\"install\",\"kind\":\"install\",\"enabled\":true},{\"name\":\"override\",\"kind\":\"override\",\"enabled\":true},{\"name\":\"k1cp\",\"kind\":\"tsl_patch\",\"enabled\":true,\"pinned\":true},{\"name\":\"bigger-blasters\",\"kind\":\"mod_folder\",\"enabled\":true},{\"name\":\"hk-voice\",\"kind\":\"mod_folder\",\"enabled\":true,\"paused\":\"M109\"},{\"name\":\"robes\",\"kind\":\"mod_folder\",\"enabled\":false}],\"health\":{\"state\":\"ready\",\"problems\":1,\"warnings\":1,\"paused\":[\"hk-voice\"],\"line\":\"Ready · 1 problem · 1 warning\"},\"issues\":[{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":{\"title\":\"Files of hk-voice are missing\"}},{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"fixes\":[],\"untrusted_metadata\":{\"title\":\"bigger-blasters replaces files of k1cp\"}}],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}]}" ;;
+    *:files)
+      reply "$id" '{"profile":"restored","query":"vandar","matches":[{"mod":"k1cp","file_count":1,"untrusted_metadata":{"untrusted":true,"files":["vandar.dlg"]}}]}' ;;
+    *:profile_export)
+      reply "$id" '{"profile":"restored","game":"k1","path":"/tmp/restored.kjkprofile","mods":2,"local_mods":1}' ;;
     *:apply)
       case "$line" in
         *'"dry_run":true'*)
           reply "$id" "{\"rev\":$rev,\"changed\":true,\"dry_run\":true,\"issues_added\":[{\"code\":\"M202\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"new-mod\"],\"untrusted_metadata\":{\"title\":\"new-mod replaces a conversation of k1cp\"}}],\"issues_solved\":[]}" ;;
+        *'"cmd":"profile_import"'*)
+          rev=$((rev + 1))
+          reply "$id" "{\"rev\":$rev,\"changed\":true,\"profile\":\"imported\",\"name\":\"Imported\",\"game\":\"k1\",\"matched\":[{\"layer\":\"k1cp\",\"library\":\"k1cp@1.10.0\"}],\"missing\":[]}" ;;
         *) edit "$id" ;;
       esac ;;
     *:library)

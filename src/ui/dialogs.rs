@@ -401,6 +401,16 @@ pub(super) fn dialog(
     title: &str,
     add: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
+    dialog_sized(ctx, title, theme::DIALOG_WIDTH, add)
+}
+
+/// A dialog `width` wide, such as the 560-pixel add sheet.
+pub(super) fn dialog_sized(
+    ctx: &egui::Context,
+    title: &str,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui, bool),
+) -> bool {
     let id = egui::Id::unique("dialog");
     let shown_at = id.with("shown at");
     let now = ctx.cumulative_pass_nr();
@@ -413,8 +423,8 @@ pub(super) fn dialog(
         .backdrop_color(theme::SCRIM)
         .frame(widgets::raised_frame().inner_margin(egui::Margin::same(theme::SPACE_6 as i8)))
         .show(ctx, |ui| {
-            ui.set_width(theme::DIALOG_WIDTH);
-            ui.label(widgets::text(title, Text::Title, theme::INK));
+            ui.set_width(width);
+            ui.add(egui::Label::new(widgets::text(title, Text::Title, theme::INK)).wrap());
             ui.add_space(theme::SPACE_3);
             add(ui, first);
         });

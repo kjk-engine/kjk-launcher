@@ -6,7 +6,7 @@
 //! draws what this module decides, and the tests check the decisions
 //! without a window.
 
-use crate::service::view::{Change, Listing, ModRow, PERSON};
+use crate::service::view::{Change, Group, Listing, ModRow, PERSON};
 use eframe::egui::{Key, Modifiers};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -65,6 +65,9 @@ pub struct Filter {
     pub only: Option<Only>,
     /// The words in the search field.
     pub search: String,
+    /// The mod slugs whose shipped file names match `search`, from the
+    /// service's `files` query.
+    pub file_matches: BTreeSet<String>,
 }
 
 impl Filter {
@@ -82,7 +85,8 @@ impl Filter {
             && self.only.is_none_or(|only| only.keeps(row))
             && (search.is_empty()
                 || row.name.to_lowercase().contains(&search)
-                || row.title().to_lowercase().contains(&search))
+                || row.title().to_lowercase().contains(&search)
+                || self.file_matches.contains(&row.name))
     }
 }
 
@@ -105,9 +109,10 @@ impl Marks {
     }
 }
 
-/// The marks of every mod that an issue names. The service sends one
-/// warning for each file that one mod replaces in another, and the counters
-/// count mods, so many warnings about one pair count once.
+/// The marks of every mod that an issue names. Services with
+/// `pair_warnings` send one warning for each pair of mods, and older
+/// services send one for each file. The replacement counters count unique
+/// partner mods, so both work the same way.
 pub fn marks(listing: &Listing) -> HashMap<String, Marks> {
     let position: HashMap<&str, usize> = (listing.mods.iter().enumerate())
         .map(|(at, row)| (row.name.as_str(), at))
@@ -476,6 +481,45 @@ pub fn set_enabled(listing: &mut Listing, names: &[String], on: bool) {
     }
 }
 
+/// Puts the mods `names` into the group `group`, as the window shows the
+/// change before the service answers. The list makes the group when it has
+/// no group of that name. A mod leaves the group it was in before, and each
+/// group lists its mods in load order.
+pub fn put_in_group(listing: &mut Listing, group: &str, names: &[String]) {
+    take_out_of_groups(listing, names);
+    let order = order(listing);
+    let groups = listing.groups.get_or_insert_with(Vec::new);
+    let index = match groups.iter().position(|g| g.name == group) {
+        Some(index) => index,
+        None => {
+            groups.push(Group {
+                name: group.to_string(),
+                mods: Vec::new(),
+            });
+            groups.len() - 1
+        }
+    };
+    let mods = &mut groups[index].mods;
+    mods.extend(names.iter().cloned());
+    mods.sort_by_key(|name| order.iter().position(|n| n == name));
+}
+
+/// Takes the mods `names` out of their groups.
+pub fn take_out_of_groups(listing: &mut Listing, names: &[String]) {
+    for group in listing.groups.iter_mut().flatten() {
+        group.mods.retain(|name| !names.contains(name));
+    }
+}
+
+/// Gives the group `name` the new name `to`.
+pub fn rename_group(listing: &mut Listing, name: &str, to: &str) {
+    for group in listing.groups.iter_mut().flatten() {
+        if group.name == name {
+            group.name = to.to_string();
+        }
+    }
+}
+
 /// The selected mods, by name, so that the selection stays when a new list
 /// arrives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -720,6 +764,38 @@ pub fn others_change<'a>(
         .filter(|change| change.rev > from && change.rev <= to && change.actor != PERSON)
         .filter(|change| change.profiles.is_empty() || change.profiles.iter().any(|p| p == profile))
         .max_by_key(|change| change.rev)
+}
+
+/// The mod names to flash for non-player changes to `profile` between
+/// revisions `from` (exclusive) and `to` (inclusive). Prefers `Change::mods`
+/// when the service sent it, and falls back to diffing `old` and `new`.
+pub fn flashed_mods(
+    changes: &[Change],
+    profile: &str,
+    from: u64,
+    to: u64,
+    old: &Listing,
+    new: &Listing,
+) -> Vec<String> {
+    let mut touched = Vec::new();
+    for change in changes {
+        if change.rev <= from || change.rev > to || change.actor == PERSON {
+            continue;
+        }
+        if !change.profiles.is_empty() && !change.profiles.iter().any(|p| p == profile) {
+            continue;
+        }
+        for name in &change.mods {
+            if !touched.contains(name) {
+                touched.push(name.clone());
+            }
+        }
+    }
+    if touched.is_empty() {
+        changed(old, new)
+    } else {
+        touched
+    }
 }
 
 /// A row that flashes: when it started, and who made the change.

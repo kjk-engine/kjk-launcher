@@ -1,13 +1,17 @@
 //! The launcher's window: the frame, the shared state and the footer. Each
 //! page is in its own file.
 
+mod activity_panel;
+mod add_sheet;
 mod ai;
 mod dialogs;
 mod frame;
+mod inspector;
 mod lighting;
 mod mod_service;
 mod mods;
 mod mods_list;
+mod panes;
 mod play;
 mod settings;
 mod versions;
@@ -366,6 +370,7 @@ impl App {
                 install::clean_leftovers(&paths);
                 let page = settings::Page::from_env(&config);
                 let wake_ctx = ctx.clone();
+                let mods = mods_list::ModsView::new(config.mods_inspector.unwrap_or(true));
                 let mut ready = Ready {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
@@ -414,7 +419,7 @@ impl App {
                     catch_up_checked: false,
                     playing: None,
                     running_checked: None,
-                    mods: mods_list::ModsView::new(),
+                    mods,
                 };
                 ready.typed = shot::typed_open().map(|text| TypedPath {
                     folder_for: FolderFor::KjkFolder,
@@ -950,7 +955,10 @@ impl Ready {
             })
         });
         // An open dialog takes the focus instead.
-        let dialog = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
+        let dialog = self.confirm.is_some()
+            || self.typed.is_some()
+            || self.adding.is_some()
+            || self.mods.dialog_open();
         if pressed || dialog {
             self.focus_start = false;
         }
@@ -1025,6 +1033,9 @@ impl Ready {
                 Tab::Mods => self.mods_tab(ui, ctx),
             });
 
+        if self.tab == Tab::Mods {
+            self.drop_files(ctx);
+        }
         self.confirm_window(ctx);
         self.mods_dialogs(ctx);
         self.typed_window(ctx);

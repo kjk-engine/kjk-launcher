@@ -4,6 +4,7 @@
 //! This module draws the rows, reads the pointer and the keys, and sends the
 //! player's edits to the mod service.
 
+use super::mods::NameDialog;
 use super::*;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
 use crate::service::view::{Change, Issue, Listing, ModRow};
@@ -52,7 +53,7 @@ pub(super) struct ModsView {
     drag: Option<Drag>,
     menu: Option<Menu>,
     /// The open profile dialog.
-    pub(super) dialog: Option<super::mods::ProfileDialog>,
+    pub(super) dialog: Option<super::mods::NameDialog>,
     /// An edit of a locked profile, while the launcher asks the player.
     pub(super) locked_edit: Option<(Edit, Local)>,
     /// The locked profile that the player agreed to change in this session.
@@ -63,7 +64,7 @@ pub(super) struct ModsView {
     /// Puts the focus in the search field on the next frame.
     focus_search: bool,
     /// A mod whose row the list scrolls into view.
-    scroll_to: Option<String>,
+    pub(super) scroll_to: Option<String>,
     /// The list's scroll offset and height on the last frame.
     scrolled: (f32, f32),
     /// The top of the list's first line on the last frame, on the screen.
@@ -77,16 +78,47 @@ pub(super) struct ModsView {
     /// Whether the picture waits for a row to flash, which
     /// `KJK_LAUNCHER_LIST=flash` asks for.
     pub(super) wait_flash: bool,
+    /// The right panel, when it is open.
+    pub(super) side: Option<inspector::Side>,
+    pub(super) tab: inspector::InspectorTab,
+    /// The full-pane view that replaces the list, when one is open.
+    pub(super) pane: Option<panes::Pane>,
+    pub(super) library: panes::LibraryView,
+    pub(super) sheet: Option<add_sheet::Sheet>,
+    pub(super) approval: activity_panel::Approval,
+    pub(super) undo_ask: Option<activity_panel::UndoAsk>,
+    /// The revisions that Review marks in the Activity panel.
+    pub(super) reviewing: Vec<u64>,
+    /// The Mods page of Settings.
+    pub(super) folders: settings::FoldersPage,
+    /// A library mod that the player wants to delete from disk.
+    pub(super) delete: Option<crate::service::view::LibraryEntry>,
+    /// The game whose profile a Library add went to, until kjk answers.
+    pub(super) added_elsewhere: Option<String>,
+    /// The `(profile, rev, trimmed_query)` of the last `files` search sent.
+    file_search_key: Option<(String, u64, String)>,
 }
 
 impl ModsView {
-    pub(super) fn new() -> ModsView {
+    /// The Mods tab's state, with the inspector open when the player left
+    /// it open.
+    pub(super) fn new(inspector: bool) -> ModsView {
         let setup = shot::list();
         ModsView {
             wait_flash: setup.flash,
+            side: inspector.then_some(inspector::Side::Inspector),
             setup: (setup != shot::ListSetup::default()).then_some(setup),
             ..ModsView::default()
         }
+    }
+
+    /// Whether a dialog or the add sheet is open over the tab.
+    pub(super) fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+            || self.locked_edit.is_some()
+            || self.sheet.is_some()
+            || self.undo_ask.is_some()
+            || self.delete.is_some()
     }
 }
 
@@ -115,6 +147,7 @@ enum RowEvent {
     GroupMenu(Line, egui::Pos2),
     Setup,
     Part(&'static str, bool),
+    AddMod,
 }
 
 /// What the list draws with, worked out once per frame.
@@ -162,7 +195,14 @@ impl Ready {
                 if let Some(change) =
                     list::others_change(&mods.changes, &listing.profile, rev, listing.rev)
                 {
-                    let rows = list::changed(seen, listing);
+                    let rows = list::flashed_mods(
+                        &mods.changes,
+                        &listing.profile,
+                        rev,
+                        listing.rev,
+                        seen,
+                        listing,
+                    );
                     mods.flashes.start(&rows, change, now);
                     mods.wait_flash = false;
                     let typing = ctx.memory(|m| m.has_focus(search_id()));
@@ -202,7 +242,11 @@ impl Ready {
     }
 
     /// Sends `commands` with the change `local`.
-    fn edit_commands(&mut self, commands: Vec<Value>, local: impl FnOnce(&mut Listing) + 'static) {
+    pub(super) fn edit_commands(
+        &mut self,
+        commands: Vec<Value>,
+        local: impl FnOnce(&mut Listing) + 'static,
+    ) {
         self.edit_mods(Edit::Commands(commands), Box::new(local));
     }
 
@@ -215,6 +259,17 @@ impl Ready {
             return;
         };
         self.apply_list_setup(&listing);
+        self.update_file_search(&listing);
+        if let Some(pane) = self.mods.pane {
+            self.full_pane(ui, pane, &listing);
+            self.pane_keys(ui.ctx());
+            return;
+        }
+        let narrow = ui.ctx().content_rect().width() < theme::MODS_NARROW;
+        if self.mods_side(ui, &listing, narrow) {
+            self.side_keys(ui.ctx());
+            return;
+        }
         let marks = list::marks(&listing);
         let folded = (self.config.mods_folded.get(&listing.profile))
             .cloned()
@@ -247,6 +302,45 @@ impl Ready {
         self.list_keys(ui.ctx(), &frame);
         self.row_menu(ui.ctx(), &frame);
         self.keep_dragging(ui.ctx(), &frame);
+    }
+
+    /// Sends the `files` search query once per `(profile, rev, trimmed_query)`
+    /// while the service supports `file_search` and the search has at least
+    /// two characters.
+    fn update_file_search(&mut self, listing: &Listing) {
+        if let Some(answer) = self.service.take_answer(crate::service::Query::Files) {
+            self.mods.filter.file_matches.clear();
+            if let Ok(value) = answer {
+                if let Some(matches) = value.get("matches").and_then(Value::as_array) {
+                    for entry in matches {
+                        if let Some(name) = entry.get("mod").and_then(Value::as_str) {
+                            self.mods.filter.file_matches.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let trimmed = self.mods.filter.search.trim().to_string();
+        if !self.service.has("file_search") || trimmed.chars().count() < 2 {
+            if self.mods.file_search_key.take().is_some() {
+                self.service.cancel(crate::service::Query::Files);
+                self.mods.filter.file_matches.clear();
+            }
+            return;
+        }
+        let key = (listing.profile.clone(), listing.rev, trimmed.clone());
+        if self.mods.file_search_key.as_ref() != Some(&key) {
+            self.mods.filter.file_matches.clear();
+            self.mods.file_search_key = Some(key);
+            self.service.query(
+                crate::service::Query::Files,
+                json!({
+                    "op": "files",
+                    "profile": listing.profile,
+                    "query": trimmed,
+                }),
+            );
+        }
     }
 
     /// The list has not come yet, or the game has no active profile.
@@ -384,8 +478,10 @@ impl Ready {
             self.mods.alert_page = self.mods.alert_page.min(order.len() - 1);
         }
         let open = self.mods.alert_open && !order.is_empty();
-        if !open && !self.catch_up.is_empty() {
-            slot(ui, |ui| self.catch_up_card(ui, false));
+        if !open && self.has_plan(listing) {
+            self.approval_banner(ui, listing);
+        } else if !open && !self.catch_up.is_empty() {
+            self.catch_up_banner(ui);
         } else if !open && self.game_running() {
             let words = self.running_words(Some(self.mods_game()));
             slot(ui, |ui| {
@@ -447,6 +543,9 @@ impl Ready {
     fn alert_card(&mut self, ui: &mut egui::Ui, issue: &Issue, count: usize) {
         let mut fix = None;
         let mut keep = None;
+        let mut ignore = None;
+        let can_ignore =
+            self.service.has("ignore_warnings") && !issue.is_problem() && !issue.mods.is_empty();
         bordered(ui, theme::SURFACE, theme::LINE, |ui| {
             bar_line(ui, |ui| {
                 widgets::dot(ui, issue_color(issue));
@@ -501,11 +600,11 @@ impl Ready {
                     }
                     let (keeps, fixes): (Vec<_>, Vec<_>) =
                         issue.fixes.iter().partition(|fix| is_keep(&fix.commands));
-                    if fixes.is_empty() && keeps.is_empty() {
+                    if fixes.is_empty() && keeps.is_empty() && !can_ignore {
                         return;
                     }
                     ui.add_space(theme::SPACE_1);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
                         for each in fixes {
                             let label = short(&each.label);
@@ -517,14 +616,27 @@ impl Ready {
                                 fix = Some(each.commands.clone());
                             }
                         }
-                        if let Some(each) = keeps.first() {
+                        if !keeps.is_empty() || can_ignore {
                             let more = menu_button(ui, "More", theme::INK);
                             egui::Popup::from_toggle_button_response(&more)
                                 .frame(widgets::raised_frame())
                                 .width(MENU_WIDTH)
                                 .show(|ui| {
-                                    if menu_item(ui, "Keep order", "", false, true).clicked() {
-                                        keep = Some(each.commands.clone());
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    if let Some(each) = keeps.first() {
+                                        if menu_item(ui, "Keep order", "", false, true).clicked() {
+                                            keep = Some(each.commands.clone());
+                                        }
+                                    }
+                                    if can_ignore
+                                        && menu_item(ui, "Ignore warning", "", false, true)
+                                            .clicked()
+                                    {
+                                        ignore = Some(json!({
+                                            "cmd": "ignore",
+                                            "code": issue.code,
+                                            "mods": issue.mods,
+                                        }));
                                     }
                                 });
                         }
@@ -533,6 +645,8 @@ impl Ready {
         });
         if let Some(lines) = fix.or(keep) {
             self.edit_mods(Edit::Lines(lines), Box::new(|_| {}));
+        } else if let Some(command) = ignore {
+            self.edit_commands(vec![command], |_| {});
         }
     }
 
@@ -558,7 +672,9 @@ impl Ready {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_3;
                 ui.add_enabled_ui(false, |ui| widgets::text_button(ui, "Sort"))
                     .response
-                    .on_disabled_hover_text("Sort is not ready yet.");
+                    .on_disabled_hover_text(
+                        "Sort waits for kjk's load order rules, which come in a later version.",
+                    );
                 if frame.filtering {
                     clear = widgets::text_button(ui, "Clear filter").clicked();
                     let note = format!(
@@ -651,12 +767,16 @@ impl Ready {
                             + 4.0 * theme::SPACE_4
                             + theme::SPACE_2;
                         ui.add_space(((ui.available_width() - words) / 2.0).max(0.0));
+                        if widgets::secondary_button(ui, "Add mod").clicked() {
+                            events.push(RowEvent::AddMod);
+                        }
                         ui.add_enabled_ui(false, |ui| {
-                            widgets::secondary_button(ui, "Add mod");
-                            widgets::secondary_button(ui, "Browse collections");
+                            widgets::secondary_button(ui, "Browse collections")
                         })
                         .response
-                        .on_disabled_hover_text(NOT_YET);
+                        .on_disabled_hover_text(
+                            "Collections come with a later version of the mod manager.",
+                        );
                     });
                 },
             );
@@ -958,6 +1078,10 @@ impl Ready {
                         selection.click(&name);
                     }
                     ctx.memory_mut(|m| m.surrender_focus(search_id()));
+                    let wide = ctx.content_rect().width() >= theme::MODS_NARROW;
+                    if wide && self.mods.side.is_none() && !modifiers.shift && !modifiers.command {
+                        self.set_inspector(true);
+                    }
                 }
                 RowEvent::Menu(name, at) => {
                     if !self.mods.selection.contains(&name) {
@@ -990,6 +1114,7 @@ impl Ready {
                 }
                 RowEvent::GroupMenu(line, at) => self.mods.menu = Some(Menu::Group { at, line }),
                 RowEvent::Setup => self.mods.setup_open = !self.mods.setup_open,
+                RowEvent::AddMod => self.choose_files(),
                 RowEvent::Part(part, on) => {
                     let command = json!({ "cmd": "foundation", "part": part, "on": on });
                     let kind = part.to_string();
@@ -1004,6 +1129,14 @@ impl Ready {
     }
 
     /// Turns the mods `names` on or off as one revision.
+    pub(super) fn switch_names(&mut self, listing: &Listing, names: Vec<String>, on: bool) {
+        self.switch_mods(listing, names, on);
+    }
+
+    pub(super) fn remove_names(&mut self, names: Vec<String>) {
+        self.remove_mods(names);
+    }
+
     fn switch_mods(&mut self, listing: &Listing, names: Vec<String>, on: bool) {
         let commands = list::switch_commands(listing, &names, on);
         self.edit_commands(commands, move |listing| {
@@ -1060,8 +1193,7 @@ impl Ready {
     /// The keys of the list (section 6.3, "Keyboard"). They work while no
     /// field has the focus and no dialog or menu is open.
     fn list_keys(&mut self, ctx: &egui::Context, frame: &Shown) {
-        let dialog = self.mods.dialog.is_some()
-            || self.mods.locked_edit.is_some()
+        let dialog = self.mods.dialog_open()
             || self.confirm.is_some()
             || self.typed.is_some()
             || self.adding.is_some();
@@ -1116,7 +1248,11 @@ impl Ready {
                 self.switch_mods(frame.listing, selected, on);
             }
             KeyAction::Switch => {}
-            // The inspector comes with the next part of the mod manager.
+            KeyAction::Inspect if !selected.is_empty() => {
+                if self.mods.side != Some(inspector::Side::Inspector) {
+                    self.set_inspector(true);
+                }
+            }
             KeyAction::Inspect => {}
             KeyAction::Search => self.mods.focus_search = true,
             KeyAction::Undo | KeyAction::Redo => {
@@ -1127,7 +1263,31 @@ impl Ready {
                 };
                 self.edit_commands(vec![json!({ "cmd": cmd })], |_| {});
             }
+            KeyAction::Escape if self.mods.side.is_some() && !selected.is_empty() => {
+                self.mods.selection.clear();
+            }
+            KeyAction::Escape if self.mods.side.is_some() => self.close_side(),
             KeyAction::Escape => self.mods.selection.clear(),
+        }
+    }
+
+    /// Escape returns from a full-pane view to the list.
+    fn pane_keys(&mut self, ctx: &egui::Context) {
+        if self.mods.dialog_open() || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.mods.pane = None;
+        }
+    }
+
+    /// Escape closes the panel that took the list's place.
+    fn side_keys(&mut self, ctx: &egui::Context) {
+        if self.mods.dialog_open() || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_side();
         }
     }
 
@@ -1151,7 +1311,13 @@ impl Ready {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     picked = match menu {
                         Menu::Row { name, .. } => self.row_menu_items(ui, frame, name),
-                        Menu::Group { line, .. } => group_menu_items(ui, frame, line, &self.config),
+                        Menu::Group { line, .. } => group_menu_items(
+                            ui,
+                            frame,
+                            line,
+                            &self.config,
+                            self.service.has("groups"),
+                        ),
                     };
                 });
             });
@@ -1199,14 +1365,35 @@ impl Ready {
         );
         item(ui, "Move to top".into(), MenuAction::Top);
         item(ui, "Move to bottom".into(), MenuAction::Bottom);
+        if self.service.has("groups") {
+            item(ui, "Move to new group".into(), MenuAction::NewGroup);
+            for group in frame.listing.groups.iter().flatten() {
+                item(
+                    ui,
+                    format!("Move to {}", group.name),
+                    MenuAction::ToGroup(group.name.clone()),
+                );
+            }
+            if selected.iter().any(|n| frame.listing.group_of(n).is_some()) {
+                item(ui, "Take out of group".into(), MenuAction::Ungroup);
+            }
+        }
         item(
             ui,
             count(if pinned { "Unpin" } else { "Pin" }),
             MenuAction::Pin(!pinned),
         );
         menu_line(ui);
+        item(ui, "Details".into(), MenuAction::Details);
+        let folder = frame
+            .listing
+            .find(name)
+            .and_then(|row| self.mod_folder(row));
+        if let Some(folder) = folder {
+            item(ui, "Open folder".into(), MenuAction::OpenFolder(folder));
+        }
+        menu_line(ui);
         item(ui, count("Remove"), MenuAction::Remove);
-        let _ = name;
         picked
     }
 
@@ -1225,6 +1412,30 @@ impl Ready {
             }
             MenuAction::Pin(pin) => self.pin_mods(selected, pin),
             MenuAction::Remove => self.remove_mods(selected),
+            MenuAction::Details => self.set_inspector(true),
+            MenuAction::OpenFolder(folder) => crate::launch::open_folder(&folder),
+            MenuAction::NewGroup => {
+                self.mods.dialog = Some(NameDialog::NewGroup {
+                    mods: selected,
+                    name: String::new(),
+                });
+            }
+            MenuAction::ToGroup(group) => {
+                let command = json!({ "cmd": "group_add", "name": group, "mods": selected });
+                self.edit_commands(vec![command], move |listing| {
+                    list::put_in_group(listing, &group, &selected);
+                });
+            }
+            MenuAction::Ungroup => {
+                let command = json!({ "cmd": "ungroup", "mods": selected });
+                self.edit_commands(vec![command], move |listing| {
+                    list::take_out_of_groups(listing, &selected);
+                });
+            }
+            MenuAction::RenameGroup(from) => {
+                let name = from.clone();
+                self.mods.dialog = Some(NameDialog::RenameGroup { from, name });
+            }
             MenuAction::GroupSwitch(line, on) => {
                 let names = list::group_mods(frame.listing, &line);
                 self.switch_mods(frame.listing, names, on);
@@ -1306,6 +1517,12 @@ enum MenuAction {
     Bottom,
     Pin(bool),
     Remove,
+    Details,
+    OpenFolder(PathBuf),
+    NewGroup,
+    ToGroup(String),
+    Ungroup,
+    RenameGroup(String),
     GroupSwitch(Line, bool),
     FoldAll(bool),
 }
@@ -1316,6 +1533,7 @@ fn group_menu_items(
     frame: &Shown,
     line: &Line,
     config: &Config,
+    groups: bool,
 ) -> Option<MenuAction> {
     let names = list::group_mods(frame.listing, line);
     let on = list::turns_on(frame.listing, &names);
@@ -1327,6 +1545,11 @@ fn group_menu_items(
         })
         .all(|key| folded.is_some_and(|folded| folded.contains(key)));
     let mut picked = None;
+    if let (true, Line::Group { key, .. }) = (groups, line) {
+        if key != list::NO_GROUP && menu_item(ui, "Rename group", "", false, true).clicked() {
+            picked = Some(MenuAction::RenameGroup(key.clone()));
+        }
+    }
     let words = if on {
         "Turn on group"
     } else {
@@ -1631,10 +1854,6 @@ fn search_id() -> egui::Id {
     egui::Id::unique("mods search")
 }
 
-/// The words under the pointer on a control that the next part of the mod
-/// manager connects.
-pub(super) const NOT_YET: &str = "The launcher cannot add mods yet. Use kjk mod add for now.";
-
 /// The rectangle of the next list row: the whole width, less the list's
 /// room at the left and right.
 fn row_rect(ui: &mut egui::Ui) -> egui::Rect {
@@ -1733,7 +1952,7 @@ fn bar_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// An underline tab of the filter strip, with a count after it. The open
 /// tab is `INK` with a 1-pixel `INK` line on the strip's hairline.
-fn underline_tab(
+pub(super) fn underline_tab(
     ui: &mut egui::Ui,
     strip: egui::Rect,
     words: &str,

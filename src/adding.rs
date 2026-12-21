@@ -56,7 +56,7 @@ pub fn classify(refusal: &Refusal) -> Failure {
 
 /// `text` as a sentence: a capital first letter and a full stop. The name
 /// kjk stays in small letters.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let text = text.trim();
     if text.starts_with("kjk ") {
         return format!(

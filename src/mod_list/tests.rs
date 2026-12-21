@@ -289,6 +289,7 @@ fn the_filter_keeps_issues_off_mods_my_mods_and_search_matches() {
             tab,
             only,
             search: search.into(),
+            ..Filter::default()
         };
         let marks = marks(&list);
         let shape = Shape {
@@ -463,6 +464,7 @@ fn a_flash_is_full_for_a_second_and_a_half_then_fades_out_by_two() {
         actor: "Claude Code".into(),
         ai: true,
         profiles: vec!["restored".into()],
+        mods: Vec::new(),
     };
     flashes.start(&names("b"), &change, now);
     let (flash, strength) = flashes.get("b", now + Duration::from_secs(1)).unwrap();
@@ -493,6 +495,7 @@ fn only_others_changes_to_the_shown_profile_flash() {
         actor: actor.into(),
         ai: actor != PERSON,
         profiles: profiles.iter().map(|p| p.to_string()).collect(),
+        mods: Vec::new(),
     };
     let changes = [
         change(4, PERSON, &["restored"]),
@@ -538,4 +541,78 @@ fn chips_name_missing_files_and_other_pauses() {
         };
         assert_eq!(Chip::of(&row), expected, "{paused:?}");
     }
+}
+
+#[test]
+fn file_search_matches_keep_rows_whose_names_do_not_match() {
+    let list = listing("abc");
+    let marks = marks(&list);
+    let filter = Filter {
+        search: "vandar.dlg".into(),
+        file_matches: BTreeSet::from(["b".to_string()]),
+        ..Filter::default()
+    };
+    let lines = lines(
+        &list,
+        Shape {
+            filter: &filter,
+            folded: &BTreeSet::new(),
+            setup_open: false,
+            marks: &marks,
+        },
+    );
+    assert_eq!(lines.names(&list), ["b"]);
+    assert!(filter.active());
+}
+
+#[test]
+fn flashed_mods_prefers_touched_mods_and_falls_back_to_diff() {
+    let old = listing("abcd");
+    let mut new = listing("abcd");
+    set_enabled(&mut new, &names("b"), false);
+    let with_mods = [
+        Change {
+            rev: 4,
+            actor: PERSON.into(),
+            ai: false,
+            profiles: vec!["restored".into()],
+            mods: vec!["a".into()],
+        },
+        Change {
+            rev: 5,
+            actor: "Claude Code".into(),
+            ai: true,
+            profiles: vec!["default-tsl".into()],
+            mods: vec!["d".into()],
+        },
+        Change {
+            rev: 6,
+            actor: "Claude Code".into(),
+            ai: true,
+            profiles: vec!["restored".into()],
+            mods: vec!["c".into()],
+        },
+        Change {
+            rev: 7,
+            actor: "Codex".into(),
+            ai: true,
+            profiles: vec!["restored".into()],
+            mods: vec!["c".into(), "b".into()],
+        },
+    ];
+    assert_eq!(
+        flashed_mods(&with_mods, "restored", 3, 7, &old, &new),
+        names("cb")
+    );
+    let without_mods = [Change {
+        rev: 4,
+        actor: "Claude Code".into(),
+        ai: true,
+        profiles: vec!["restored".into()],
+        mods: Vec::new(),
+    }];
+    assert_eq!(
+        flashed_mods(&without_mods, "restored", 3, 4, &old, &new),
+        names("b")
+    );
 }

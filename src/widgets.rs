@@ -60,6 +60,73 @@ pub fn compact_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     .inner
 }
 
+/// A compact primary button: an `INK` fill with label-size `ON_INK` words,
+/// `COMPACT` high.
+pub fn compact_primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let button = egui::Button::new(text(label, Text::Label, theme::ON_INK))
+        .fill(theme::INK)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .min_size(egui::vec2(0.0, theme::COMPACT));
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
+        add(ui, button)
+    })
+    .inner
+}
+
+/// A compact ghost button: label-size words with no outline, `COMPACT`
+/// high, on a `LINE` fill under the pointer. A `dot` in its color comes
+/// before the words.
+pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::font(Text::Label), theme::INK);
+    let lead = if dot.is_some() {
+        theme::DOT + theme::SPACE_2
+    } else {
+        0.0
+    };
+    let size = egui::vec2(
+        galley.size().x + lead + 2.0 * theme::SPACE_2,
+        theme::COMPACT,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), theme::LINE);
+    }
+    let mut left = rect.left() + theme::SPACE_2;
+    if let Some(color) = dot {
+        painter.circle_filled(
+            egui::pos2(left + theme::DOT / 2.0, rect.center().y),
+            theme::DOT / 2.0,
+            color,
+        );
+        left += lead;
+    }
+    let top = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    painter.galley(top, galley, theme::INK);
+    focus_outline(ui, &response);
+    response
+}
+
+/// A compact button in the AI color: an `AI` outline, `AI` words and a
+/// light `AI` fill, for approving an AI's plan.
+pub fn ai_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let button = egui::Button::new(text(label, Text::Label, theme::AI))
+        .fill(theme::over_ground(theme::AI, 120))
+        .stroke(Stroke::new(theme::HAIRLINE, theme::AI))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .min_size(egui::vec2(0.0, theme::COMPACT));
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
+        add(ui, button)
+    })
+    .inner
+}
+
 /// A compact number field, `COMPACT` high, that takes whole numbers in
 /// `range`.
 pub fn number_field(

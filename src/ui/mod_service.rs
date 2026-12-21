@@ -57,6 +57,9 @@ impl Ready {
             self.save();
         }
         self.check_running(ctx);
+        self.library_answers();
+        self.folders_answer();
+        self.profile_transfer_answers();
     }
 
     /// The service the launcher wants: the one of the version selected for

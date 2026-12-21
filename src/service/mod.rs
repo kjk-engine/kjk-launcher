@@ -179,6 +179,12 @@ pub enum Query {
     Folders,
     /// Why kjk reports an issue (`explain`).
     Explain,
+    /// The mods whose shipped file names match a search (`files`).
+    Files,
+    /// Writing a profile to a `.kjkprofile` file (`profile_export`).
+    ProfileExport,
+    /// Importing a `.kjkprofile` file as a new profile (`profile_import`).
+    ProfileImport,
 }
 
 /// The service's answer to a query: its result, or its refusal.
@@ -679,7 +685,7 @@ impl Client {
         }
         self.queries.remove(&query);
         let answer = if ok {
-            if matches!(query, Query::Add | Query::Decide) {
+            if matches!(query, Query::Add | Query::Decide | Query::ProfileImport) {
                 self.made_revision(&result);
             }
             Ok(result)

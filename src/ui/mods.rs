@@ -5,9 +5,10 @@
 //! and health, the pill of problems and warnings beside Play, the line
 //! about kjk running, and the changes made while the launcher was closed.
 
-use super::mods_list::{self, menu_item, menu_line, NOT_YET};
+use super::mods_list::{self, menu_item, menu_line};
 use super::*;
-use crate::service::view::Profile;
+use crate::mod_list;
+use crate::service::view::{count, Profile};
 use crate::service::{Edit, State, Unsupported};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -20,8 +21,9 @@ const PROFILE_MENU: f32 = 260.0;
 /// before it stops trying to make it the active one.
 const ACTIVATE_WAIT: Duration = Duration::from_secs(10);
 
-/// A dialog about the profiles of the game that Mods shows.
-pub(super) enum ProfileDialog {
+/// A dialog that asks for a name or a yes, about the profiles of the game
+/// that Mods shows or about the groups of the shown profile.
+pub(super) enum NameDialog {
     /// A new profile with the game only, and its name so far.
     New(String),
     /// A copy of the profile `from`.
@@ -37,6 +39,15 @@ pub(super) enum ProfileDialog {
         slug: String,
         name: String,
     },
+    /// A new group for the mods `mods`, and its name so far.
+    NewGroup {
+        mods: Vec<String>,
+        name: String,
+    },
+    RenameGroup {
+        from: String,
+        name: String,
+    },
 }
 
 /// What the player picked in the profile menu.
@@ -47,6 +58,9 @@ enum ProfileAction {
     Rename,
     Lock(bool),
     Delete,
+    History,
+    Export,
+    Import,
 }
 
 impl Ready {
@@ -80,9 +94,9 @@ impl Ready {
     }
 
     /// The Mods header, `MODS_HEADER` high: the game switch, a divider, the
-    /// profile menu and the health status on the left, and `Add mod` on the
-    /// right. Below `MODS_NARROW` the health status shows only its dot and
-    /// its counts.
+    /// profile menu and the health status on the left, and Activity, Play
+    /// KOTOR and the Add menu on the right. Below `MODS_NARROW` the health
+    /// status shows only its dot and its counts.
     pub(super) fn mods_header(&mut self, ui: &mut egui::Ui) {
         let narrow = ui.ctx().content_rect().width() < theme::MODS_NARROW;
         let game = self.mods_game();
@@ -92,7 +106,7 @@ impl Ready {
         let listing = view.listing.as_ref();
         let health = listing.map(|l| l.health.clone()).or(line.health.clone());
         let locked = listing.is_some_and(|l| l.locked);
-        let (mut chosen, mut action, mut alert) = (None, None, false);
+        let (mut chosen, mut action, mut alert, mut play) = (None, None, false, false);
         mods_list::strip(ui, theme::MODS_HEADER, |ui, _| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_3;
             chosen = widgets::segmented(
@@ -109,6 +123,7 @@ impl Ready {
                 } else {
                     open.then_some(egui::SetOpenCommand::Bool(true))
                 };
+                let can_export_import = self.service.has("profile_export_import");
                 egui::Popup::from_response(&button)
                     .open_memory(command)
                     .frame(widgets::raised_frame())
@@ -116,18 +131,21 @@ impl Ready {
                     .align(egui::RectAlign::BOTTOM_START)
                     .show(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        action = profile_menu(ui, &profiles, locked);
+                        action = profile_menu(ui, &profiles, locked, can_export_import);
                     });
             }
             if let Some(health) = &health {
                 alert = health_status(ui, health, narrow).clicked();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(false, |ui| widgets::primary_button(ui, "Add mod"))
-                    .response
-                    .on_disabled_hover_text(NOT_YET);
+                self.add_menu(ui);
+                play = self.play_game_button(ui, game);
+                self.activity_button(ui);
             });
         });
+        if play {
+            self.play_from_mods(ui.ctx());
+        }
         if let Some(game) = chosen {
             self.config.mods_game = Some(game.key().to_string());
             self.mods.selection.clear();
@@ -141,17 +159,20 @@ impl Ready {
         let name = line.name.unwrap_or_default();
         match action {
             Some(ProfileAction::Use(slug)) => self.service.use_profile(&slug),
-            Some(ProfileAction::New) => self.mods.dialog = Some(ProfileDialog::New(String::new())),
+            Some(ProfileAction::New) => self.mods.dialog = Some(NameDialog::New(String::new())),
             Some(ProfileAction::Copy) => {
                 let name = format!("{name} copy");
-                self.mods.dialog = Some(ProfileDialog::Copy { from: active, name });
+                self.mods.dialog = Some(NameDialog::Copy { from: active, name });
             }
             Some(ProfileAction::Rename) => {
-                self.mods.dialog = Some(ProfileDialog::Rename { slug: active, name });
+                self.mods.dialog = Some(NameDialog::Rename { slug: active, name });
             }
             Some(ProfileAction::Delete) => {
-                self.mods.dialog = Some(ProfileDialog::Delete { slug: active, name });
+                self.mods.dialog = Some(NameDialog::Delete { slug: active, name });
             }
+            Some(ProfileAction::History) => self.open_pane(panes::Pane::History),
+            Some(ProfileAction::Export) => self.export_profile(&active),
+            Some(ProfileAction::Import) => self.import_profile(game),
             Some(ProfileAction::Lock(on)) => {
                 let command = json!({ "cmd": "lock", "on": on });
                 self.service
@@ -165,27 +186,36 @@ impl Ready {
     /// locked profile.
     pub(super) fn mods_dialogs(&mut self, ctx: &egui::Context) {
         self.locked_dialog(ctx);
+        self.undo_dialog(ctx);
+        self.delete_dialog(ctx);
+        self.sheet_window(ctx);
         let Some(dialog) = &mut self.mods.dialog else {
             return;
         };
         let (title, button, note) = match dialog {
-            ProfileDialog::New(_) => (
+            NameDialog::New(_) => (
                 "New profile",
                 "Make profile",
                 "The new profile starts with the game only.",
             ),
-            ProfileDialog::Copy { .. } => (
+            NameDialog::Copy { .. } => (
                 "Copy profile",
                 "Copy profile",
                 "The copy starts with the same mods in the same order.",
             ),
-            ProfileDialog::Rename { .. } => ("Rename profile", "Rename", ""),
-            ProfileDialog::Delete { .. } => ("Delete profile", "Delete profile", ""),
+            NameDialog::Rename { .. } => ("Rename profile", "Rename", ""),
+            NameDialog::Delete { .. } => ("Delete profile", "Delete profile", ""),
+            NameDialog::NewGroup { .. } => (
+                "New group",
+                "Make group",
+                "The mods move into the new group. They keep their places in the load order.",
+            ),
+            NameDialog::RenameGroup { .. } => ("Rename group", "Rename", ""),
         };
         let (mut submit, mut cancel) = (false, false);
         let escape = dialogs::dialog(ctx, title, |ui, first| {
             let ready = match dialog {
-                ProfileDialog::Delete { name, .. } => {
+                NameDialog::Delete { name, .. } => {
                     let words = format!(
                         "Delete the profile {name}? Its mods stay in the library, and Undo brings the profile back."
                     );
@@ -194,9 +224,11 @@ impl Ready {
                     );
                     true
                 }
-                ProfileDialog::New(name)
-                | ProfileDialog::Copy { name, .. }
-                | ProfileDialog::Rename { name, .. } => {
+                NameDialog::New(name)
+                | NameDialog::Copy { name, .. }
+                | NameDialog::Rename { name, .. }
+                | NameDialog::NewGroup { name, .. }
+                | NameDialog::RenameGroup { name, .. } => {
                     let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
                     let field = widgets::add(ui, field);
                     if first {
@@ -214,7 +246,7 @@ impl Ready {
             submit &= ready;
             ui.add_space(theme::SPACE_3);
             ui.horizontal(|ui| {
-                let delete = matches!(dialog, ProfileDialog::Delete { .. });
+                let delete = matches!(dialog, NameDialog::Delete { .. });
                 let main = ui.add_enabled_ui(ready, |ui| {
                     dialogs::main_button(ui, button, first && delete)
                 });
@@ -234,7 +266,7 @@ impl Ready {
     /// Sends the answer of a profile dialog to the service. A new profile
     /// or a copy becomes the active one once the service lists it. A
     /// deleted profile can come back with Undo.
-    fn profile_change(&mut self, dialog: ProfileDialog) {
+    fn profile_change(&mut self, dialog: NameDialog) {
         let game = self.mods_game();
         let view = self.service.view();
         let before: BTreeSet<String> = view.profiles.iter().map(|p| p.slug.clone()).collect();
@@ -242,18 +274,35 @@ impl Ready {
         let mut made = false;
         let mut undo = None;
         let commands = match dialog {
-            ProfileDialog::New(name) => {
+            NameDialog::NewGroup { mods, name } => {
+                let name = name.trim().to_string();
+                let commands = vec![
+                    json!({ "cmd": "group_new", "name": name }),
+                    json!({ "cmd": "group_add", "name": name, "mods": mods }),
+                ];
+                self.edit_commands(commands, move |l| mod_list::put_in_group(l, &name, &mods));
+                return;
+            }
+            NameDialog::RenameGroup { from, name } => {
+                let to = name.trim().to_string();
+                let command = json!({ "cmd": "group_rename", "name": from, "to": to });
+                self.edit_commands(vec![command], move |l| {
+                    mod_list::rename_group(l, &from, &to)
+                });
+                return;
+            }
+            NameDialog::New(name) => {
                 made = true;
                 vec![json!({ "cmd": "profile_new", "name": name.trim(), "game": game.key() })]
             }
-            ProfileDialog::Copy { from, name } => {
+            NameDialog::Copy { from, name } => {
                 made = true;
                 vec![json!({ "cmd": "profile_copy", "from": from, "name": name.trim() })]
             }
-            ProfileDialog::Rename { slug, name } => {
+            NameDialog::Rename { slug, name } => {
                 vec![json!({ "cmd": "profile_rename", "slug": slug, "name": name.trim() })]
             }
-            ProfileDialog::Delete { slug, name } => {
+            NameDialog::Delete { slug, name } => {
                 // kjk does not delete the active profile, so another one of
                 // the game becomes active first, in the same revision.
                 let other = (view.profiles_of(game.key()))
@@ -276,6 +325,138 @@ impl Ready {
         }
         if let Some(words) = undo {
             self.notice = Some(Notice::Undo(words));
+        }
+    }
+
+    /// The `Play KOTOR` (or `Play KOTOR II`) button in the Mods header. It
+    /// is disabled while kjk runs, while a job runs, when no kjk version is
+    /// installed, when the game folder is missing, or when the active profile
+    /// cannot start.
+    fn play_game_button(&self, ui: &mut egui::Ui, game: Game) -> bool {
+        let running = self.game_running();
+        let report = match &self.games {
+            Games::Known(_, Some(report)) => Some(report),
+            _ => None,
+        };
+        let blocked = kjk_report::blocked_by(report).is_some();
+        let cant_start = (self.service.view().listing.as_ref())
+            .is_some_and(|listing| listing.health.cant_start());
+        let enabled =
+            !running && self.job.is_none() && self.current().is_some() && !blocked && !cant_start;
+        let label = if running {
+            "Running".to_string()
+        } else {
+            format!("Play {}", game.name())
+        };
+        let hover = if running {
+            "kjk is already running.".to_string()
+        } else if cant_start {
+            "Fix the problems in this profile before starting kjk.".to_string()
+        } else if blocked {
+            "Choose the missing game folder on Play first.".to_string()
+        } else if self.current().is_none() {
+            "Install kjk first.".to_string()
+        } else {
+            "Starts kjk and keeps the launcher open. Choose the game in kjk's menu.".to_string()
+        };
+        ui.add_enabled_ui(enabled, |ui| widgets::compact_button(ui, &label))
+            .inner
+            .on_hover_text(&hover)
+            .on_disabled_hover_text(&hover)
+            .clicked()
+    }
+
+    /// Exports the active profile to a `.kjkprofile` file chosen by the
+    /// player.
+    fn export_profile(&mut self, slug: &str) {
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Export profile")
+            .add_filter("kjk profile", &["kjkprofile"])
+            .set_file_name(format!("{slug}.kjkprofile"))
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("kjkprofile");
+        }
+        self.service.query(
+            crate::service::Query::ProfileExport,
+            json!({ "op": "profile_export", "profile": slug, "path": path }),
+        );
+    }
+
+    /// Imports a `.kjkprofile` file as a new profile for `game`.
+    fn import_profile(&mut self, game: Game) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import profile")
+            .add_filter("kjk profile", &["kjkprofile"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.service.apply_query(
+            crate::service::Query::ProfileImport,
+            json!({ "game": game.key() }),
+            vec![json!({ "cmd": "profile_import", "path": path })],
+            false,
+        );
+    }
+
+    /// Reads the answers of profile export and import requests.
+    pub(super) fn profile_transfer_answers(&mut self) {
+        if let Some(answer) = self
+            .service
+            .take_answer(crate::service::Query::ProfileExport)
+        {
+            self.notice = Some(match answer {
+                Ok(value) => {
+                    let mods = value["mods"].as_u64().unwrap_or(0) as usize;
+                    let local = value["local_mods"].as_u64().unwrap_or(0) as usize;
+                    let text = if local > 0 {
+                        format!(
+                            "Exported the profile with {} ({} outside the library).",
+                            count(mods, "mod"),
+                            local
+                        )
+                    } else {
+                        format!("Exported the profile with {}.", count(mods, "mod"))
+                    };
+                    Notice::Info(text)
+                }
+                Err(refusal) => Notice::Error(refusal.message),
+            });
+        }
+        if let Some(answer) = self
+            .service
+            .take_answer(crate::service::Query::ProfileImport)
+        {
+            self.notice = Some(match answer {
+                Ok(value) => {
+                    let name = value["name"].as_str().unwrap_or("the profile");
+                    let matched = value["matched"].as_array().map_or(0, Vec::len);
+                    let missing = value["missing"].as_array().map_or(0, Vec::len);
+                    let text = if missing > 0 {
+                        format!(
+                            "Imported {name} with {} matched and {} paused as missing.",
+                            count(matched, "mod"),
+                            missing
+                        )
+                    } else {
+                        format!("Imported {name} with {}.", count(matched, "mod"))
+                    };
+                    Notice::Info(text)
+                }
+                Err(refusal) => Notice::Error(refusal.message),
+            });
+        }
+    }
+
+    /// Starts kjk from the Mods tab and always keeps the launcher open.
+    fn play_from_mods(&mut self, ctx: &egui::Context) {
+        match launch::play(&self.paths, &mut self.config, &self.args) {
+            Ok(started) => self.watch_game(ctx, started.child),
+            Err(e) => self.notice = Some(Notice::Error(e)),
         }
     }
 
@@ -525,14 +706,15 @@ impl Ready {
     }
 
     /// The changes that others made while the launcher was closed, on an
-    /// `AI_WASH` card. On Play the card offers Review changes, which opens
-    /// Mods. On Mods it offers Dismiss.
-    pub(super) fn catch_up_card(&mut self, ui: &mut egui::Ui, on_play: bool) {
+    /// `AI_WASH` card on Play. Review changes opens Mods with the changes
+    /// marked in the Activity panel, and Undo takes them back.
+    pub(super) fn catch_up_card(&mut self, ui: &mut egui::Ui) {
         if self.catch_up.is_empty() {
             return;
         }
         let sentence = mod_view::catch_up_sentence(&self.catch_up);
-        let mut pressed = false;
+        let undo = format!("Undo {}", count(self.catch_up.len(), "change"));
+        let (mut review, mut take_back) = (false, false);
         egui::Frame::new()
             .fill(theme::AI_WASH)
             .corner_radius(egui::CornerRadius::same(theme::RADIUS_LG))
@@ -546,14 +728,16 @@ impl Ready {
                     widgets::dot(ui, theme::AI);
                     ui.label(widgets::text(&sentence, Text::Label, theme::INK_BRIGHT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if on_play { "Review changes" } else { "Dismiss" };
-                        pressed = widgets::compact_button(ui, label).clicked();
+                        take_back = widgets::compact_button(ui, &undo).clicked();
+                        review = widgets::compact_button(ui, "Review changes").clicked();
                     });
                 });
             });
         ui.add_space(theme::SPACE_4);
-        if pressed {
-            self.review_changes();
+        if review {
+            self.review_in_activity();
+        } else if take_back {
+            self.undo_catch_up();
         }
     }
 
@@ -576,7 +760,7 @@ impl Ready {
                 })
             })
             .collect();
-        self.catch_up_card(ui, true);
+        self.catch_up_card(ui);
         widgets::section_label(ui, "Mods");
         ui.add_space(theme::SPACE_2);
         if installed.is_empty() {
@@ -684,7 +868,12 @@ impl Ready {
 
 /// The profile menu: the game's profiles with their mod counts, the active
 /// one checked, then what the player can do with the active profile.
-fn profile_menu(ui: &mut egui::Ui, profiles: &[Profile], locked: bool) -> Option<ProfileAction> {
+fn profile_menu(
+    ui: &mut egui::Ui,
+    profiles: &[Profile],
+    locked: bool,
+    can_export_import: bool,
+) -> Option<ProfileAction> {
     let mut picked = None;
     for profile in profiles {
         let count = profile.mods.to_string();
@@ -698,13 +887,18 @@ fn profile_menu(ui: &mut egui::Ui, profiles: &[Profile], locked: bool) -> Option
     } else {
         "Lock profile"
     };
-    let items = [
+    let mut items = vec![
+        ("History", ProfileAction::History, true),
         ("New profile", ProfileAction::New, true),
         ("Copy profile", ProfileAction::Copy, true),
         ("Rename profile", ProfileAction::Rename, true),
-        (lock, ProfileAction::Lock(!locked), true),
-        ("Delete profile", ProfileAction::Delete, profiles.len() > 1),
     ];
+    if can_export_import {
+        items.push(("Export profile…", ProfileAction::Export, true));
+        items.push(("Import profile…", ProfileAction::Import, true));
+    }
+    items.push((lock, ProfileAction::Lock(!locked), true));
+    items.push(("Delete profile", ProfileAction::Delete, profiles.len() > 1));
     for (words, action, enabled) in items {
         let item = menu_item(ui, words, "", false, enabled);
         let item = if enabled {

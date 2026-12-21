@@ -2,6 +2,8 @@
 //! Saves, Versions and AI) and the open page beside it.
 
 use super::*;
+use crate::service::Query;
+use serde_json::{json, Value};
 
 /// The backups listed before "Show all".
 const BACKUPS_SHOWN: usize = 5;
@@ -194,22 +196,26 @@ impl Ready {
         }
     }
 
-    /// The mod service and the library folder.
+    /// The mod service, the library folder with Change, Keep downloads,
+    /// and the way to the unused mods of the library. A kjk without the
+    /// `folders` request shows only the library folder.
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         widgets::section_label(ui, "Mod service");
         self.service_line(ui);
         ui.add_space(theme::SPACE_6);
         widgets::section_label(ui, "Library folder");
-        let Some(library) = self
-            .paths
-            .kjk_data
-            .as_ref()
-            .map(|kjk| kjk.join("mods").join("library"))
-        else {
+        let folders = self.mod_folders();
+        let library = match &folders {
+            Some(folders) => Some(folders.library.clone()),
+            None => (self.paths.kjk_data.as_ref()).map(|kjk| kjk.join("mods").join("library")),
+        };
+        let Some(library) = library else {
             widgets::muted(ui, "The launcher cannot find the kjk folder.");
             return;
         };
-        let mut open = false;
+        let moving = self.mods.folders.asked == Some(FolderChange::Move);
+        let can_move = folders.is_some() && !moving && !self.game_running();
+        let (mut open, mut change) = (false, false);
         widgets::row(
             ui,
             |ui| {
@@ -217,14 +223,128 @@ impl Ready {
                 widgets::muted(ui, "kjk keeps the mods you add in this folder.");
             },
             |ui| {
+                if folders.is_some() {
+                    change = ui
+                        .add_enabled_ui(can_move, |ui| widgets::compact_button(ui, "Change"))
+                        .inner
+                        .on_disabled_hover_text(
+                            "kjk cannot move the library while it moves it or while the game runs.",
+                        )
+                        .clicked();
+                }
                 open = ui
                     .add_enabled_ui(library.is_dir(), |ui| widgets::compact_button(ui, "Open"))
                     .inner
                     .clicked();
             },
         );
+        if let Some(progress) = self.service.progress_of(Query::Folders).filter(|_| moving) {
+            let words = match progress.stage.as_str() {
+                "check" => "kjk is checking the copies",
+                _ => "kjk is copying the library",
+            };
+            widgets::muted(
+                ui,
+                format!("{words}. {} of {} files.", progress.done, progress.total),
+            );
+            widgets::progress(ui, progress.done as f32 / progress.total.max(1) as f32);
+        } else if moving {
+            widgets::muted(ui, "kjk is moving the library.");
+        }
+        if let Some((status, words)) = &self.mods.folders.result {
+            widgets::status(ui, *status, words);
+        }
         if open {
             launch::open_folder(&library);
+        }
+        if change {
+            self.move_library();
+        }
+        let Some(folders) = folders else {
+            return;
+        };
+        ui.add_space(theme::SPACE_6);
+        widgets::section_label(ui, "Downloads");
+        let mut keep = match self.mods.folders.asked {
+            Some(FolderChange::Keep(keep)) => keep,
+            _ => folders.keep_downloads,
+        };
+        if widgets::checkbox(ui, &mut keep, "Keep downloads").changed() {
+            self.mods.folders.asked = Some(FolderChange::Keep(keep));
+            self.mods.folders.result = None;
+            let request = json!({ "op": "folders", "keep_downloads": keep });
+            self.service.query(Query::Folders, request);
+        }
+        widgets::muted(
+            ui,
+            format!(
+                "kjk keeps a copy of each zip and 7z archive that you add in {}.",
+                folders.downloads.display()
+            ),
+        );
+        ui.add_space(theme::SPACE_6);
+        widgets::section_label(ui, "Unused mods");
+        widgets::muted(
+            ui,
+            "The library keeps every mod you added, also the mods that no profile uses.",
+        );
+        ui.add_space(theme::SPACE_1);
+        if widgets::compact_button(ui, "Clean up unused library mods").clicked() {
+            self.mods.library.unused = true;
+            self.open_pane(panes::Pane::Library);
+        }
+    }
+
+    /// The mods folders as the service says them: from its `state`
+    /// messages, or from a `folders` request that the page sends once.
+    /// `None` while the service cannot say them.
+    fn mod_folders(&mut self) -> Option<mod_view::Folders> {
+        if !self.service.is_ready() || !self.service.has("folders") {
+            return None;
+        }
+        let view = self.service.view();
+        let known = (view.live.as_ref().map(|live| live.folders.clone()))
+            .or_else(|| self.mods.folders.read.clone());
+        if known.is_none() && self.mods.folders.asked.is_none() {
+            self.mods.folders.asked = Some(FolderChange::Read);
+            self.service
+                .query(Query::Folders, json!({ "op": "folders" }));
+        }
+        known
+    }
+
+    /// Asks for a new library folder, and asks kjk to move the library
+    /// there.
+    fn move_library(&mut self) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose the new library folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        self.mods.folders.asked = Some(FolderChange::Move);
+        self.mods.folders.result = None;
+        let request = json!({ "op": "folders", "library": folder });
+        self.service.query(Query::Folders, request);
+    }
+
+    /// Reads the service's answer about the mods folders.
+    pub(super) fn folders_answer(&mut self) {
+        let Some(answer) = self.service.take_answer(Query::Folders) else {
+            return;
+        };
+        let asked = self.mods.folders.asked.take();
+        match answer {
+            Ok(value) => {
+                self.mods.folders.read = serde_json::from_value(value.clone()).ok();
+                if asked == Some(FolderChange::Move) {
+                    self.mods.folders.result = Some((Status::Ok, moved_words(&value)));
+                }
+            }
+            Err(refusal) => {
+                let words = crate::adding::sentence(&refusal.message);
+                self.mods.folders.result = Some((Status::Error, words));
+            }
         }
     }
 
@@ -421,5 +541,70 @@ impl Ready {
             ui,
             "Steam then starts kjk through this launcher when you press Play on that game.",
         );
+    }
+}
+
+/// What the Mods page of Settings knows about the mods folders.
+#[derive(Default)]
+pub(super) struct FoldersPage {
+    /// The folders from the last answer to a `folders` request.
+    read: Option<mod_view::Folders>,
+    /// What the page asked the service, until it answers.
+    asked: Option<FolderChange>,
+    /// The sentence about the last move, or about why kjk refused a change.
+    result: Option<(Status, String)>,
+}
+
+/// A `folders` request of the Settings page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FolderChange {
+    Read,
+    Move,
+    /// Turns Keep downloads on or off.
+    Keep(bool),
+}
+
+/// The sentences about a finished library move, from the `moved` field of
+/// the service's answer.
+fn moved_words(answer: &Value) -> String {
+    let moved = &answer["moved"];
+    let files = moved["files"].as_u64().unwrap_or(0);
+    let bytes = moved["bytes"].as_u64().unwrap_or(0);
+    let mut words = format!(
+        "kjk moved {} ({}) to the new folder.",
+        mod_view::count(files as usize, "file"),
+        size(bytes)
+    );
+    let left = moved["left_behind"].as_u64().unwrap_or(0);
+    if left > 0 {
+        let from = moved["from"].as_str().unwrap_or_default();
+        words.push_str(&format!(
+            " kjk could not delete {} in {from}. You can delete them yourself.",
+            mod_view::count(left as usize, "old file")
+        ));
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_words;
+    use serde_json::json;
+
+    #[test]
+    fn a_library_move_says_what_moved_and_what_stayed() {
+        let cases = [
+            (
+                json!({ "files": 42, "bytes": 183_500_800, "left_behind": 0, "from": "/old" }),
+                "kjk moved 42 files (184 MB) to the new folder.",
+            ),
+            (
+                json!({ "files": 1, "bytes": 2_000, "left_behind": 1, "from": "/old" }),
+                "kjk moved 1 file (2 KB) to the new folder. kjk could not delete 1 old file in /old. You can delete them yourself.",
+            ),
+        ];
+        for (moved, expected) in cases {
+            assert_eq!(moved_words(&json!({ "moved": moved })), expected);
+        }
     }
 }

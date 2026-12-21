@@ -360,10 +360,14 @@ pub struct Issue {
     pub severity: String,
     /// The layer names the issue is about.
     pub mods: Vec<String>,
-    /// The mod that kjk pauses, for a problem.
+    /// The layer that kjk pauses, for a problem.
     pub paused: Option<String>,
+    /// How many files the issue names in all, when the service sends
+    /// `pair_warnings`.
+    pub file_count: Option<usize>,
     pub fixes: Vec<Fix>,
-    /// The title and the file, which can quote a mod's text.
+    /// The title, the body, the files, the path and the error, which can
+    /// quote a mod's text.
     pub untrusted_metadata: Value,
 }
 
@@ -386,10 +390,44 @@ impl Issue {
 
     /// The second line of the issue's card, when the service sends one.
     pub fn body(&self) -> Option<&str> {
-        self.untrusted_metadata
-            .get("body")
-            .and_then(Value::as_str)
-            .filter(|body| !body.trim().is_empty())
+        text_of(&self.untrusted_metadata, "body")
+    }
+
+    /// The files that the issue names. Older services send only `file`.
+    pub fn files(&self) -> Vec<&str> {
+        if let Some(files) = self
+            .untrusted_metadata
+            .get("files")
+            .and_then(Value::as_array)
+        {
+            let list: Vec<&str> = files
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|file| !file.trim().is_empty())
+                .collect();
+            if !list.is_empty() {
+                return list;
+            }
+        }
+        text_of(&self.untrusted_metadata, "file")
+            .into_iter()
+            .collect()
+    }
+
+    /// How many files the issue names in all.
+    pub fn file_count(&self) -> usize {
+        self.file_count.unwrap_or_else(|| self.files().len())
+    }
+
+    /// The folder or file path on this computer, when the service sends it
+    /// separately from the issue text.
+    pub fn path(&self) -> Option<&str> {
+        text_of(&self.untrusted_metadata, "path")
+    }
+
+    /// The raw error text from a mod's file or installer, when present.
+    pub fn error(&self) -> Option<&str> {
+        text_of(&self.untrusted_metadata, "error")
     }
 
     /// Whether one of the issue's mods replaces files of another one.
@@ -425,6 +463,8 @@ pub struct Change {
     pub ai: bool,
     /// The slugs of the changed profiles.
     pub profiles: Vec<String>,
+    /// The slugs of the touched mods, when the service sends `touched_mods`.
+    pub mods: Vec<String>,
 }
 
 /// A `state` message: what changed outside the revisions. The service
@@ -795,5 +835,37 @@ mod tests {
         let history: Vec<HistoryLine> = serde_json::from_str(history).unwrap();
         assert_eq!(history[0].summary(), "disable k1cp");
         assert!(history[0].touches("any") && history[0].by_others());
+    }
+
+    #[test]
+    fn reads_pair_warnings_issue_bodies_and_touched_mods() {
+        let pair: Issue = serde_json::from_str(
+            r#"{"code":"M202","severity":"warning","mods":["a","b"],"file_count":3,
+                "untrusted_metadata":{"title":"b replaces 3 files of a",
+                "body":"Both mods ship these files.","file":"one.dlg",
+                "files":["one.dlg","two.dlg","three.dlg"],
+                "path":"/mods/a","error":"bad ini"}}"#,
+        )
+        .unwrap();
+        assert_eq!(pair.file_count(), 3);
+        assert_eq!(pair.files(), ["one.dlg", "two.dlg", "three.dlg"]);
+        assert_eq!(pair.body(), Some("Both mods ship these files."));
+        assert_eq!(pair.path(), Some("/mods/a"));
+        assert_eq!(pair.error(), Some("bad ini"));
+
+        let legacy: Issue = serde_json::from_str(
+            r#"{"code":"M202","severity":"warning","mods":["a","b"],
+                "untrusted_metadata":{"title":"old","file":"only.dlg"}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.file_count(), 1);
+        assert_eq!(legacy.files(), ["only.dlg"]);
+        assert_eq!(legacy.body(), None);
+
+        let change: Change = serde_json::from_str(
+            r#"{"rev":5,"actor":"Claude Code","ai":true,"profiles":["restored"],"mods":["k1cp"]}"#,
+        )
+        .unwrap();
+        assert_eq!(change.mods, ["k1cp"]);
     }
 }

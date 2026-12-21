@@ -51,6 +51,8 @@ pub struct Config {
     /// slug. The mods that follow a group and belong to none fold under
     /// the empty name.
     pub mods_folded: BTreeMap<String, BTreeSet<String>>,
+    /// Whether the player left the Mods inspector open. It starts open.
+    pub mods_inspector: Option<bool>,
 }
 
 impl Default for Config {
@@ -71,6 +73,7 @@ impl Default for Config {
             settings_page: None,
             mods_game: None,
             mods_folded: BTreeMap::new(),
+            mods_inspector: None,
         }
     }
 }
