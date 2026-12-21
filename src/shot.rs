@@ -13,6 +13,8 @@
 //! down that far. `KJK_LAUNCHER_KEYS="tab tab shift+tab enter"` replays
 //! those keys one by one and saves a numbered picture after each.
 
+use crate::pad::emulate::PadScript;
+use crate::pad::{PadAction, PadKind};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +35,12 @@ pub struct Shot {
     keys: Vec<(egui::Key, egui::Modifiers)>,
     /// The key to hand to the next frame's input.
     pending: Option<(egui::Key, egui::Modifiers)>,
-    /// The frame the keys started on, once the window settled.
+    /// Scripted controller steps from `KJK_LAUNCHER_PAD`.
+    pad: Option<PadScript>,
+    /// Whether `KJK_LAUNCHER_SHOT` already captured the initial settled frame
+    /// before replaying a controller script (`<stem>-00.png`).
+    captured_initial: bool,
+    /// The frame the keys/pad started on, once the window settled.
     start: Option<u32>,
 }
 
@@ -44,8 +51,19 @@ impl Shot {
         Shot {
             to: std::env::var_os("KJK_LAUNCHER_SHOT").map(PathBuf::from),
             keys: keys.split_whitespace().filter_map(key).collect(),
+            pad: PadScript::from_env(),
             ..Shot::default()
         }
+    }
+
+    /// Returns the emulated controller kind if a controller script is active.
+    pub fn pad_kind(&self) -> Option<PadKind> {
+        self.pad.as_ref().map(|p| p.kind)
+    }
+
+    /// Whether a scripted shot or controller script is driving this run.
+    pub fn active(&self) -> bool {
+        self.to.is_some() || self.pad.is_some()
     }
 
     /// Adds the key that is due to this frame's input, as a press and a
@@ -65,15 +83,34 @@ impl Shot {
         }
     }
 
-    /// Counts a frame. Once enough frames are drawn and nothing is loading
-    /// (`busy`), it replays the keys of `KJK_LAUNCHER_KEYS` and saves a
-    /// picture after each one (`<name>-01.png` and on), even while a key
-    /// has started something that loads. When nothing loads any more, it
-    /// saves the picture and closes the window.
-    pub fn frame(&mut self, ctx: &egui::Context, busy: bool) {
-        let Some(to) = self.to.clone() else {
-            return;
+    /// Advances the scripted controller (if settled and configured),
+    /// returning `(actions, scroll_velocity_pts_per_sec)`.
+    pub fn pad_step(&mut self, ctx: &egui::Context) -> (Vec<PadAction>, f32) {
+        if self.start.is_none() {
+            return (Vec::new(), 0.0);
+        }
+        let Some(script) = &mut self.pad else {
+            return (Vec::new(), 0.0);
         };
+        if script.finished() {
+            return (Vec::new(), 0.0);
+        }
+        let (actions, scroll, shot_step) = script.advance();
+        if let (Some(step), Some(to)) = (shot_step, &self.to) {
+            save(ctx, numbered(to, step), false);
+        }
+        (actions, scroll)
+    }
+
+    /// Counts a frame. Once enough frames are drawn and nothing is loading
+    /// (`busy`), it replays the keys of `KJK_LAUNCHER_KEYS` or controller
+    /// steps of `KJK_LAUNCHER_PAD` and saves a numbered picture after each
+    /// step (`<name>-01.png` and on). When nothing loads any more, it saves
+    /// the final picture and closes the window.
+    pub fn frame(&mut self, ctx: &egui::Context, busy: bool) {
+        if self.to.is_none() && self.pad.is_none() {
+            return;
+        }
         self.frames += 1;
         ctx.request_repaint();
         if self.asked {
@@ -81,16 +118,31 @@ impl Shot {
         }
         if self.start.is_none() && self.frames >= SETTLE && !busy {
             self.start = Some(self.frames);
+            if self.pad.is_some() && !self.captured_initial {
+                self.captured_initial = true;
+                if let Some(to) = &self.to {
+                    save(ctx, numbered(to, 0), false);
+                }
+            }
         }
         let Some(start) = self.start else {
             return;
         };
+        if let Some(script) = &self.pad {
+            if !script.finished() {
+                return;
+            }
+        }
         let since = self.frames - start;
         let step = (since / KEY_STEP) as usize;
         if step < self.keys.len() {
             match since % KEY_STEP {
                 0 => self.pending = Some(self.keys[step]),
-                KEY_SHOT => save(ctx, numbered(&to, step + 1), false),
+                KEY_SHOT => {
+                    if let Some(to) = &self.to {
+                        save(ctx, numbered(to, step + 1), false);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -98,8 +150,10 @@ impl Shot {
         if busy {
             return;
         }
-        self.asked = true;
-        save(ctx, to, true);
+        if let Some(to) = self.to.clone() {
+            self.asked = true;
+            save(ctx, to, true);
+        }
     }
 }
 

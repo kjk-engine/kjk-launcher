@@ -37,6 +37,8 @@ pub struct Config {
     pub skip_splash: bool,
     /// The player dismissed the notice that kjk did not find Jedi Academy.
     pub ja_notice_dismissed: bool,
+    /// Fullscreen 10-foot Couch / Big Picture mode (`auto`, `on`, `off`).
+    pub couch_mode: crate::couch::CouchMode,
 }
 
 impl Default for Config {
@@ -53,6 +55,7 @@ impl Default for Config {
             launched: Vec::new(),
             skip_splash: false,
             ja_notice_dismissed: false,
+            couch_mode: crate::couch::CouchMode::Auto,
         }
     }
 }

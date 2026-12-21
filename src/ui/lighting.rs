@@ -105,7 +105,9 @@ impl Ready {
         for game in found {
             widgets::hairline(ui);
             let state = status.state(game).cloned().unwrap_or(State::Missing);
-            self.lighting_row(ui, ctx, &current, game, &state);
+            ui.push_id(("lighting", game.key()), |ui| {
+                self.lighting_row(ui, ctx, &current, game, &state);
+            });
         }
         widgets::hairline(ui);
         ui.add_space(theme::SPACE_6);

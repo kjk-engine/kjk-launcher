@@ -20,8 +20,12 @@ impl Ready {
             (&mut self.config.prereleases, "Show pre-releases"),
             (&mut self.config.pinned, "Never show update notices"),
         ];
-        for (value, label) in checks {
-            changed |= widgets::checkbox(ui, value, label).changed();
+        for (idx, (value, label)) in checks.into_iter().enumerate() {
+            let resp = widgets::checkbox(ui, value, label);
+            if idx == 0 {
+                nav::register(ui, &resp, nav::Role::Landing, false);
+            }
+            changed |= resp.changed();
         }
         if let Some(skipped) = self.config.skipped.clone() {
             widgets::line(ui, |ui| {
@@ -54,6 +58,9 @@ impl Ready {
             "Skip the splash screen when kjk starts",
         )
         .changed();
+        ui.add_space(theme::SPACE_6);
+
+        self.interface_section(ui, ctx, &mut changed);
         ui.add_space(theme::SPACE_6);
 
         widgets::section_label(ui, "Storage");
@@ -135,11 +142,14 @@ impl Ready {
         let idle = self.job.is_none();
         for ((path, _), line) in words.iter().zip(&cells) {
             widgets::hairline(ui);
-            widgets::list_line(ui, &starts, line, |ui| {
-                let restore = ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Restore"));
-                if restore.inner.clicked() {
-                    self.confirm = Some(Confirm::Restore(path.clone()));
-                }
+            ui.push_id(("backup", path), |ui| {
+                widgets::list_line(ui, &starts, line, |ui| {
+                    let restore =
+                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Restore"));
+                    if restore.inner.clicked() {
+                        self.confirm = Some(Confirm::Restore(path.clone()));
+                    }
+                });
             });
         }
         if !words.is_empty() {
@@ -162,10 +172,45 @@ impl Ready {
                 });
                 self.backups = backup::list(&self.paths);
             }
-            if widgets::compact_button(ui, "Open folder").clicked() {
+            if !self.gamescope && widgets::compact_button(ui, "Open folder").clicked() {
                 launch::open_folder(&self.paths.backups);
             }
         });
+    }
+
+    /// The "Interface" section: Couch / Big Picture mode and controller status.
+    fn interface_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, changed: &mut bool) {
+        widgets::section_label(ui, "Controller and Couch Mode");
+        widgets::muted(
+            ui,
+            "Couch Mode opens fullscreen with larger text and controller prompts for Steam Deck Game Mode, Steam Big Picture, or a living-room TV. Controllers always work in desktop windows too.",
+        );
+        ui.add_space(theme::SPACE_2);
+        ui.horizontal_wrapped(|ui| {
+            for mode in crate::couch::CouchMode::ALL {
+                let selected = self.config.couch_mode == mode;
+                if widgets::choice_button(ui, mode.label(), selected).clicked() && !selected {
+                    self.config.couch_mode = mode;
+                    *changed = true;
+                    self.apply_couch_mode(ctx);
+                }
+            }
+        });
+        if self.cli_couch.is_some() || crate::couch::env_override().is_some() {
+            widgets::muted(
+                ui,
+                "A command-line flag or KJK_LAUNCHER_COUCH is overriding Couch Mode for this run.",
+            );
+        }
+        ui.add_space(theme::SPACE_2);
+        let pad_status = if let Some((kind, name)) = &self.connected_pad {
+            format!("Controller connected: {name} ({}).", kind.display_name())
+        } else if let Some(kind) = self.shot.pad_kind() {
+            format!("Emulated controller active ({}).", kind.display_name())
+        } else {
+            "No controller detected yet. Connect any Xbox, PlayStation, Nintendo or Steam Deck controller to navigate with it.".to_string()
+        };
+        widgets::muted(ui, pad_status);
     }
 
     /// The "Folders" section: kjk's folder and the install folder.
@@ -177,6 +222,8 @@ impl Ready {
             let movable = idle && std::env::var_os("KJK_HOME").is_none();
             let default = config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
             let (mut back, mut pick, mut typed) = (false, false, false);
+            let couch = self.couch;
+            let gamescope = self.gamescope;
             widgets::hairline(ui);
             widgets::row(
                 ui,
@@ -202,8 +249,8 @@ impl Ready {
                     }
                 },
                 |ui| {
-                    (pick, typed) = folder_buttons(ui, "Move", movable);
-                    if widgets::compact_button(ui, "Open").clicked() {
+                    (pick, typed) = folder_buttons(ui, "Move", movable, couch);
+                    if !gamescope && widgets::compact_button(ui, "Open").clicked() {
                         launch::open_folder(&dir);
                     }
                 },
@@ -225,10 +272,15 @@ impl Ready {
 
     /// The "Steam play time" section: the line for Steam's launch options.
     fn steam_section(&mut self, ui: &mut egui::Ui) {
-        widgets::section_label(ui, "Steam play time");
+        widgets::section_label(ui, "Steam and Steam Deck");
         widgets::muted(
             ui,
-            "Steam can count the time you play kjk under KOTOR or KOTOR II. Open that game's Properties in Steam and paste this line into Launch options.",
+            "On Steam Deck or Steam Big Picture, add this launcher as a non-Steam game and keep Steam's default Gamepad controller layout. The launcher opens in Couch Mode with native controller controls and stays open in the background while kjk runs.",
+        );
+        ui.add_space(theme::SPACE_2);
+        widgets::muted(
+            ui,
+            "Steam can also count the time you play kjk under KOTOR or KOTOR II. Open that game's Properties in Steam and paste this line into Launch options.",
         );
         let launcher = std::env::current_exe().unwrap_or_default();
         let line = crate::args::steam_line(&launcher);

@@ -17,11 +17,24 @@ pub struct Started {
     pub child: Child,
 }
 
+/// Why `kjk-launcher --play` had to open the window instead of starting kjk
+/// immediately.
+#[derive(Clone, Debug)]
+pub struct SteamReason {
+    pub sentence: String,
+    /// True when the window opened specifically because a newer kjk release
+    /// is offered (so initial controller focus lands on Update).
+    pub update_offered: bool,
+}
+
 /// `kjk-launcher --play`: starts the selected version and waits until kjk
-/// exits. `Err` carries the sentence the window opens with when the player
-/// is needed first.
-pub fn from_steam() -> Result<(), String> {
-    let (paths, mut config) = crate::config::open()?;
+/// exits, returning kjk's exit code. `Err` carries the reason the window
+/// opens with when the player is needed first.
+pub fn from_steam() -> Result<i32, SteamReason> {
+    let (paths, mut config) = crate::config::open().map_err(|sentence| SteamReason {
+        sentence,
+        update_offered: false,
+    })?;
     let releases = crate::github::fetch(&paths);
     let current = config
         .current
@@ -32,10 +45,13 @@ pub fn from_steam() -> Result<(), String> {
     });
     match play_now(&paths, &mut config, offered) {
         PlayNow::Started(mut child) => {
-            let _ = child.wait();
-            Ok(())
+            let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
+            Ok(code)
         }
-        PlayNow::NeedsWindow(sentence) => Err(sentence),
+        PlayNow::NeedsWindow(sentence) => Err(SteamReason {
+            sentence,
+            update_offered: offered,
+        }),
     }
 }
 

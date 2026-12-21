@@ -67,6 +67,14 @@ pub const ROW_CONTROLS: f32 = 240.0;
 pub const COLUMN_MAX: f32 = 300.0;
 /// The height of the footer's line.
 pub const FOOTER_ROW: f32 = 32.0;
+/// The height of the controller hint bar under the footer.
+pub const HINT_ROW: f32 = 28.0;
+/// Face button badge diameter and painter stroke width for PlayStation shapes.
+pub const GLYPH_SIZE: f32 = 18.0;
+pub const GLYPH_STROKE: f32 = 1.5;
+/// Bumper / stick badge dimensions (`LB`, `RB`, `L1`, `R1`, `RS`).
+pub const BUMPER_WIDTH: f32 = 28.0;
+pub const BUMPER_HEIGHT: f32 = 18.0;
 
 /// A dialog's widest content.
 pub const DIALOG_WIDTH: f32 = 440.0;

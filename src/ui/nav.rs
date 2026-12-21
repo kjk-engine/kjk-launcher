@@ -1,0 +1,452 @@
+//! Controller focus ring and deterministic row-based navigation.
+//!
+//! `egui`'s built-in directional search uses a ±45° cone, which skips
+//! right-aligned row buttons when pressing Down from a left-aligned checkbox.
+//! Instead, interactive widgets register into a double-buffered `FocusRing`
+//! each frame (`next` built during the frame, `prev` used to navigate).
+//! Widgets are grouped into visual rows by vertical overlap so every enabled
+//! control in the active layer (modal, version popup, or page) is reachable.
+
+use crate::pad::NavDir;
+use eframe::egui;
+
+/// Priority role used to pick the landing control when a screen opens or
+/// when the focused control disappears/disables in pad mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Normal,
+    /// Primary landing action of a page or dialog (Play, Install, dialog main button).
+    Landing,
+    /// Active job's Cancel button (highest priority while a download/install runs).
+    CancelJob,
+    /// Update button in the offer box (landing control when `--play` opens for an update).
+    UpdateOffer,
+    /// Currently selected row inside the open version menu popup.
+    SelectedMenuRow,
+}
+
+/// One focusable control recorded during a frame.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: egui::Id,
+    pub rect: egui::Rect,
+    pub layer_id: egui::LayerId,
+    pub role: Role,
+    pub is_text_edit: bool,
+}
+
+/// Persistent context key for the frame's collected focus entries.
+fn next_ring_id() -> egui::Id {
+    egui::Id::unique("kjk_launcher_focus_ring_next")
+}
+
+/// Persistent context key for an active modal/popup layer explicitly set this frame.
+fn top_layer_id() -> egui::Id {
+    egui::Id::unique("kjk_launcher_focus_top_layer")
+}
+
+/// Persistent context key indicating whether focus rings should paint even
+/// when winit reports `focused == false` (gamescope / scripted emulator runs
+/// where the window has never received an OS focus event).
+fn unfocused_focus_id() -> egui::Id {
+    egui::Id::unique("kjk_launcher_show_unfocused_focus")
+}
+
+pub fn set_show_unfocused_focus(ctx: &egui::Context, allow: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(unfocused_focus_id(), allow);
+    });
+}
+
+/// Returns whether `response` should display its controller/keyboard focus
+/// highlight (honouring `egui::Memory::has_focus` when winit under gamescope
+/// or a background test run reports `focused == false`).
+pub fn is_focused(ui: &egui::Ui, response: &egui::Response) -> bool {
+    if response.has_focus() {
+        return true;
+    }
+    let allow = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(unfocused_focus_id()).unwrap_or(false));
+    allow && ui.ctx().memory(|m| m.has_focus(response.id))
+}
+
+/// Records an enabled widget into the current frame's focus ring.
+pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_edit: bool) {
+    if !response.enabled() {
+        return;
+    }
+    let entry = Entry {
+        id: response.id,
+        rect: response.rect,
+        layer_id: response.layer_id,
+        role,
+        is_text_edit,
+    };
+    ui.ctx().data_mut(|data| {
+        let list = data.get_temp_mut_or_default::<Vec<Entry>>(next_ring_id());
+        if let Some(existing) = list.iter_mut().find(|e| e.id == entry.id) {
+            existing.rect = entry.rect;
+            existing.layer_id = entry.layer_id;
+            if entry.role != Role::Normal {
+                existing.role = entry.role;
+            }
+            existing.is_text_edit |= entry.is_text_edit;
+        } else {
+            list.push(entry);
+        }
+    });
+}
+
+/// Marks `layer_id` as the active modal/popup focus layer for this frame so
+/// background widgets are excluded immediately on frame 1 of the overlay.
+pub fn set_active_layer(ctx: &egui::Context, layer_id: egui::LayerId) {
+    ctx.data_mut(|data| {
+        data.insert_temp(top_layer_id(), Some(layer_id));
+    });
+}
+
+/// Clears per-frame ring collection at the beginning of a frame.
+pub fn begin_frame(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.insert_temp::<Vec<Entry>>(next_ring_id(), Vec::new());
+        data.insert_temp::<Option<egui::LayerId>>(top_layer_id(), None);
+    });
+}
+
+/// Finalizes the frame's ring, filtering to only the active interactive layer
+/// and ordering entries top-to-bottom (then left-to-right) so bottom-panel
+/// controls such as the Couch Mode Exit button never precede page content.
+pub fn finish_frame(ctx: &egui::Context) -> Vec<Entry> {
+    let (raw, explicit_top) = ctx.data_mut(|data| {
+        let entries = data
+            .get_temp::<Vec<Entry>>(next_ring_id())
+            .unwrap_or_default();
+        let top = data
+            .get_temp::<Option<egui::LayerId>>(top_layer_id())
+            .flatten();
+        (entries, top)
+    });
+    let mut filtered = if let Some(top) = explicit_top {
+        let scoped: Vec<Entry> = raw.iter().filter(|e| e.layer_id == top).cloned().collect();
+        if !scoped.is_empty() {
+            scoped
+        } else {
+            raw
+        }
+    } else {
+        ctx.memory(|m| {
+            raw.into_iter()
+                .filter(|e| m.allows_interaction(e.layer_id))
+                .collect()
+        })
+    };
+    filtered.sort_by(|a, b| {
+        a.rect
+            .center()
+            .y
+            .total_cmp(&b.rect.center().y)
+            .then_with(|| a.rect.center().x.total_cmp(&b.rect.center().x))
+    });
+    filtered
+}
+
+/// Double-buffered controller focus navigator.
+#[derive(Default)]
+pub struct FocusNav {
+    /// Focusable controls collected during the previous frame.
+    pub prev: Vec<Entry>,
+    /// Preferred horizontal column X remembered across consecutive Up/Down moves.
+    preferred_x: Option<f32>,
+    /// Last focused widget ID (used to detect newly focused TextEdits).
+    last_focused: Option<egui::Id>,
+    /// Focus ID to restore after a popup or dialog closes.
+    pub return_focus: Option<egui::Id>,
+    /// Whether to request landing focus on the next frame (e.g. after a tab switch).
+    pub want_landing: bool,
+    /// When true, prefer `Role::UpdateOffer` over `Role::Landing` on initial focus
+    /// (used when `--play` opened the window specifically because of an update).
+    pub prefer_update: bool,
+}
+
+impl FocusNav {
+    pub fn new(prefer_update: bool) -> Self {
+        Self {
+            prefer_update,
+            ..Self::default()
+        }
+    }
+
+    /// Resets preferred column X (for example after tab switch or mouse click).
+    pub fn reset_column(&mut self) {
+        self.preferred_x = None;
+    }
+
+    /// Returns whether `id` is registered as a `TextEdit` in the previous frame.
+    pub fn is_text_edit(&self, id: egui::Id) -> bool {
+        self.prev.iter().any(|e| e.id == id && e.is_text_edit)
+    }
+
+    /// Computes the next widget to focus when moving in `dir` from `current`.
+    pub fn step(&mut self, current: Option<egui::Id>, dir: NavDir) -> Option<egui::Id> {
+        let rows = group_rows(&self.prev);
+        if rows.is_empty() {
+            return None;
+        }
+        let Some(cur_id) = current else {
+            return pick_landing(&self.prev, self.prefer_update);
+        };
+        let Some((row_idx, col_idx)) = find_in_rows(&rows, cur_id) else {
+            return pick_landing(&self.prev, self.prefer_update);
+        };
+        let cur_entry = rows[row_idx][col_idx];
+        match dir {
+            NavDir::Left => {
+                if col_idx > 0 {
+                    let target = rows[row_idx][col_idx - 1];
+                    self.preferred_x = Some(target.rect.center().x);
+                    Some(target.id)
+                } else {
+                    Some(cur_entry.id)
+                }
+            }
+            NavDir::Right => {
+                if col_idx + 1 < rows[row_idx].len() {
+                    let target = rows[row_idx][col_idx + 1];
+                    self.preferred_x = Some(target.rect.center().x);
+                    Some(target.id)
+                } else {
+                    Some(cur_entry.id)
+                }
+            }
+            NavDir::Up => {
+                let want_x = *self.preferred_x.get_or_insert(cur_entry.rect.center().x);
+                if row_idx > 0 {
+                    Some(closest_in_row(&rows[row_idx - 1], want_x).id)
+                } else {
+                    Some(cur_entry.id)
+                }
+            }
+            NavDir::Down => {
+                let want_x = *self.preferred_x.get_or_insert(cur_entry.rect.center().x);
+                if row_idx + 1 < rows.len() {
+                    Some(closest_in_row(&rows[row_idx + 1], want_x).id)
+                } else {
+                    Some(cur_entry.id)
+                }
+            }
+        }
+    }
+
+    /// Commits the finished frame's ring and ensures focus is valid when
+    /// `pad_mode` is active. Returns `true` if a `TextEdit` newly gained focus.
+    pub fn end_frame(&mut self, ctx: &egui::Context, pad_mode: bool) -> bool {
+        let current_ring = finish_frame(ctx);
+        let mut focused = ctx.memory(|m| m.focused());
+
+        if pad_mode {
+            let valid = focused.is_some_and(|id| current_ring.iter().any(|e| e.id == id));
+            if self.want_landing || !valid {
+                let target = if !self.want_landing {
+                    self.return_focus
+                        .take()
+                        .filter(|id| current_ring.iter().any(|e| e.id == *id))
+                        .or_else(|| pick_landing(&current_ring, self.prefer_update))
+                } else {
+                    self.return_focus = None;
+                    pick_landing(&current_ring, self.prefer_update)
+                };
+                self.want_landing = false;
+                if let Some(id) = target {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    focused = Some(id);
+                    self.preferred_x = None;
+                    ctx.request_repaint();
+                }
+            }
+        } else {
+            self.want_landing = false;
+        }
+
+        let newly_focused_text = focused.is_some()
+            && focused != self.last_focused
+            && focused.is_some_and(|id| current_ring.iter().any(|e| e.id == id && e.is_text_edit));
+        self.last_focused = focused;
+        self.prev = current_ring;
+        newly_focused_text
+    }
+}
+
+/// Picks the best landing control from `entries`.
+pub fn pick_landing(entries: &[Entry], prefer_update: bool) -> Option<egui::Id> {
+    let find_role = |role: Role| entries.iter().find(|e| e.role == role).map(|e| e.id);
+    if let Some(id) = find_role(Role::CancelJob) {
+        return Some(id);
+    }
+    if let Some(id) = find_role(Role::SelectedMenuRow) {
+        return Some(id);
+    }
+    if prefer_update {
+        if let Some(id) = find_role(Role::UpdateOffer) {
+            return Some(id);
+        }
+    }
+    if let Some(id) = find_role(Role::Landing) {
+        return Some(id);
+    }
+    entries.first().map(|e| e.id)
+}
+
+/// Groups entries into visual rows ordered top-to-bottom, each row ordered
+/// left-to-right. Two entries belong to the same row when their vertical
+/// ranges overlap by at least half of the shorter height.
+pub fn group_rows(entries: &[Entry]) -> Vec<Vec<&Entry>> {
+    let mut sorted: Vec<&Entry> = entries.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.rect
+            .center()
+            .y
+            .total_cmp(&b.rect.center().y)
+            .then_with(|| a.rect.center().x.total_cmp(&b.rect.center().x))
+    });
+    let mut rows: Vec<Vec<&Entry>> = Vec::new();
+    for entry in sorted {
+        let same_row = rows.last().is_some_and(|row| {
+            row.iter()
+                .any(|other| vertical_overlap(other.rect, entry.rect))
+        });
+        if same_row {
+            rows.last_mut().unwrap().push(entry);
+        } else {
+            rows.push(vec![entry]);
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.rect.center().x.total_cmp(&b.rect.center().x));
+    }
+    rows
+}
+
+/// Returns true if `a` and `b` overlap vertically by at least half the
+/// shorter widget's height (matching `egui`'s own row-overlap rule).
+fn vertical_overlap(a: egui::Rect, b: egui::Rect) -> bool {
+    let overlap = a.bottom().min(b.bottom()) - a.top().max(b.top());
+    let shorter = a.height().min(b.height()).max(1.0);
+    overlap >= 0.5 * shorter
+}
+
+fn find_in_rows(rows: &[Vec<&Entry>], id: egui::Id) -> Option<(usize, usize)> {
+    for (r, row) in rows.iter().enumerate() {
+        for (c, entry) in row.iter().enumerate() {
+            if entry.id == id {
+                return Some((r, c));
+            }
+        }
+    }
+    None
+}
+
+fn closest_in_row<'a>(row: &[&'a Entry], target_x: f32) -> &'a Entry {
+    row.iter()
+        .copied()
+        .min_by(|a, b| {
+            let span_dist = |r: egui::Rect| {
+                if target_x < r.left() {
+                    r.left() - target_x
+                } else if target_x > r.right() {
+                    target_x - r.right()
+                } else {
+                    0.0
+                }
+            };
+            span_dist(a.rect)
+                .total_cmp(&span_dist(b.rect))
+                .then_with(|| {
+                    (a.rect.center().x - target_x)
+                        .abs()
+                        .total_cmp(&(b.rect.center().x - target_x).abs())
+                })
+        })
+        .expect("non-empty row")
+}
+
+/// Scrolls the enclosing `ScrollArea` vertically by `delta_y` points
+/// (positive scrolls down) regardless of pointer position.
+pub fn apply_scroll(ui: &egui::Ui, delta_y: f32) {
+    if delta_y.abs() < 0.01 {
+        return;
+    }
+    ui.scroll_with_delta_animation(
+        egui::vec2(0.0, -delta_y),
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, x: f32, y: f32, w: f32, h: f32, role: Role) -> Entry {
+        Entry {
+            id: egui::Id::unique(name),
+            rect: egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
+            layer_id: egui::LayerId::background(),
+            role,
+            is_text_edit: false,
+        }
+    }
+
+    #[test]
+    fn down_reaches_right_aligned_buttons_from_left_checkbox() {
+        // Mirrors Settings: left checkbox -> left Delete button -> far-right Restore -> left Back up.
+        let mut nav = FocusNav {
+            prev: vec![
+                entry("chk", 32.0, 100.0, 120.0, 24.0, Role::Landing),
+                entry("delete", 32.0, 140.0, 140.0, 24.0, Role::Normal),
+                entry("restore", 820.0, 200.0, 80.0, 24.0, Role::Normal),
+                entry("backup", 32.0, 260.0, 100.0, 24.0, Role::Normal),
+                entry("open", 148.0, 260.0, 100.0, 24.0, Role::Normal),
+            ],
+            ..FocusNav::default()
+        };
+        let mut cur = Some(egui::Id::unique("chk"));
+        cur = nav.step(cur, NavDir::Down);
+        assert_eq!(cur, Some(egui::Id::unique("delete")));
+        cur = nav.step(cur, NavDir::Down);
+        assert_eq!(cur, Some(egui::Id::unique("restore")));
+        // Continuing Down remembers preferred_x on the left (~162), picking "backup" over "open"!
+        cur = nav.step(cur, NavDir::Down);
+        assert_eq!(cur, Some(egui::Id::unique("backup")));
+        // Right moves to "open" in the same row.
+        cur = nav.step(cur, NavDir::Right);
+        assert_eq!(cur, Some(egui::Id::unique("open")));
+        // Left moves back to "backup".
+        cur = nav.step(cur, NavDir::Left);
+        assert_eq!(cur, Some(egui::Id::unique("backup")));
+    }
+
+    #[test]
+    fn landing_priority_picks_cancel_then_menu_then_update_then_play() {
+        let entries = vec![
+            entry("play", 700.0, 80.0, 80.0, 32.0, Role::Landing),
+            entry("update", 700.0, 160.0, 80.0, 32.0, Role::UpdateOffer),
+        ];
+        assert_eq!(
+            pick_landing(&entries, false),
+            Some(egui::Id::unique("play"))
+        );
+        assert_eq!(
+            pick_landing(&entries, true),
+            Some(egui::Id::unique("update"))
+        );
+
+        let mut with_cancel = entries.clone();
+        with_cancel.push(entry("cancel", 700.0, 40.0, 80.0, 24.0, Role::CancelJob));
+        assert_eq!(
+            pick_landing(&with_cancel, true),
+            Some(egui::Id::unique("cancel"))
+        );
+    }
+}

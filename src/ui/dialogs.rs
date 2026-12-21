@@ -228,22 +228,30 @@ impl Ready {
     }
 
     /// The dialog for a typed folder path: for a system without a folder
-    /// dialog, such as the Steam Deck's Gaming Mode.
+    /// dialog, such as the Steam Deck's Gaming Mode, and always in Couch Mode.
     pub(super) fn typed_window(&mut self, ctx: &egui::Context) {
+        let pad_ui = self.show_pad_ui();
         let Some(typed) = &mut self.typed else { return };
         let (mut submit, mut cancel) = (false, false);
         let escape = dialog(ctx, &typed.folder_for.title(), |ui, first| {
             let field = egui::TextEdit::singleline(&mut typed.text)
                 .font(theme::font(Text::Mono))
                 .desired_width(f32::INFINITY);
-            let field = widgets::add(ui, field);
+            let field = widgets::add_text_edit(ui, field);
             if first {
                 field.request_focus();
             }
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
-            widgets::muted(ui, "Type or paste the folder's full path.");
+            if pad_ui {
+                widgets::muted(
+                    ui,
+                    "Type or paste the folder's full path. Press X (or STEAM + X) for the on-screen keyboard, or Down to reach the buttons.",
+                );
+            } else {
+                widgets::muted(ui, "Type or paste the folder's full path.");
+            }
             if let Some(problem) = &typed.problem {
                 ui.label(widgets::text(problem, Text::Body, theme::ERROR));
             }
@@ -281,6 +289,8 @@ impl Ready {
     /// The dialog that adds a build of the player's own: its program and
     /// the name it is listed by.
     pub(super) fn add_build_window(&mut self, ctx: &egui::Context) {
+        let couch = self.couch;
+        let pad_ui = self.show_pad_ui();
         let Some(add) = &mut self.adding else { return };
         let (mut submit, mut cancel, mut choose) = (false, false, false);
         let escape = dialog(ctx, "Add your own build", |ui, first| {
@@ -291,34 +301,55 @@ impl Ready {
             );
             ui.add_space(theme::SPACE_3);
             widgets::section_label(ui, "Program");
-            ui.horizontal(|ui| {
-                let button = widgets::width(ui, CHOOSE, Text::Label) + 2.0 * theme::SPACE_4;
+            if couch || folders::type_paths() {
                 let field = egui::TextEdit::singleline(&mut add.program)
                     .font(theme::font(Text::Mono))
                     .hint_text(PROGRAM_HINT)
-                    .desired_width(ui.available_width() - button - theme::SPACE_2);
-                if widgets::add(ui, field).changed() {
+                    .desired_width(f32::INFINITY);
+                let field = widgets::add_text_edit(ui, field);
+                if first && add.program.is_empty() {
+                    field.request_focus();
+                }
+                if field.changed() {
                     add.suggest();
                 }
-                let chooser = widgets::secondary_button(ui, CHOOSE);
-                if first && add.program.is_empty() {
-                    chooser.request_focus();
-                }
-                choose = chooser.clicked();
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    let button = widgets::width(ui, CHOOSE, Text::Label) + 2.0 * theme::SPACE_4;
+                    let field = egui::TextEdit::singleline(&mut add.program)
+                        .font(theme::font(Text::Mono))
+                        .hint_text(PROGRAM_HINT)
+                        .desired_width(ui.available_width() - button - theme::SPACE_2);
+                    if widgets::add_text_edit(ui, field).changed() {
+                        add.suggest();
+                    }
+                    let chooser = widgets::secondary_button(ui, CHOOSE);
+                    if first && add.program.is_empty() {
+                        chooser.request_focus();
+                    }
+                    choose = chooser.clicked();
+                });
+            }
             ui.add_space(theme::SPACE_3);
             widgets::section_label(ui, "Name");
             let name = egui::TextEdit::singleline(&mut add.name)
                 .char_limit(crate::own::NAME_MAX)
                 .desired_width(f32::INFINITY);
-            let name = widgets::add(ui, name);
+            let name = widgets::add_text_edit(ui, name);
             if name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
-            widgets::muted(
-                ui,
-                "The Play page and the version menu show the build by this name.",
-            );
+            if pad_ui {
+                widgets::muted(
+                    ui,
+                    "The Play page and the version menu show the build by this name. Press X for the on-screen keyboard.",
+                );
+            } else {
+                widgets::muted(
+                    ui,
+                    "The Play page and the version menu show the build by this name.",
+                );
+            }
             if let Some(problem) = &add.problem {
                 ui.label(widgets::text(problem, Text::Body, theme::ERROR));
             }
@@ -336,6 +367,7 @@ impl Ready {
             let picked = rfd::FileDialog::new()
                 .set_title("Choose the kjk program")
                 .pick_file();
+            self.drain_stale_pad();
             if let (Some(program), Some(add)) = (picked, &mut self.adding) {
                 add.set_program(&program);
             }
@@ -390,15 +422,16 @@ const PROGRAM_HINT: &str = if cfg!(windows) {
 /// corners and a title in the title style, over a `SCRIM`. While it is
 /// open, the page behind it takes no clicks, and Tab and the arrow keys
 /// move only between the dialog's controls. `add` gets `first`, which is
-/// true on the frame the dialog opens, so it can put the focus on its main
-/// control. Returns true when Escape closes the dialog.
+/// true on the frame the dialog opens (keyed on `title`, so a dialog that
+/// replaces another immediately still gets `first == true`). Returns true
+/// when Escape closes the dialog.
 pub(super) fn dialog(
     ctx: &egui::Context,
     title: &str,
     add: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
     let id = egui::Id::unique("dialog");
-    let shown_at = id.with("shown at");
+    let shown_at = id.with(("shown at", title));
     let now = ctx.cumulative_pass_nr();
     let first = ctx.data_mut(|data| {
         let last = data.get_temp::<u64>(shown_at);
@@ -414,6 +447,7 @@ pub(super) fn dialog(
             ui.add_space(theme::SPACE_3);
             add(ui, first);
         });
+    nav::set_active_layer(ctx, shown.response.layer_id);
     shown.is_top_modal
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
@@ -421,6 +455,7 @@ pub(super) fn dialog(
 /// A dialog's main button, which has the focus when the dialog opens.
 pub(super) fn main_button(ui: &mut egui::Ui, label: &str, first: bool) -> egui::Response {
     let button = widgets::primary_button(ui, label);
+    nav::register(ui, &button, nav::Role::Landing, false);
     if first {
         button.request_focus();
     }
