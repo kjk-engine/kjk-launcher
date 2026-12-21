@@ -11,6 +11,7 @@ impl Ready {
                 let check = ui.add_enabled_ui(self.checking.is_none(), |ui| {
                     widgets::compact_button(ui, "Check for updates")
                 });
+                nav::register(ui, &check.inner, nav::Role::Landing, false);
                 if check.inner.clicked() {
                     self.check(ctx);
                 }
@@ -65,23 +66,25 @@ impl Ready {
             widgets::hairline(ui);
             let selected = current.as_deref() == Some(version.tag.as_str());
             let idle = self.job.is_none();
-            let line = widgets::list_line(ui, &starts, line, |ui| {
-                let uninstall =
-                    ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
-                if uninstall.inner.clicked() {
-                    self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
-                }
-                if selected {
-                    widgets::state_word(ui, "Selected", theme::INK);
-                } else if widgets::compact_button(ui, "Select").clicked() {
-                    self.choose(version.tag.clone());
+            ui.push_id(("installed", &version.tag), |ui| {
+                let line = widgets::list_line(ui, &starts, line, |ui| {
+                    let uninstall =
+                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
+                    if uninstall.inner.clicked() {
+                        self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
+                    }
+                    if selected {
+                        widgets::state_word(ui, "Selected", theme::INK);
+                    } else if widgets::compact_button(ui, "Select").clicked() {
+                        self.choose(version.tag.clone());
+                    }
+                });
+                if version.adopted {
+                    line.on_hover_text(
+                        "This version was unzipped by hand. The launcher never removes it by itself.",
+                    );
                 }
             });
-            if version.adopted {
-                line.on_hover_text(
-                    "This version was unzipped by hand. The launcher never removes it by itself.",
-                );
-            }
         }
         widgets::hairline(ui);
         ui.add_space(theme::SPACE_6);
@@ -95,24 +98,27 @@ impl Ready {
         for (release, line) in releases.iter().zip(&cells[installed.len()..]) {
             widgets::hairline(ui);
             let skipped = self.config.skipped.as_deref() == Some(release.tag_name.as_str());
-            widgets::list_line(ui, &starts, line, |ui| {
-                let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
-                    widgets::compact_button(ui, "Install")
+            ui.push_id(("available", &release.tag_name), |ui| {
+                widgets::list_line(ui, &starts, line, |ui| {
+                    let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
+                        widgets::compact_button(ui, "Install")
+                    });
+                    if install.inner.clicked() {
+                        let first = self.config.current.is_none();
+                        self.start_install(ctx, release.clone(), first);
+                    }
+                    if !self.gamescope
+                        && !release.html_url.is_empty()
+                        && widgets::compact_button(ui, "Release notes").clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
+                    }
+                    if skipped {
+                        widgets::state_word(ui, "Skipped", theme::INK_MUTED);
+                    } else if release.prerelease {
+                        widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
+                    }
                 });
-                if install.inner.clicked() {
-                    let first = self.config.current.is_none();
-                    self.start_install(ctx, release.clone(), first);
-                }
-                if !release.html_url.is_empty()
-                    && widgets::compact_button(ui, "Release notes").clicked()
-                {
-                    ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
-                }
-                if skipped {
-                    widgets::state_word(ui, "Skipped", theme::INK_MUTED);
-                } else if release.prerelease {
-                    widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
-                }
             });
         }
         widgets::hairline(ui);
@@ -146,39 +152,41 @@ impl Ready {
             widgets::hairline(ui);
             let program = build.exe();
             let selected = current.as_deref() == Some(build.tag.as_str());
-            widgets::row(
-                ui,
-                |ui| {
-                    ui.label(widgets::text(
-                        release_menu::title(&build.tag),
-                        Text::Mono,
-                        theme::INK,
-                    ));
-                    let color = if program.exists() {
-                        theme::INK_MUTED
-                    } else {
-                        theme::ERROR
-                    };
-                    widgets::wrapped_mono(ui, &program.display().to_string(), color);
-                    if !program.exists() {
+            ui.push_id(("own", &build.tag), |ui| {
+                widgets::row(
+                    ui,
+                    |ui| {
                         ui.label(widgets::text(
-                            "There is no program at this path any more.",
-                            Text::Body,
-                            theme::ERROR,
+                            release_menu::title(&build.tag),
+                            Text::Mono,
+                            theme::INK,
                         ));
-                    }
-                },
-                |ui| {
-                    if widgets::compact_button(ui, "Remove").clicked() {
-                        removed = Some(build.tag.clone());
-                    }
-                    if selected {
-                        widgets::state_word(ui, "Selected", theme::INK);
-                    } else if widgets::compact_button(ui, "Select").clicked() {
-                        chosen = Some(build.tag.clone());
-                    }
-                },
-            );
+                        let color = if program.exists() {
+                            theme::INK_MUTED
+                        } else {
+                            theme::ERROR
+                        };
+                        widgets::wrapped_mono(ui, &program.display().to_string(), color);
+                        if !program.exists() {
+                            ui.label(widgets::text(
+                                "There is no program at this path any more.",
+                                Text::Body,
+                                theme::ERROR,
+                            ));
+                        }
+                    },
+                    |ui| {
+                        if widgets::compact_button(ui, "Remove").clicked() {
+                            removed = Some(build.tag.clone());
+                        }
+                        if selected {
+                            widgets::state_word(ui, "Selected", theme::INK);
+                        } else if widgets::compact_button(ui, "Select").clicked() {
+                            chosen = Some(build.tag.clone());
+                        }
+                    },
+                );
+            });
         }
         widgets::hairline(ui);
         if let Some(tag) = removed {

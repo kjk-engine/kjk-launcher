@@ -60,18 +60,21 @@ pub(super) struct Bar {
     pub name_at_right: bool,
 }
 
-pub(super) fn bar(ctx: &egui::Context) -> Bar {
+pub(super) fn bar(ctx: &egui::Context, couch: bool) -> Bar {
     let side = theme::SPACE_8;
+    if couch || is_fullscreen(ctx) {
+        return Bar {
+            left: side,
+            right: side,
+            name_at_right: false,
+        };
+    }
     match kind() {
-        Kind::MacMerged => {
-            let fullscreen = ctx.input(|i| i.viewport().fullscreen) == Some(true);
-            let left = if fullscreen { side } else { theme::MAC_BUTTONS };
-            Bar {
-                left,
-                right: side,
-                name_at_right: true,
-            }
-        }
+        Kind::MacMerged => Bar {
+            left: theme::MAC_BUTTONS,
+            right: side,
+            name_at_right: true,
+        },
         Kind::WindowsMerged => Bar {
             left: side,
             right: 0.0,
@@ -86,10 +89,9 @@ pub(super) fn bar(ctx: &egui::Context) -> Bar {
 }
 
 /// Lets a drag on an empty part of the top bar move the window, and a
-/// double-click on it toggle maximized. Call it before the bar's controls
-/// are added, so they take the clicks on top of it.
-pub(super) fn bar_background(ui: &mut egui::Ui, rect: egui::Rect) {
-    if kind() == Kind::System {
+/// double-click on it toggle maximized. Disabled in fullscreen and Couch Mode.
+pub(super) fn bar_background(ui: &mut egui::Ui, rect: egui::Rect, couch: bool) {
+    if kind() == Kind::System || couch || is_fullscreen(ui.ctx()) {
         return;
     }
     // Not focusable: Tab skips the bar itself and goes to its controls.
@@ -111,11 +113,15 @@ fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized) == Some(true)
 }
 
+fn is_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen) == Some(true)
+}
+
 /// The window buttons at the right end of the top bar, on Windows: close
 /// first in a right-to-left layout, so they read minimize, maximize or
-/// restore, and close.
-pub(super) fn window_buttons(ui: &mut egui::Ui) {
-    if kind() != Kind::WindowsMerged {
+/// restore, and close. Hidden in fullscreen and Couch Mode.
+pub(super) fn window_buttons(ui: &mut egui::Ui, couch: bool) {
+    if kind() != Kind::WindowsMerged || couch || is_fullscreen(ui.ctx()) {
         return;
     }
     let ctx = ui.ctx().clone();
@@ -146,9 +152,11 @@ enum Glyph {
 }
 
 /// One window button: a `WINDOW_BUTTON` area with a thin glyph. Under the
-/// pointer the area is `SURFACE_RAISED`, or `ERROR` for close.
+/// pointer the area is `SURFACE_RAISED`, or `ERROR` for close. Uses
+/// `Sense::CLICK` (pointer-only, non-focusable) so keyboard and controller
+/// navigation never accidentally lands on Close.
 fn window_button(ui: &mut egui::Ui, glyph: Glyph) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(theme::WINDOW_BUTTON, egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(theme::WINDOW_BUTTON, egui::Sense::CLICK);
     let painter = ui.painter();
     let mut ink = theme::INK_MUTED;
     if response.hovered() {
@@ -195,15 +203,14 @@ fn window_button(ui: &mut egui::Ui, glyph: Glyph) -> egui::Response {
             painter.line_segment([c - other, c + other], stroke);
         }
     }
-    widgets::focus_outline(ui, &response);
     response
 }
 
-/// On Windows, while the window is not maximized: a 1px `LINE` border
-/// around it, and a `RESIZE_EDGE` zone at each edge and corner that shows
-/// the resize pointer and starts a resize on a press.
-pub(super) fn edges(ctx: &egui::Context) {
-    if kind() != Kind::WindowsMerged || maximized(ctx) {
+/// On Windows, while the window is neither maximized nor fullscreen: a 1px
+/// `LINE` border around it, and a `RESIZE_EDGE` zone at each edge and corner
+/// that shows the resize pointer and starts a resize on a press.
+pub(super) fn edges(ctx: &egui::Context, couch: bool) {
+    if kind() != Kind::WindowsMerged || couch || maximized(ctx) || is_fullscreen(ctx) {
         return;
     }
     let rect = ctx.content_rect();

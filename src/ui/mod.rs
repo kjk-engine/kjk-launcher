@@ -3,19 +3,23 @@
 
 mod dialogs;
 mod frame;
+pub mod glyphs;
 mod lighting;
+pub mod nav;
 mod play;
 mod settings;
 mod versions;
 
 use crate::backup::{self, Backup};
 use crate::config::{self, Config, Paths};
+use crate::couch;
 use crate::folders;
 use crate::github::{self, Release, Releases};
 use crate::install::{self, Installed, Moved, Progress};
 use crate::kjk_report::{self, Game, GameStatus, Report};
 use crate::kjk_settings;
-use crate::launch;
+use crate::launch::{self, SteamReason};
+use crate::pad::{PadAction, PadKind, PadPoller, PollerMsg, STALE_EVENT_AGE};
 use crate::shot::{self, Shot};
 use crate::size::size;
 use crate::theme::{self, Text};
@@ -27,16 +31,33 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Opens the window. `steam` is the sentence to show when `--play` could
-/// not start kjk at once. The window then hides after Play and the
-/// launcher exits when kjk does, so Steam counts the whole session.
-pub fn run(args: Vec<String>, steam: Option<String>) -> eframe::Result {
+/// Opens the window. `steam` carries the reason when `--play` could not
+/// start kjk at once. `cli_couch` is an explicit `--couch` or `--desktop`
+/// flag from the command line.
+pub fn run(
+    args: Vec<String>,
+    steam: Option<SteamReason>,
+    cli_couch: Option<bool>,
+) -> eframe::Result {
+    let config_couch = config::open_noting()
+        .map(|(_, cfg, _)| cfg.couch_mode)
+        .unwrap_or_default();
+    let initial_couch = couch::resolve(
+        cli_couch,
+        couch::env_override(),
+        config_couch,
+        couch::auto_couch(),
+    );
+    let explicit_size = shot::window_size();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("kjk launcher")
-        .with_inner_size(shot::window_size().unwrap_or(theme::WINDOW))
+        .with_inner_size(explicit_size.unwrap_or(theme::WINDOW))
         .with_min_inner_size(theme::WINDOW_MIN);
+    if initial_couch && explicit_size.is_none() {
+        viewport = viewport.with_fullscreen(true);
+    }
     if let Some(icon) = theme::app_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -47,8 +68,14 @@ pub fn run(args: Vec<String>, steam: Option<String>) -> eframe::Result {
     eframe::run_native(
         "kjk launcher",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, args, steam)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, args, steam, cli_couch)))),
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputMode {
+    Pointer,
+    Pad(PadKind),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,6 +94,22 @@ impl Tab {
             Tab::Versions => "Versions",
             Tab::Settings => "Settings",
         }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Play => 0,
+            Tab::Versions => 1,
+            Tab::Settings => 2,
+        }
+    }
+
+    fn prev(self) -> Tab {
+        Tab::ALL[self.index().saturating_sub(1)]
+    }
+
+    fn next(self) -> Tab {
+        Tab::ALL[(self.index() + 1).min(Tab::ALL.len() - 1)]
     }
 
     /// The tab `KJK_LAUNCHER_TAB` names, or Play.
@@ -309,6 +352,40 @@ struct Ready {
     /// The games whose lighting this session tried to refresh with a
     /// second manifest.
     lighting_refreshed: HashSet<&'static str>,
+    /// Explicit CLI override for Couch Mode (`--couch` / `--desktop`).
+    cli_couch: Option<bool>,
+    /// Whether fullscreen 10-foot Couch Mode is currently active.
+    couch: bool,
+    /// Whether running inside a gamescope compositor (hide external windows).
+    gamescope: bool,
+    /// Active input modality (pointer/keyboard vs gamepad).
+    input_mode: InputMode,
+    /// Currently connected hardware gamepad, if any.
+    connected_pad: Option<(PadKind, String)>,
+    /// Background `gilrs` hardware poller (dropped before kjk starts under Steam).
+    pad_poller: Option<PadPoller>,
+    /// Soft focus gate: ignore unfocused pad events only after focus was seen once.
+    seen_focus: bool,
+    /// Last pointer position used to detect intentional mouse movement.
+    last_pointer_pos: Option<egui::Pos2>,
+    /// Pending high-level pad actions queued by `raw_input_hook` for `update`.
+    pending_pad_actions: Vec<PadAction>,
+    /// Active right-stick vertical scroll velocity in points per second.
+    scroll_velocity: f32,
+    /// Right-stick scroll delta (points, positive = scroll down) computed for
+    /// this frame and applied inside the active ScrollArea.
+    pending_scroll_delta: f32,
+    /// Double-buffered controller focus ring navigator.
+    nav: nav::FocusNav,
+    /// True while the version menu popup is open this frame / last frame.
+    version_menu_open: bool,
+    was_version_menu_open: bool,
+    /// Set by Y button on Play tab to toggle the version menu.
+    toggle_version_menu: bool,
+    /// Set by B button while the version menu is open to close it on the same frame.
+    close_version_menu: bool,
+    /// True after Play launched kjk while staying alive under Steam (Wayland fallback).
+    kjk_running: bool,
 }
 
 enum App {
@@ -317,13 +394,46 @@ enum App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, args: Vec<String>, steam: Option<String>) -> App {
+    fn new(
+        ctx: &egui::Context,
+        args: Vec<String>,
+        steam: Option<SteamReason>,
+        cli_couch: Option<bool>,
+    ) -> App {
         theme::install(ctx);
         frame::start(ctx);
         match config::open_noting() {
             Ok((paths, config, moved)) => {
                 let paths_launcher_cache = paths.launcher_cache_file.clone();
                 install::clean_leftovers(&paths);
+                let couch_active = couch::resolve(
+                    cli_couch,
+                    couch::env_override(),
+                    config.couch_mode,
+                    couch::auto_couch(),
+                );
+                let gamescope = couch::in_gamescope();
+                let shot = Shot::from_env();
+                let initial_mode = if let Some(kind) = shot.pad_kind() {
+                    InputMode::Pad(kind)
+                } else if couch_active {
+                    let kind = if couch::on_steam_deck() || gamescope {
+                        PadKind::Deck
+                    } else {
+                        PadKind::Xbox
+                    };
+                    InputMode::Pad(kind)
+                } else {
+                    InputMode::Pointer
+                };
+                let prefer_update = steam.as_ref().is_some_and(|r| r.update_offered);
+                let from_steam = steam.is_some();
+                let steam_sentence = steam.map(|r| r.sentence);
+                let pad_poller = if shot.pad_kind().is_some() {
+                    None
+                } else {
+                    Some(PadPoller::start(ctx.clone()))
+                };
                 let mut ready = Ready {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
@@ -344,7 +454,7 @@ impl App {
                     notice: None,
                     tab: Tab::from_env(),
                     args,
-                    from_steam: steam.is_some(),
+                    from_steam,
                     mark: theme::Mark::new(),
                     games: Games::Stale,
                     asking: None,
@@ -357,12 +467,29 @@ impl App {
                     adding: shot::add_build().map(AddBuild::new),
                     confirm_problem: None,
                     focus_start: true,
-                    shot: Shot::from_env(),
+                    shot,
                     lighting: lighting::Lighting::Stale,
                     lighting_asking: None,
                     lighting_done: HashMap::new(),
                     lighting_open: HashSet::new(),
                     lighting_refreshed: HashSet::new(),
+                    cli_couch,
+                    couch: couch_active,
+                    gamescope,
+                    input_mode: initial_mode,
+                    connected_pad: None,
+                    pad_poller,
+                    seen_focus: false,
+                    last_pointer_pos: None,
+                    pending_pad_actions: Vec::new(),
+                    scroll_velocity: 0.0,
+                    pending_scroll_delta: 0.0,
+                    nav: nav::FocusNav::new(prefer_update),
+                    version_menu_open: false,
+                    was_version_menu_open: false,
+                    toggle_version_menu: false,
+                    close_version_menu: false,
+                    kjk_running: false,
                 };
                 ready.typed = shot::typed_open().map(|text| TypedPath {
                     folder_for: FolderFor::KjkFolder,
@@ -370,7 +497,9 @@ impl App {
                     problem: None,
                 });
                 ready.refresh();
-                ready.notice = steam.map(Notice::Warn).or(moved.map(Notice::Error));
+                ready.notice = steam_sentence
+                    .map(Notice::Warn)
+                    .or(moved.map(Notice::Error));
                 ready.confirm = shot::move_to().map(Confirm::MoveKjk);
                 if ready.config.check_on_start {
                     ready.check(ctx);
@@ -383,9 +512,10 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let App::Ready(ready) = self {
             ready.shot.input(raw);
+            ready.process_pad_raw_input(ctx, raw);
         }
     }
 
@@ -584,12 +714,197 @@ impl Ready {
         self.refresh();
     }
 
-    /// Asks for a folder in the system's folder dialog. When that dialog
-    /// cannot open, or `KJK_LAUNCHER_TYPE_PATHS=1` is set, it opens the
-    /// launcher's dialog for a typed path instead, and returns `None`; the
-    /// typed folder comes later through `folder_chosen`.
+    /// Whether controller chrome (LB/RB badges and bottom hint bar) is shown.
+    pub(super) fn show_pad_ui(&self) -> bool {
+        self.couch || matches!(self.input_mode, InputMode::Pad(_))
+    }
+
+    /// Active controller glyph family to display.
+    pub(super) fn active_pad_kind(&self) -> PadKind {
+        match self.input_mode {
+            InputMode::Pad(kind) => kind,
+            InputMode::Pointer => self
+                .connected_pad
+                .as_ref()
+                .map(|(k, _)| *k)
+                .or_else(|| self.shot.pad_kind())
+                .unwrap_or_else(|| {
+                    if couch::on_steam_deck() || self.gamescope {
+                        PadKind::Deck
+                    } else {
+                        PadKind::Xbox
+                    }
+                }),
+        }
+    }
+
+    /// Single entry point for switching tabs so Play always refreshes game
+    /// folders and controller focus lands cleanly on the new tab.
+    pub(super) fn open_tab(&mut self, tab: Tab) {
+        if tab == Tab::Play && self.tab != Tab::Play {
+            self.games = Games::Stale;
+        }
+        self.tab = tab;
+        self.nav.want_landing = true;
+        self.nav.reset_column();
+    }
+
+    /// Re-evaluates Couch Mode after changing the setting and updates
+    /// fullscreen state (when no explicit `KJK_LAUNCHER_SIZE` is active).
+    pub(super) fn apply_couch_mode(&mut self, ctx: &egui::Context) {
+        let next = couch::resolve(
+            self.cli_couch,
+            couch::env_override(),
+            self.config.couch_mode,
+            couch::auto_couch(),
+        );
+        if next != self.couch {
+            self.couch = next;
+            if shot::window_size().is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
+            }
+            if !next {
+                ctx.set_zoom_factor(1.0);
+            }
+        }
+    }
+
+    /// Stops and drops the hardware `gilrs` poller cleanly before spawning kjk.
+    pub(super) fn stop_pad_poller(&mut self) {
+        if let Some(mut poller) = self.pad_poller.take() {
+            poller.stop();
+        }
+        self.scroll_velocity = 0.0;
+        self.pending_pad_actions.clear();
+    }
+
+    /// Restarts the hardware `gilrs` poller (e.g. if spawning kjk failed).
+    pub(super) fn start_pad_poller(&mut self, ctx: &egui::Context) {
+        if self.pad_poller.is_none() && self.shot.pad_kind().is_none() {
+            self.pad_poller = Some(PadPoller::start(ctx.clone()));
+        }
+    }
+
+    /// Discards any buffered gamepad events accumulated during a blocking
+    /// OS dialog call (`rfd`).
+    pub(super) fn drain_stale_pad(&mut self) {
+        if let Some(poller) = &self.pad_poller {
+            let _ = poller.poll();
+        }
+        self.scroll_velocity = 0.0;
+    }
+
+    /// Processes hardware and emulated gamepad events inside `raw_input_hook`.
+    fn process_pad_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.focused {
+            self.seen_focus = true;
+        }
+        let gate_blocked = self.seen_focus && !raw.focused;
+
+        // Detect intentional mouse movement or clicks to switch back to Pointer mode.
+        let mut pointer_used = false;
+        for event in &raw.events {
+            match event {
+                egui::Event::PointerButton { pressed: true, .. } => {
+                    pointer_used = true;
+                }
+                egui::Event::PointerMoved(pos) => {
+                    if let Some(prev) = self.last_pointer_pos {
+                        if pos.distance(prev) > 6.0 {
+                            pointer_used = true;
+                        }
+                    }
+                    self.last_pointer_pos = Some(*pos);
+                }
+                _ => {}
+            }
+        }
+        if pointer_used && matches!(self.input_mode, InputMode::Pad(_)) {
+            self.input_mode = InputMode::Pointer;
+            self.nav.reset_column();
+        }
+
+        let mut incoming: Vec<(PadKind, PadAction)> = Vec::new();
+        let mut saw_pad_activity: Option<PadKind> = None;
+
+        // 1. Hardware poller events (subject to soft focus gate & stale drop).
+        if let Some(poller) = &self.pad_poller {
+            let now = Instant::now();
+            for msg in poller.poll() {
+                match msg {
+                    PollerMsg::DeviceStatus { connected } => {
+                        self.connected_pad = connected;
+                    }
+                    PollerMsg::Action { at, kind, action } => {
+                        if !gate_blocked && now.saturating_duration_since(at) <= STALE_EVENT_AGE {
+                            saw_pad_activity = Some(kind);
+                            incoming.push((kind, action));
+                        }
+                    }
+                    PollerMsg::Scroll { at, kind, velocity } => {
+                        if gate_blocked || now.saturating_duration_since(at) > STALE_EVENT_AGE {
+                            self.scroll_velocity = 0.0;
+                        } else {
+                            self.scroll_velocity = velocity;
+                            if velocity.abs() > 1.0 {
+                                saw_pad_activity = Some(kind);
+                            }
+                        }
+                    }
+                }
+            }
+            if gate_blocked {
+                self.scroll_velocity = 0.0;
+            }
+        }
+
+        // 2. Deterministic scripted controller emulator (`KJK_LAUNCHER_PAD`).
+        if let Some(script_kind) = self.shot.pad_kind() {
+            let (actions, scroll) = self.shot.pad_step(ctx);
+            self.scroll_velocity = scroll;
+            if scroll.abs() > 1.0 {
+                saw_pad_activity = Some(script_kind);
+            }
+            for action in actions {
+                saw_pad_activity = Some(script_kind);
+                incoming.push((script_kind, action));
+            }
+        }
+
+        if let Some(kind) = saw_pad_activity {
+            if matches!(self.input_mode, InputMode::Pointer) {
+                // Clear stale hover highlights and tooltips from the resting pointer.
+                raw.events.push(egui::Event::PointerGone);
+            }
+            self.input_mode = InputMode::Pad(kind);
+            self.focus_start = false;
+        }
+
+        let modal_open = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
+
+        for (_kind, action) in incoming {
+            match action {
+                PadAction::Confirm => {
+                    inject_key(raw, egui::Key::Enter);
+                }
+                PadAction::Back if modal_open => {
+                    inject_key(raw, egui::Key::Escape);
+                }
+                PadAction::Back if self.was_version_menu_open => {
+                    self.close_version_menu = true;
+                }
+                other => {
+                    self.pending_pad_actions.push(other);
+                }
+            }
+        }
+    }
+
+    /// Asks for a folder in the system's folder dialog. In Couch Mode or when
+    /// `KJK_LAUNCHER_TYPE_PATHS=1` is set (or when the OS dialog closes too
+    /// fast to have opened), opens the launcher's typed-path dialog instead.
     fn ask_folder(&mut self, folder_for: FolderFor) -> Option<PathBuf> {
-        if !folders::type_paths() {
+        if !self.couch && !folders::type_paths() {
             let start = match folder_for {
                 FolderFor::InstallDir => Some(self.paths.versions.clone()),
                 FolderFor::KjkFolder => self
@@ -606,6 +921,7 @@ impl Ready {
             }
             let opened = std::time::Instant::now();
             let picked = dialog.pick_folder();
+            self.drain_stale_pad();
             if picked.is_some() || opened.elapsed() >= NO_DIALOG {
                 return picked;
             }
@@ -872,7 +1188,10 @@ impl Ready {
 
     fn update(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        nav::begin_frame(ctx);
+        nav::set_show_unfocused_focus(ctx, !self.seen_focus || self.shot.active());
         self.poll();
+        self.update_couch_zoom(ctx);
         if let Some(mark) = &mut self.mark {
             mark.refresh(ctx);
         }
@@ -890,12 +1209,31 @@ impl Ready {
         if pressed || dialog {
             self.focus_start = false;
         }
+
+        // Dispatch queued high-level gamepad actions before drawing panels.
+        self.handle_pad_actions(ctx, dialog);
+
+        // Compute smooth right-stick vertical scroll delta for this frame.
+        self.pending_scroll_delta = if !dialog && self.scroll_velocity.abs() > 1.0 {
+            let dt = if self.shot.pad_kind().is_some() {
+                crate::pad::emulate::FRAME_MS as f32 / 1000.0
+            } else {
+                ctx.input(|i| i.stable_dt).clamp(0.004, 0.05)
+            };
+            ctx.request_repaint();
+            self.scroll_velocity * dt
+        } else {
+            0.0
+        };
+
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
             // The footer counts the minutes since the last check.
             ctx.request_repaint_after(Duration::from_secs(30));
         }
+
+        self.version_menu_open = false;
 
         let page = egui::Frame::new()
             .fill(theme::GROUND)
@@ -907,13 +1245,27 @@ impl Ready {
                 theme::SPACE_3 as i8,
             ));
 
-        let top = frame::bar(ctx);
+        let top = frame::bar(ctx, self.couch);
         egui::Panel::top("tabs")
             .frame(egui::Frame::new().fill(theme::GROUND))
             .exact_size(theme::TOP_BAR)
             .show_separator_line(false)
             .resizable(false)
             .show(ui, |ui| self.top_bar(ui, &top));
+
+        if self.show_pad_ui() {
+            let hint_frame =
+                egui::Frame::new()
+                    .fill(theme::GROUND)
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::SPACE_8 as i8,
+                        theme::SPACE_2 as i8,
+                    ));
+            egui::Panel::bottom("controller_hints")
+                .frame(hint_frame)
+                .resizable(false)
+                .show(ui, |ui| self.controller_hint_bar(ui));
+        }
 
         egui::Panel::bottom("status")
             .frame(bar)
@@ -924,6 +1276,12 @@ impl Ready {
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     self.status_line(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.couch && widgets::compact_button(ui, "Exit").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if self.couch {
+                            ui.add_space(theme::SPACE_3);
+                        }
                         self.launcher_line(ui, ctx);
                     });
                 });
@@ -948,22 +1306,150 @@ impl Ready {
                 self.play_tab(ui, ctx);
                 return;
             }
-            let mut page = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            let mut page = egui::ScrollArea::vertical()
+                .id_salt(match self.tab {
+                    Tab::Versions => "versions_scroll",
+                    Tab::Settings => "settings_scroll",
+                    Tab::Play => "play_scroll",
+                })
+                .auto_shrink([false, false]);
             if let Some(offset) = shot::scroll() {
                 page = page.vertical_scroll_offset(offset);
             }
-            page.show(ui, |ui| match self.tab {
-                Tab::Versions => self.versions_tab(ui, ctx),
-                _ => self.settings_tab(ui, ctx),
+            let scroll_delta = self.pending_scroll_delta;
+            page.show(ui, |ui| {
+                nav::apply_scroll(ui, scroll_delta);
+                match self.tab {
+                    Tab::Versions => self.versions_tab(ui, ctx),
+                    _ => self.settings_tab(ui, ctx),
+                }
             });
         });
 
         self.confirm_window(ctx);
         self.typed_window(ctx);
         self.add_build_window(ctx);
-        frame::edges(ctx);
+        frame::edges(ctx, self.couch);
+
+        self.was_version_menu_open = self.version_menu_open;
+        let newly_focused_text = self.nav.end_frame(ctx, self.show_pad_ui());
+        if newly_focused_text && matches!(self.input_mode, InputMode::Pad(_)) {
+            couch::open_steam_keyboard();
+        }
+
         let busy = self.busy();
         self.shot.frame(ctx, busy);
+    }
+
+    /// Computes and applies physical-pixel Couch Mode zoom factor.
+    fn update_couch_zoom(&self, ctx: &egui::Context) {
+        let current = ctx.zoom_factor();
+        let desired = if self.couch {
+            let ppp = ctx.pixels_per_point();
+            let rect = ctx.content_rect();
+            let phys = [rect.width() * ppp, rect.height() * ppp];
+            let native = ctx.native_pixels_per_point().unwrap_or(1.0);
+            couch::zoom_factor(phys, native)
+        } else {
+            1.0
+        };
+        if (desired - current).abs() > 0.005 {
+            ctx.set_zoom_factor(desired);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Dispatches high-level controller actions queued during `raw_input_hook`.
+    fn handle_pad_actions(&mut self, ctx: &egui::Context, dialog: bool) {
+        let actions = std::mem::take(&mut self.pending_pad_actions);
+        let overlay = dialog || self.was_version_menu_open;
+        for action in actions {
+            match action {
+                PadAction::PrevTab if !overlay => {
+                    let prev = self.tab.prev();
+                    if prev != self.tab {
+                        self.open_tab(prev);
+                    }
+                }
+                PadAction::NextTab if !overlay => {
+                    let next = self.tab.next();
+                    if next != self.tab {
+                        self.open_tab(next);
+                    }
+                }
+                PadAction::Move(dir) => {
+                    let focused = ctx.memory(|m| m.focused());
+                    if let Some(target) = self.nav.step(focused, dir) {
+                        ctx.memory_mut(|m| m.request_focus(target));
+                        ctx.request_repaint();
+                    }
+                }
+                PadAction::VersionMenu
+                    if !dialog && self.tab == Tab::Play && self.current().is_some() =>
+                {
+                    self.toggle_version_menu = true;
+                }
+                PadAction::Keyboard => {
+                    let focused = ctx.memory(|m| m.focused());
+                    if focused.is_some_and(|id| self.nav.is_text_edit(id)) {
+                        couch::open_steam_keyboard();
+                    }
+                }
+                PadAction::Back if !overlay => {
+                    if self.tab == Tab::Play && self.show_details {
+                        self.show_details = false;
+                        self.nav.want_landing = true;
+                    } else if self.tab != Tab::Play {
+                        self.open_tab(Tab::Play);
+                    }
+                    // On Play with nothing open, B is intentionally a no-op so
+                    // mashing B never pops an accidental Exit dialog.
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Contextual bottom controller hint bar.
+    fn controller_hint_bar(&self, ui: &mut egui::Ui) {
+        let kind = self.active_pad_kind();
+        let dialog = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
+        let text_dialog = self.typed.is_some() || self.adding.is_some();
+        let size = egui::vec2(ui.available_width(), theme::HINT_ROW);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+            if text_dialog {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
+                glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
+            } else if dialog {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+            } else if self.version_menu_open || self.was_version_menu_open {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            } else if self.tab == Tab::Play {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                if self.current().is_some() {
+                    glyphs::hint(ui, kind, glyphs::Glyph::ActionY, "Versions");
+                }
+                if self.show_details {
+                    glyphs::hint(ui, kind, glyphs::Glyph::Back, "Hide details");
+                }
+                glyphs::tab_hint(ui, kind, "Tabs");
+                glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            } else {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Play");
+                glyphs::tab_hint(ui, kind, "Tabs");
+                glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            }
+        });
     }
 
     /// How wide the mark and the word "kjk-engine" are together.
@@ -988,10 +1474,11 @@ impl Ready {
     /// The mark, the word "kjk-engine" and the tab names, all centred on
     /// the middle of the bar, which ends in a hairline. The open tab is
     /// `INK` with a 1px `INK` line on that hairline under its name, the
-    /// others `INK_FAINT`.
+    /// others `INK_FAINT`. When controller UI is active, `[LB]`/`[RB]`
+    /// bumper badges flank the tab strip.
     fn top_bar(&mut self, ui: &mut egui::Ui, bar: &frame::Bar) {
         let whole = ui.max_rect();
-        frame::bar_background(ui, whole);
+        frame::bar_background(ui, whole, self.couch);
         let middle = whole.center().y;
         let mut x = whole.left() + bar.left;
         if bar.name_at_right {
@@ -999,6 +1486,12 @@ impl Ready {
             self.name(ui, right - self.name_width(ui), middle);
         } else {
             x = self.name(ui, x, middle) + theme::SPACE_8;
+        }
+        let show_bumpers = self.show_pad_ui();
+        let pad_kind = self.active_pad_kind();
+        if show_bumpers {
+            let can_left = self.tab.index() > 0;
+            x = glyphs::paint_bumper(ui, pad_kind, true, can_left, x, middle) + theme::SPACE_4;
         }
         let mut underline = None;
         for tab in Tab::ALL {
@@ -1009,26 +1502,30 @@ impl Ready {
             let response = ui
                 .interact(rect, ui.scope_id().with(tab.name()), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            widgets::focus_outline(ui, &response);
+            widgets::focus_outline_unregistered(ui, &response);
             if open {
                 underline = Some(rect.x_range());
             }
             if response.clicked() {
-                if tab == Tab::Play && self.tab != Tab::Play {
-                    self.games = Games::Stale;
-                }
-                self.tab = tab;
+                self.open_tab(tab);
             }
+        }
+        if show_bumpers {
+            let can_right = self.tab.index() + 1 < Tab::ALL.len();
+            let rb_left = x - theme::SPACE_6 + theme::SPACE_4;
+            x = glyphs::paint_bumper(ui, pad_kind, false, can_right, rb_left, middle)
+                + theme::SPACE_4;
         }
         let buttons = egui::Rect::from_min_max(
             egui::pos2(x, whole.top()),
             egui::pos2(whole.right() - bar.right, whole.bottom()),
         );
+        let couch = self.couch;
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(buttons)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            frame::window_buttons,
+            |ui| frame::window_buttons(ui, couch),
         );
         let painter = ui.painter();
         let line = whole.bottom() - theme::HAIRLINE / 2.0;
@@ -1047,7 +1544,10 @@ impl Ready {
     fn launcher_line(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let version = env!("CARGO_PKG_VERSION");
         if let Some((sentence, link)) = &self.self_update_failed {
-            if !link.is_empty() && widgets::text_button(ui, "Release page").clicked() {
+            if !self.gamescope
+                && !link.is_empty()
+                && widgets::text_button(ui, "Release page").clicked()
+            {
                 ctx.open_url(egui::OpenUrl::new_tab(link));
             }
             widgets::status(ui, Status::Error, sentence);
@@ -1080,21 +1580,33 @@ impl Ready {
         ));
     }
 
-    /// Downloads the new launcher, swaps it in and starts it, then closes
-    /// this window. A failure leaves this launcher running.
+    /// Downloads the new launcher, swaps it in and starts it with the same
+    /// arguments, then closes this window (or waits under Steam). A failure
+    /// leaves this launcher running.
     fn start_self_update(&mut self, ctx: &egui::Context, release: Release) {
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let downloads = self.paths.downloads.clone();
         let worker = progress.clone();
         let ctx = ctx.clone();
+        let forward_args: Vec<String> = std::env::args().skip(1).collect();
+        let stay_alive = self.from_steam || couch::under_steam();
         let title = format!(
             "Updating the launcher to {}",
             release_menu::number(&release.tag_name)
         );
         std::thread::spawn(move || {
-            match crate::selfupdate::update(&release, &downloads, &worker) {
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            match crate::selfupdate::update(&release, &downloads, &worker, &forward_args) {
+                Ok(mut child) => {
+                    if stay_alive {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
+                        std::process::exit(code);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
                 Err(e) => {
                     eprintln!("launcher update: {e}");
                     let link = release.html_url.clone();
@@ -1170,7 +1682,9 @@ impl Ready {
             },
             |ui| {
                 if cancellable {
-                    cancel = widgets::compact_button(ui, "Cancel").clicked();
+                    let resp = widgets::compact_button(ui, "Cancel");
+                    nav::register(ui, &resp, nav::Role::CancelJob, false);
+                    cancel = resp.clicked();
                 }
             },
         );
@@ -1185,6 +1699,7 @@ impl Ready {
     fn install_folder(&mut self, ui: &mut egui::Ui) {
         let folder = self.paths.versions.display().to_string();
         let idle = self.job.is_none();
+        let couch = self.couch;
         let (mut pick, mut typed) = (false, false);
         widgets::row(
             ui,
@@ -1193,7 +1708,7 @@ impl Ready {
                 widgets::wrapped_mono(ui, &folder, theme::INK_MUTED);
             },
             |ui| {
-                (pick, typed) = folder_buttons(ui, "Change", idle);
+                (pick, typed) = folder_buttons(ui, "Change", idle, couch);
             },
         );
         if pick {
@@ -1205,14 +1720,29 @@ impl Ready {
     }
 }
 
-/// A button that opens the system's folder dialog and, on Linux, a "Type a
-/// path" text button beside it, for a system without a folder dialog that
-/// the launcher cannot detect. Returns which of the two was pressed. Call it
-/// in a right-to-left layout.
-fn folder_buttons(ui: &mut egui::Ui, label: &str, enabled: bool) -> (bool, bool) {
+/// Injects a single synthetic key press + release into `raw.events`.
+fn inject_key(raw: &mut egui::RawInput, key: egui::Key) {
+    for pressed in [true, false] {
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
+/// A button that opens the system's folder dialog and, on Linux outside Couch
+/// Mode, a "Type a path" text button beside it. In Couch Mode the main button
+/// already opens the typed-path dialog directly. Call it in a right-to-left
+/// layout.
+fn folder_buttons(ui: &mut egui::Ui, label: &str, enabled: bool, couch: bool) -> (bool, bool) {
     ui.add_enabled_ui(enabled, |ui| {
         let pick = widgets::compact_button(ui, label).clicked();
-        let typed = cfg!(target_os = "linux") && widgets::text_button(ui, "Type a path").clicked();
+        let typed = !couch
+            && cfg!(target_os = "linux")
+            && widgets::text_button(ui, "Type a path").clicked();
         (pick, typed)
     })
     .inner

@@ -253,22 +253,81 @@ pub fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 /// Adds a control, with a 2px `INK` outline 2px outside it while it has
-/// the keyboard focus.
+/// the keyboard/controller focus, and registers it in the controller focus ring.
 pub fn add(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
+    add_role(ui, widget, crate::ui::nav::Role::Normal)
+}
+
+/// Like `add`, with an explicit focus-ring priority `role`.
+pub fn add_role(
+    ui: &mut egui::Ui,
+    widget: impl egui::Widget,
+    role: crate::ui::nav::Role,
+) -> egui::Response {
     let response = ui.add(widget);
-    focus_outline(ui, &response);
+    focus_outline_with(ui, &response, role, false);
     response
 }
 
-/// The focus outline of `add`, for a control drawn by hand. A control that
-/// gets the focus from the keyboard is scrolled into view. The outline may
-/// reach past the edge of a scrolling list, so it is drawn a little outside
-/// the list's own clip.
+/// Adds a `TextEdit`, drawing the focus outline and marking it as a text
+/// field in the controller focus ring (for D-pad vertical escape and
+/// on-screen keyboard invocation).
+pub fn add_text_edit(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
+    let response = ui.add(widget);
+    focus_outline_with(ui, &response, crate::ui::nav::Role::Normal, true);
+    response
+}
+
+/// A compact choice pill for settings (e.g. Couch Mode: Auto / Always on / Off).
+pub fn choice_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let button = if selected {
+        egui::Button::new(text(label, Text::Label, theme::ON_INK))
+            .fill(theme::INK)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+            .min_size(egui::vec2(0.0, theme::COMPACT))
+    } else {
+        outlined(label, Text::Label).min_size(egui::vec2(0.0, theme::COMPACT))
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
+        add(ui, button)
+    })
+    .inner
+}
+
+/// The focus outline of `add`, for a control drawn by hand. Registers the
+/// control in the controller focus ring.
 pub fn focus_outline(ui: &egui::Ui, response: &egui::Response) {
+    focus_outline_with(ui, response, crate::ui::nav::Role::Normal, false);
+}
+
+/// `focus_outline` with an explicit focus-ring `role`.
+pub fn focus_outline_role(ui: &egui::Ui, response: &egui::Response, role: crate::ui::nav::Role) {
+    focus_outline_with(ui, response, role, false);
+}
+
+/// Draws the focus outline without registering into the controller focus
+/// ring (for top-bar tabs controlled by LB/RB).
+pub fn focus_outline_unregistered(ui: &egui::Ui, response: &egui::Response) {
+    paint_focus_outline(ui, response);
+}
+
+fn focus_outline_with(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    role: crate::ui::nav::Role,
+    is_text_edit: bool,
+) {
+    crate::ui::nav::register(ui, response, role, is_text_edit);
+    paint_focus_outline(ui, response);
+}
+
+fn paint_focus_outline(ui: &egui::Ui, response: &egui::Response) {
     if response.gained_focus() {
-        response.scroll_to_me(None);
+        ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, theme::SPACE_6)), None);
     }
-    if response.has_focus() {
+    if crate::ui::nav::is_focused(ui, response) {
         let gap = theme::FOCUS_GAP + theme::FOCUS_WIDTH / 2.0;
         let clip = ui.clip_rect().expand(gap + theme::FOCUS_WIDTH);
         ui.painter().with_clip_rect(clip).rect_stroke(
@@ -493,7 +552,7 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, theme::ROW), egui::Sense::click());
     let painter = ui.painter();
-    if response.hovered() || response.has_focus() {
+    if response.hovered() || crate::ui::nav::is_focused(ui, &response) {
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::LINE);
     }
     let inset = rect.shrink2(egui::vec2(theme::SPACE_2, 0.0));
