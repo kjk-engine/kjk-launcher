@@ -255,6 +255,18 @@ fn a_group_header_names_the_mods_of_its_run() {
         .map(|line| word(&group_mods(&list, line)))
         .collect();
     assert_eq!(headers, ["bc", "d", "e", "f"]);
+    // A group's switch turns the group on while one of its mods is off.
+    list.mods
+        .iter_mut()
+        .find(|row| row.name == "c")
+        .unwrap()
+        .enabled = false;
+    let layout = Layout::new(Arc::new(list), &Filter::default(), &BTreeSet::new(), false);
+    let on: Vec<bool> = (layout.lines.lines.iter())
+        .filter(|line| matches!(line, Line::Group { .. }))
+        .map(|line| layout.turns_group_on(line))
+        .collect();
+    assert_eq!(on, [true, false, false, false]);
 }
 
 #[test]

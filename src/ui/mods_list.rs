@@ -237,6 +237,10 @@ impl Ready {
             ctx.request_repaint();
         }
         let view = self.service.view();
+        if view.loaded {
+            // Once a profile is not locked any more, a new lock asks again.
+            mods.unlocked.retain(|slug| view.locked(slug));
+        }
         let Some(listing) = view.listing.clone() else {
             // A service that starts again loads the same profile, whose
             // dialogs then stay open.
@@ -350,6 +354,7 @@ impl Ready {
     /// The layout of `listing`, which stays the same until the list, the
     /// filter or the folds change, and the mods that Review is about.
     fn keep_layout(&mut self, listing: &Arc<Listing>) -> Arc<list::Layout> {
+        let missed = self.catch_up_in(&listing.profile);
         let none = BTreeSet::new();
         let folded = (self.config.mods_folded.get(&listing.profile)).unwrap_or(&none);
         let mods = &mut self.mods;
@@ -366,8 +371,7 @@ impl Ready {
             Some((profile, revs)) if *profile == listing.profile => revs.as_slice(),
             _ => &[],
         };
-        let revs: Vec<u64> = (self.catch_up.iter())
-            .filter(|line| line.touches(&listing.profile))
+        let revs: Vec<u64> = (missed.iter())
             .map(|line| line.rev)
             .chain(marked.iter().copied())
             .collect();
@@ -544,7 +548,7 @@ impl Ready {
         self.mods.alert_open &= !order.is_empty();
         self.mods.alert_page = self.mods.alert_page.min(order.len().saturating_sub(1));
         let open = self.mods.alert_open;
-        let missed = (self.catch_up.iter()).any(|line| line.touches(&listing.profile));
+        let missed = !self.catch_up_in(&listing.profile).is_empty();
         if !open && self.has_plan(listing) {
             self.approval_banner(ui, listing);
         } else if !open && missed {
@@ -642,54 +646,46 @@ impl Ready {
                     }
                 });
             });
-            egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: 28,
-                    right: theme::SPACE_3 as i8,
-                    top: 2,
-                    bottom: 10,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = theme::SPACE_1;
-                    widgets::wrapped(ui, issue.title(), Text::Body, theme::INK_BRIGHT);
-                    if let Some(body) = issue.body() {
-                        widgets::wrapped(ui, body, Text::Label, theme::INK_MUTED);
+            card_body(ui, |ui| {
+                widgets::wrapped(ui, issue.title(), Text::Body, theme::INK_BRIGHT);
+                if let Some(body) = issue.body() {
+                    widgets::wrapped(ui, body, Text::Label, theme::INK_MUTED);
+                }
+                let (keeps, fixes): (Vec<_>, Vec<_>) =
+                    issue.fixes.iter().partition(|fix| is_keep(&fix.commands));
+                if fixes.is_empty() && keeps.is_empty() && !can_ignore {
+                    return;
+                }
+                ui.add_space(theme::SPACE_1);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    for each in fixes {
+                        if fix_button(ui, &each.label).clicked() {
+                            fix = Some(each.commands.clone());
+                        }
                     }
-                    let (keeps, fixes): (Vec<_>, Vec<_>) =
-                        issue.fixes.iter().partition(|fix| is_keep(&fix.commands));
-                    if fixes.is_empty() && keeps.is_empty() && !can_ignore {
-                        return;
-                    }
-                    ui.add_space(theme::SPACE_1);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                        for each in fixes {
-                            if fix_button(ui, &each.label).clicked() {
-                                fix = Some(each.commands.clone());
+                    if !keeps.is_empty() || can_ignore {
+                        let more = menu_button(ui, "More", theme::INK);
+                        widgets::menu(&more).width(MENU_WIDTH).show(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if let Some(each) = keeps.first() {
+                                if menu_item(ui, "Keep order", "", false, true).clicked() {
+                                    keep = Some(each.commands.clone());
+                                }
                             }
-                        }
-                        if !keeps.is_empty() || can_ignore {
-                            let more = menu_button(ui, "More", theme::INK);
-                            widgets::menu(&more).width(MENU_WIDTH).show(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                if let Some(each) = keeps.first() {
-                                    if menu_item(ui, "Keep order", "", false, true).clicked() {
-                                        keep = Some(each.commands.clone());
-                                    }
-                                }
-                                if can_ignore
-                                    && menu_item(ui, "Ignore warning", "", false, true).clicked()
-                                {
-                                    ignore = Some(json!({
-                                        "cmd": "ignore",
-                                        "code": issue.code,
-                                        "mods": issue.mods,
-                                    }));
-                                }
-                            });
-                        }
-                    });
+                            if can_ignore
+                                && menu_item(ui, "Ignore warning", "", false, true).clicked()
+                            {
+                                ignore = Some(json!({
+                                    "cmd": "ignore",
+                                    "code": issue.code,
+                                    "mods": issue.mods,
+                                }));
+                            }
+                        });
+                    }
                 });
+            });
         });
         if let Some(lines) = fix.or(keep) {
             self.edit_mods(Edit::Lines(lines), Box::new(|_| {}));
@@ -1701,8 +1697,7 @@ fn group_line(
     );
     let mut switch = None;
     if hovered {
-        let names = list::group_mods(&frame.layout.listing, line);
-        let on = list::turns_on(&frame.layout.listing, &names);
+        let on = frame.layout.turns_group_on(line);
         let words = if on { "Turn on" } else { "Turn off" };
         let galley =
             ui.painter()
@@ -2000,7 +1995,7 @@ fn strip_bare(
 }
 
 /// The alert slot's room: `SPACE_1` above and `SPACE_4` at each side.
-fn slot(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn slot(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: theme::SPACE_4 as i8,
@@ -2016,7 +2011,7 @@ fn slot(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// A box with a 1-pixel `stroke` outline on `fill`, with `RADIUS_MD`
 /// corners, as wide as the room.
-fn bordered(
+pub(super) fn bordered(
     ui: &mut egui::Ui,
     fill: egui::Color32,
     stroke: egui::Color32,
@@ -2036,7 +2031,7 @@ fn bordered(
 
 /// One line of the alert bar or the alert card's header, `ALERT_BAR - 2`
 /// high inside the 1-pixel outline, with `SPACE_3` at each side.
-fn bar_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn bar_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let size = egui::vec2(
         ui.available_width(),
         theme::ALERT_BAR - 2.0 * theme::HAIRLINE,
@@ -2048,6 +2043,23 @@ fn bar_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         add,
     );
+}
+
+/// The text below the first line of the alert card or of an AI banner: 28
+/// pixels in from the left.
+pub(super) fn card_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 28,
+            right: theme::SPACE_3 as i8,
+            top: 2,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+            add(ui);
+        });
 }
 
 /// An underline tab of the filter strip, with a count after it. The open

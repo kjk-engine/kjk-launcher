@@ -87,7 +87,7 @@ impl Ready {
         }
         widgets::hairline(ui);
         ui.add_space(theme::SPACE_2);
-        let older = !install::older(&self.paths, &self.config).is_empty();
+        let older = !install::older(&self.installed, &self.config).is_empty();
         let delete = ui
             .add_enabled_ui(older && self.job.is_none(), |ui| {
                 widgets::compact_button(ui, "Delete older versions")

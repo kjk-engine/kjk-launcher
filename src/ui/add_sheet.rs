@@ -4,7 +4,7 @@
 //! several files one at a time. At the end it adds the accepted files as
 //! one revision for each game.
 
-use super::ask::Held;
+use super::ask::{Held, SWITCHED};
 use super::inspector::{body, radio, section_label};
 use super::*;
 use crate::adding::{self, Failure, Remedy};
@@ -110,7 +110,7 @@ enum Act {
 
 /// The question about the current file that the sheet asks once more.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Again {
+enum Question {
     Inspect,
     DryRun,
 }
@@ -169,15 +169,22 @@ impl Sheet {
     }
 
     /// What the sheet asks once more, now that the service is `ready`.
-    fn again(&mut self, ready: bool) -> Option<Again> {
+    fn again(&mut self, ready: bool) -> Option<Question> {
         if !ready || !std::mem::take(&mut self.ask_again) {
             return None;
         }
-        Some(if self.current().is_some_and(Item::ready) {
-            Again::DryRun
-        } else {
-            Again::Inspect
-        })
+        self.question()
+    }
+
+    /// What the sheet does not know yet about the current file. A file that
+    /// kjk read already is not read again, so it keeps the player's option.
+    fn question(&self) -> Option<Question> {
+        let item = self.current()?;
+        match (&item.state, &item.warnings) {
+            (Found::Reading, _) => Some(Question::Inspect),
+            (Found::Ready(_), None) => Some(Question::DryRun),
+            _ => None,
+        }
     }
 
     /// Reads the current file again from the start, after the player picked
@@ -361,7 +368,7 @@ impl Ready {
     }
 
     /// The target of a request about the active profile of `game`.
-    fn active_target(&self, game: &str) -> Value {
+    pub(super) fn active_target(&self, game: &str) -> Value {
         match self.service.view().active(game) {
             Some(slug) => json!({ "profile": slug }),
             None => json!({ "game": game }),
@@ -425,11 +432,8 @@ impl Ready {
                 item.warnings = Some(words);
             }
         } else {
-            match sheet.again(ready) {
-                Some(Again::Inspect) => self.inspect_current(),
-                Some(Again::DryRun) => self.dry_run_current(),
-                None => {}
-            }
+            let question = sheet.again(ready);
+            self.ask(question);
         }
         self.add_answered();
     }
@@ -447,6 +451,8 @@ impl Ready {
         sheet.answered(refused);
         if go_on {
             self.add_accepted();
+        } else {
+            self.ask_current();
         }
     }
 
@@ -460,33 +466,61 @@ impl Ready {
         match sheet.next_game() {
             Some(game) => {
                 let profile = self.service.view().active(&game).map(str::to_string);
-                let profiles: Vec<String> = profile.into_iter().collect();
-                self.change(&profiles, Held::Add);
+                let profiles: Vec<String> = profile.iter().cloned().collect();
+                self.change(&profiles, Held::Add(profile));
             }
             None => self.close_sheet(),
         }
     }
 
     /// Sends the add of the next game's mods, once the player agreed to
-    /// every question about it.
-    pub(super) fn add_next(&mut self) {
+    /// every question about it. `profile` is the active profile that these
+    /// questions were about.
+    pub(super) fn add_next(&mut self, profile: Option<&str>) {
         let Some(game) = self.mods.sheet.as_mut().and_then(Sheet::next_game) else {
             return;
         };
         let target = self.active_target(&game);
-        if let Some(sheet) = &mut self.mods.sheet {
-            let commands = sheet.commands(&game);
-            sheet.adding = Some(game);
+        let switched = self.service.view().active(&game) != profile;
+        self.stop_reading();
+        let Some(sheet) = &mut self.mods.sheet else {
+            return;
+        };
+        let commands = sheet.commands(&game);
+        sheet.adding = Some(game);
+        if switched {
+            sheet.answered(Some(SWITCHED.into()));
+            self.ask_current();
+        } else {
             self.service.apply_query(Query::Add, target, commands);
+        }
+    }
+
+    /// Drops the answers that the sheet still waits for about its file.
+    fn stop_reading(&mut self) {
+        for query in [Query::Inspect, Query::DryRun] {
+            self.service.cancel(query);
+        }
+    }
+
+    /// Asks the service what the sheet does not know yet about its file.
+    fn ask_current(&mut self) {
+        let question = self.mods.sheet.as_ref().and_then(Sheet::question);
+        self.ask(question);
+    }
+
+    fn ask(&mut self, question: Option<Question>) {
+        match question {
+            Some(Question::Inspect) => self.inspect_current(),
+            Some(Question::DryRun) => self.dry_run_current(),
+            None => {}
         }
     }
 
     /// Closes the sheet. Mods opens the other game when every mod that the
     /// sheet added went there.
     fn close_sheet(&mut self) {
-        for query in [Query::Inspect, Query::DryRun] {
-            self.service.cancel(query);
-        }
+        self.stop_reading();
         let Some(sheet) = self.mods.sheet.take() else {
             return;
         };
@@ -639,7 +673,8 @@ impl Ready {
                 }
                 if sheet.at + 1 < sheet.items.len() {
                     sheet.at += 1;
-                    self.inspect_current();
+                    self.stop_reading();
+                    self.ask_current();
                 } else {
                     self.add_accepted();
                 }
@@ -951,6 +986,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_kjk_read_already_is_not_read_again() {
+        // What the file is, whether its warnings are known, and what the
+        // sheet still asks.
+        let cases = [
+            (Reading, false, Some(Question::Inspect)),
+            (Ready, false, Some(Question::DryRun)),
+            (Ready, true, None),
+            (Failed, false, None),
+        ];
+        for (is, known, asks) in cases {
+            let mut sheet = sheet(&[("k1", is)]);
+            sheet.current_mut().unwrap().warnings = known.then(|| "No new warnings.".into());
+            assert_eq!(sheet.question(), asks, "{is:?} {known}");
+        }
+    }
+
+    #[test]
     fn mods_opens_the_other_game_only_when_every_added_mod_went_there() {
         type Case<'a> = (&'a [(&'a str, usize)], Option<Game>, Option<&'a str>);
         let cases: [Case; 4] = [
@@ -997,7 +1049,7 @@ mod tests {
     #[test]
     fn a_file_waits_for_a_service_that_starts_again() {
         let stopped = || Err(Refusal::new(crate::service::STOPPED, "It stopped."));
-        for (is, asks) in [(Reading, Again::Inspect), (Ready, Again::DryRun)] {
+        for (is, asks) in [(Reading, Question::Inspect), (Ready, Question::DryRun)] {
             let mut sheet = sheet(&[("k1", is)]);
             assert_eq!(sheet.again(true), None, "{is:?}");
             assert_eq!(sheet.answer(stopped()), None);

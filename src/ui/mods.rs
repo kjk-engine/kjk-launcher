@@ -8,6 +8,7 @@
 use super::ask::Held;
 use super::mods_list::{self, menu_item, menu_line};
 use super::*;
+use crate::activity;
 use crate::mod_list;
 use crate::service::names::quoted;
 use crate::service::view::{count, joined, Part, Profile};
@@ -458,12 +459,12 @@ impl Ready {
                 self.notice = None;
             }
         }
-        if self.service.editing() {
+        if self.service.editing() || !self.service.view().history_current() {
             return;
         }
         if let Some((words, before)) = self.mods.deleted.take() {
-            let made = (self.service.newest_is_mine()).filter(|made| *made > before);
-            if let Some(made) = made {
+            let history = &self.service.view().history;
+            if let Some(made) = activity::only_change_after(history, before) {
                 self.notice = Some(Notice::Undo { words, made });
             }
         }

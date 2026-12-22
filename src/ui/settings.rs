@@ -633,13 +633,24 @@ pub(super) struct FoldersPage {
     unknown: bool,
     /// The sentence about the last move, or about why kjk refused a change.
     result: Option<(Status, String)>,
+    /// How many times the service had started when it said this.
+    starts: usize,
 }
 
 impl FoldersPage {
-    /// Forgets what an earlier run of the service said.
-    pub(super) fn forget(&mut self) {
-        self.read = None;
-        self.unknown = false;
+    /// Forgets what an earlier run of the service said, once the service
+    /// started again. `starts` counts its starts.
+    pub(super) fn follow(&mut self, starts: usize) {
+        if self.starts != starts {
+            self.starts = starts;
+            self.read = None;
+            self.unknown = false;
+        }
+    }
+
+    /// Forgets the last move, because kjk uses another folder now.
+    pub(super) fn forget_move(&mut self) {
+        self.result = None;
     }
 
     /// Whether the page asks the service for the folders now.
@@ -734,7 +745,7 @@ mod tests {
             assert!(!page.wants_read(), "{case}");
             page.answered(answer);
             assert_eq!(page.wants_read(), asks_again, "{case}");
-            page.forget();
+            page.follow(1);
             assert!(page.wants_read(), "{case}");
         }
     }

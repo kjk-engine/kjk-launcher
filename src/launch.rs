@@ -4,6 +4,7 @@ use crate::backup;
 use crate::config::{Config, Paths};
 use crate::install::{self, Installed};
 use crate::kjk_report;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -222,7 +223,25 @@ fn start(
 
 /// Whether a version of kjk installed in `install_dir`, or its save editor,
 /// is running. Programs named kjk that run from other folders do not count.
+/// The mod service of the launcher and of AI tools (`kjk mod`) counts too.
 pub fn kjk_running(install_dir: &Path) -> bool {
+    runs(install_dir, |_| true)
+}
+
+/// Whether the game or the save editor of a version in `install_dir` is
+/// running. `kjk mod`, which uses no saves, does not count.
+pub fn game_or_editor_running(install_dir: &Path) -> bool {
+    runs(install_dir, |args| !is_mod_command(args))
+}
+
+/// Whether `args`, a program's name and its arguments, start `kjk mod`.
+fn is_mod_command(args: &[OsString]) -> bool {
+    args.get(1).is_some_and(|first| first == "mod")
+}
+
+/// Whether kjk or its save editor from `install_dir` runs with arguments
+/// that `counts` says yes to.
+fn runs(install_dir: &Path, counts: impl Fn(&[OsString]) -> bool) -> bool {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let Ok(mut system) = System::new() else {
         return false;
@@ -230,7 +249,9 @@ pub fn kjk_running(install_dir: &Path) -> bool {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet),
     );
     let install_dir = install_dir
         .canonicalize()
@@ -238,6 +259,7 @@ pub fn kjk_running(install_dir: &Path) -> bool {
     system
         .processes()
         .values()
+        .filter(|process| counts(process.cmd()))
         .filter_map(|process| process.exe())
         .any(|exe| is_installed_kjk(exe, &install_dir))
 }
@@ -308,6 +330,20 @@ mod tests {
         ];
         for (exe, expected) in cases {
             assert_eq!(is_installed_kjk(Path::new(exe), install), expected, "{exe}");
+        }
+    }
+
+    #[test]
+    fn only_kjk_mod_is_a_mod_command() {
+        let cases: [(&[&str], bool); 4] = [
+            (&["kjk", "mod", "serve"], true),
+            (&["kjk"], false),
+            (&["kjk", "--game", "mod"], false),
+            (&[], false),
+        ];
+        for (args, expected) in cases {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            assert_eq!(is_mod_command(&args), expected, "{args:?}");
         }
     }
 

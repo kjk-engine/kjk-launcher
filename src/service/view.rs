@@ -444,21 +444,20 @@ pub struct HistoryLine {
 impl HistoryLine {
     /// The service's summary of the change, such as `disable k1cp`.
     pub fn summary(&self) -> &str {
-        self.untrusted_metadata
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        summary_of(&self.untrusted_metadata)
     }
 
     /// Puts the mods' names in place of their ids in the summary. For a
     /// service that does not name the mods of a change, the ids in the
     /// summary are the change's mods.
     pub(super) fn name_mods(&mut self, names: &Names) {
-        let about = self.mods.clone().unwrap_or_default();
-        let found = names.ids_in(self.summary(), &about);
-        let found: Vec<String> = found.iter().map(|(_, id)| id.to_string()).collect();
-        self.mods.get_or_insert(found);
-        name_mods(&mut self.untrusted_metadata, "summary", names, &about);
+        let about = self.mods.clone();
+        let mods = self.mods.get_or_insert_with(|| {
+            let found = names.ids_in(summary_of(&self.untrusted_metadata), None);
+            found.iter().map(|(_, id)| id.to_string()).collect()
+        });
+        let metadata = &mut self.untrusted_metadata;
+        name_mods(metadata, "summary", names, about.as_deref(), mods);
     }
 
     /// Whether someone other than the player made the change. kjk cannot
@@ -471,8 +470,15 @@ impl HistoryLine {
     /// Whether the revision changed `profile` and no other profile. It also
     /// says so of a revision that does not list its profiles.
     pub fn only_in(&self, profile: &str) -> bool {
+        self.only_among(&[profile])
+    }
+
+    /// Whether the revision changed only profiles that `profiles` lists. It
+    /// also says so of a revision that does not list its profiles.
+    pub fn only_among(&self, profiles: &[impl AsRef<str>]) -> bool {
+        let listed = |slug: &String| profiles.iter().any(|profile| profile.as_ref() == slug);
         (self.profiles.as_ref())
-            .is_none_or(|changed| !changed.is_empty() && changed.iter().all(|p| p == profile))
+            .is_none_or(|changed| !changed.is_empty() && changed.iter().all(listed))
     }
 
     /// Whether the revision changed `profile`. A revision that does
@@ -667,19 +673,32 @@ impl Issue {
     /// body and the labels of its fixes. The commands keep the ids.
     pub fn name_mods(&mut self, names: &Names) {
         for key in ["title", "body"] {
-            name_mods(&mut self.untrusted_metadata, key, names, &self.mods);
+            let metadata = &mut self.untrusted_metadata;
+            name_mods(metadata, key, names, Some(&self.mods), &self.mods);
         }
         for fix in &mut self.fixes {
-            fix.label = names.in_text(&fix.label, &self.mods);
+            fix.label = names.in_text(&fix.label, Some(&self.mods));
         }
     }
 }
 
+/// The summary of a change in its `metadata`.
+fn summary_of(metadata: &Value) -> &str {
+    (metadata.get("summary").and_then(Value::as_str)).unwrap_or("")
+}
+
 /// Puts the mods' names in place of their ids in the text field `key` of
-/// `metadata`.
-fn name_mods(metadata: &mut Value, key: &str, names: &Names, mods: &[String]) {
+/// `metadata`, and the names of `mods` in quotes. `about` lists the mods
+/// that the text is about, when the service says so.
+fn name_mods(
+    metadata: &mut Value,
+    key: &str,
+    names: &Names,
+    about: Option<&[String]>,
+    mods: &[String],
+) {
     if let Some(Value::String(text)) = metadata.get_mut(key) {
-        *text = names.quote_titles(&names.in_text(text, mods), mods);
+        *text = names.quote_titles(&names.in_text(text, about), mods);
     }
 }
 
@@ -1244,6 +1263,33 @@ mod tests {
         let history: Vec<HistoryLine> = serde_json::from_str(history).unwrap();
         assert_eq!(history[0].summary(), "disable k1cp");
         assert!(history[0].touches("any") && history[0].by_others());
+    }
+
+    #[test]
+    fn a_summary_of_an_older_service_still_names_its_mods() {
+        // The mods that the service lists, the summary, and what it reads.
+        let cases: [(Option<Vec<String>>, &str, &str); 3] = [
+            (
+                None,
+                "Moved robes before Robes.",
+                "Moved \"Robes\" before \"Robes\".",
+            ),
+            (
+                Some(vec!["robes".into()]),
+                "Added Robes.",
+                "Added \"Robes\".",
+            ),
+            (Some(Vec::new()), "Locked the robes.", "Locked the robes."),
+        ];
+        for (mods, summary, expected) in cases {
+            let mut line = HistoryLine {
+                mods,
+                untrusted_metadata: serde_json::json!({ "summary": summary }),
+                ..HistoryLine::default()
+            };
+            line.name_mods(&Names::of([("robes", "Robes")]));
+            assert_eq!(line.summary(), expected);
+        }
     }
 
     #[test]

@@ -91,6 +91,13 @@ impl Checks {
         let out = self.out.take();
         (self.asked).retain(|check, worked| !*worked && Some(check) != out.as_ref());
     }
+
+    /// The reason why a check failed may be gone, so each check that failed
+    /// may run once more. A check without an answer yet stays asked.
+    pub fn retry_failed(&mut self) {
+        let out = self.out.as_ref();
+        (self.asked).retain(|check, worked| *worked || Some(check) == out);
+    }
 }
 
 #[cfg(test)]
@@ -98,15 +105,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_library_move_repeats_a_check_and_never_one_that_failed() {
-        // Whether the check worked, or `None` when it has no answer yet,
-        // and what to do after the library moved.
+    fn a_check_runs_again_only_after_a_library_move_or_a_new_game_folder() {
+        // What happened, whether the check worked, or `None` when it has
+        // no answer yet, and what to do then.
+        let moved = Checks::library_moved as fn(&mut Checks);
+        let found = Checks::retry_failed as fn(&mut Checks);
         let cases = [
-            (Some(true), Next::Ask),
-            (Some(false), Next::Nothing),
-            (None, Next::Ask),
+            (moved, Some(true), Next::Ask),
+            (moved, Some(false), Next::Nothing),
+            (moved, None, Next::Ask),
+            (found, Some(true), Next::Nothing),
+            (found, Some(false), Next::Ask),
+            (found, None, Next::Nothing),
         ];
-        for (worked, expected) in cases {
+        for (happened, worked, expected) in cases {
             let now = Instant::now();
             let mut checks = Checks::default();
             assert_eq!(checks.next("restored", 3, true, now), Next::Ask);
@@ -118,7 +130,7 @@ mod tests {
             }
             let again = |checks: &mut Checks| checks.next("restored", 3, true, now);
             assert_eq!(again(&mut checks), Next::Nothing, "{worked:?}");
-            checks.library_moved();
+            happened(&mut checks);
             assert_eq!(again(&mut checks), expected, "{worked:?}");
         }
     }

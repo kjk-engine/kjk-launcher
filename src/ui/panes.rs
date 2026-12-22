@@ -7,7 +7,7 @@ use super::ask::Held;
 use super::inspector::{back_button, pad_to};
 use super::*;
 use crate::activity;
-use crate::adding::game_name;
+use crate::adding::{self, game_name};
 use crate::mod_list::Layout;
 use crate::service::names::quoted;
 use crate::service::view::{actor_name, count, HistoryLine, LibraryEntry, View};
@@ -78,12 +78,15 @@ enum RowAction {
     InProfile,
     Add,
     AddToOther(String),
+    /// Nothing, because no profile takes a mod for that game.
+    Nothing,
 }
 
 /// The action of a library mod for the profile that `layout` shows.
 fn row_action(entry: &LibraryEntry, layout: &Layout) -> RowAction {
     match entry.game.as_deref() {
         _ if layout.library.contains(&entry.key()) => RowAction::InProfile,
+        Some(game) if !adding::has_profiles(game) => RowAction::Nothing,
         Some(game) if game != layout.listing.game => RowAction::AddToOther(game.to_string()),
         _ => RowAction::Add,
     }
@@ -193,6 +196,7 @@ impl Ready {
                             ui.label(words);
                             return;
                         }
+                        RowAction::Nothing => return,
                         RowAction::Add => "Add mod".to_string(),
                         RowAction::AddToOther(game) => format!("Add to {}", game_name(game)),
                     };
@@ -208,11 +212,16 @@ impl Ready {
             match action {
                 RowAction::Add => self.edit_mods(Edit::Commands(vec![command]), Box::new(|_| {})),
                 RowAction::AddToOther(game) => {
-                    let active = self.service.view().active(&game).map(str::to_string);
-                    let profiles: Vec<String> = active.into_iter().collect();
-                    self.change(&profiles, Held::AddElsewhere(game, command));
+                    let profile = self.service.view().active(&game).map(str::to_string);
+                    let profiles: Vec<String> = profile.iter().cloned().collect();
+                    let held = Held::AddElsewhere {
+                        game,
+                        profile,
+                        command,
+                    };
+                    self.change(&profiles, held);
                 }
-                RowAction::InProfile => {}
+                RowAction::InProfile | RowAction::Nothing => {}
             }
         }
         if let Some(entry) = delete {

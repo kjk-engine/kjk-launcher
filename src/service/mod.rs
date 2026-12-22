@@ -365,6 +365,8 @@ pub struct Client {
     conflict: bool,
     /// The game whose active profile the Mods tab lists, `k1` or `tsl`.
     list_game: Option<String>,
+    /// The game that the newest request for a list was about.
+    list_asked: Option<String>,
     /// The edits and the other requests that make a revision, while they
     /// wait to be sent. Each one goes when the service has answered the one
     /// before it, with the revision that answer named.
@@ -379,8 +381,6 @@ pub struct Client {
     log: Arc<Mutex<VecDeque<String>>>,
     /// How the last run ended.
     last_end: Option<String>,
-    /// The newest revision that a request of this launcher made.
-    made: Option<u64>,
     /// How many runs the client started, for the tests.
     starts: usize,
     /// The newest request of each query, and the answers that came in.
@@ -415,13 +415,13 @@ impl Client {
             errors: Vec::new(),
             conflict: false,
             list_game: None,
+            list_asked: None,
             outbox: VecDeque::new(),
             sending: false,
             batch_error: None,
             applies_on_next_start: false,
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
-            made: None,
             starts: 0,
             queries: HashMap::new(),
             answers: HashMap::new(),
@@ -556,8 +556,9 @@ impl Client {
         self.wait_for_the_end();
     }
 
-    /// Waits for each service that the client stopped.
-    fn wait_for_the_end(&mut self) {
+    /// Waits for each service that the client stopped. Windows cannot remove
+    /// the folder of a version whose service still ends.
+    pub fn wait_for_the_end(&mut self) {
         for ending in self.ending.drain(..) {
             let _ = ending.join();
         }
@@ -761,8 +762,12 @@ impl Client {
                 // has a profile that kjk cannot read. The Mods tab says so
                 // itself, so this is no notice.
                 Ask::List => {
-                    self.view.listing = None;
-                    self.view.list_refused = true;
+                    // The answer about the game that Mods showed before says
+                    // nothing about the game that it shows now.
+                    if self.list_asked == self.list_game {
+                        self.view.listing = None;
+                        self.view.list_refused = true;
+                    }
                 }
                 // The batch's `end` fails too, and says why then.
                 Ask::Batch => {
@@ -1003,6 +1008,13 @@ impl Client {
         }
     }
 
+    /// Asks again for everything, after the player chose the folder of a
+    /// game. A full check that failed without that folder runs once more.
+    pub fn game_folder_changed(&mut self) {
+        self.checks.retry_failed();
+        self.refresh();
+    }
+
     /// The issues in the field `key` of the answer to a dry run, with the
     /// mods' names in place of their ids. `adding` is the id and the name of
     /// the mod that the player adds, which no list has yet.
@@ -1041,6 +1053,7 @@ impl Client {
         if let Some(game) = &self.list_game {
             asks.push((Ask::List, json!({ "op": "list", "game": game })));
         }
+        self.list_asked = self.list_game.clone();
         asks.extend([
             (Ask::History, json!({ "op": "history", "count": HISTORY })),
             (Ask::Pending, json!({ "op": "pending" })),
@@ -1127,12 +1140,6 @@ impl Client {
         self.send_next();
     }
 
-    /// The revision that this launcher made last, while no other program
-    /// made a newer one. An undo then takes back exactly that change.
-    pub fn newest_is_mine(&self) -> Option<u64> {
-        self.made.filter(|made| *made >= self.view.rev)
-    }
-
     /// Whether an undo or a restore can go now. It cannot while another
     /// change is on its way, or while the history lacks the newest change,
     /// because it would then take back a change that the player did not
@@ -1214,7 +1221,6 @@ impl Client {
         if let Some(rev) = result.get("rev").and_then(Value::as_u64) {
             self.view.shown = self.view.shown.max(rev);
             self.view.rev = self.view.rev.max(rev);
-            self.made = Some(rev);
         }
         self.send_next();
         if !self.editing() {

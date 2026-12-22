@@ -414,6 +414,16 @@ impl Layout {
         self.listing.mods.get(*self.place.get(name)?)
     }
 
+    /// Whether the switch of the group header `line` turns the group's mods
+    /// on: it does when one of them is off.
+    pub fn turns_group_on(&self, line: &Line) -> bool {
+        let Line::Group { first, count, .. } = line else {
+            return false;
+        };
+        let mut mods = self.order.iter().skip(*first).take(*count);
+        mods.any(|name| self.row(name).is_some_and(|row| !row.enabled))
+    }
+
     /// The mod whose files kjk uses in `issue`: the one that loads last.
     pub fn winner<'a>(&self, issue: &'a Issue) -> Option<&'a str> {
         (issue.mods.iter())

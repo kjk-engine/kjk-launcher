@@ -139,10 +139,12 @@ impl Failure {
                 "You can add a .zip, .7z or .kjkmod file, or a folder.",
             ),
             Failure::WrongGame(game) => {
-                return (
-                    format!("This mod is for {}.", game_name(game)),
-                    format!("You can add it to your {} profile.", game_name(game)),
-                )
+                let then = if has_profiles(game) {
+                    format!("You can add it to your {} profile.", game_name(game))
+                } else {
+                    "kjk can only add mods for KOTOR and KOTOR II.".into()
+                };
+                return (format!("This mod is for {}.", game_name(game)), then);
             }
             Failure::Other(why) => return ("kjk cannot add this mod.".into(), why.clone()),
         };
@@ -155,7 +157,7 @@ impl Failure {
             Failure::Password | Failure::Rar(_) => {
                 Some((Remedy::ChooseFolder, "Choose folder".into()))
             }
-            Failure::WrongGame(game) => {
+            Failure::WrongGame(game) if has_profiles(game) => {
                 Some((Remedy::OtherGame, format!("Add to {}", game_name(game))))
             }
             _ => None,
@@ -163,12 +165,19 @@ impl Failure {
     }
 }
 
-/// "KOTOR" or "KOTOR II" for a game key.
+/// The name of the game with the key `game`.
 pub fn game_name(game: &str) -> &'static str {
     match game {
         "tsl" => "KOTOR II",
+        "ja" => "Jedi Academy",
         _ => "KOTOR",
     }
+}
+
+/// Whether the game with the key `game` has profiles that mods go into.
+/// Jedi Academy has none.
+pub fn has_profiles(game: &str) -> bool {
+    matches!(game, "k1" | "tsl")
 }
 
 /// The other game's key.
@@ -343,6 +352,9 @@ mod tests {
         let wrong = Failure::WrongGame("tsl".into());
         assert_eq!(wrong.lines().0, "This mod is for KOTOR II.");
         assert_eq!(wrong.remedy().unwrap().1, "Add to KOTOR II");
+        let none = Failure::WrongGame("ja".into());
+        assert_eq!(none.lines().0, "This mod is for Jedi Academy.");
+        assert_eq!(none.remedy(), None, "Jedi Academy has no profile");
     }
 
     fn found(id: &str, game: Option<&str>, version: Option<&str>) -> Inspection {

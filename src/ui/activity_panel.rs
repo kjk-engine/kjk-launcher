@@ -4,6 +4,7 @@
 //! the player's approval.
 
 use super::inspector::{pad, section_label, side_header};
+use super::mods_list::{bar_line, bordered, card_body, slot};
 use super::*;
 use crate::activity;
 use crate::service::view::{actor_name, count, HistoryLine, Listing, Mode, Plan};
@@ -157,7 +158,8 @@ impl Ready {
         if undo_session {
             let revs: Vec<u64> = session.iter().map(|line| line.rev).collect();
             let title = format!("Undo {}", count(revs.len(), "AI change"));
-            self.undo_revisions(&revs, &title, Vec::new());
+            let here = [listing.profile.clone()];
+            self.undo_revisions(&revs, &title, &here, Vec::new());
         }
     }
 
@@ -179,7 +181,7 @@ impl Ready {
         let (mut review, mut undo, mut dismiss) = (false, false, false);
         ai_box(ui, |ui| {
             banner_head(ui, &sentence);
-            banner_body(ui, |ui| {
+            card_body(ui, |ui| {
                 for line in &lines {
                     widgets::wrapped(ui, line, Text::Label, theme::INK_MUTED);
                 }
@@ -207,10 +209,8 @@ impl Ready {
     /// The changes to `profile` from while the launcher was closed that the
     /// player has not reviewed.
     pub(super) fn catch_up_in(&self, profile: &str) -> Vec<HistoryLine> {
-        (self.catch_up.iter())
-            .filter(|line| line.touches(profile))
-            .cloned()
-            .collect()
+        let profile = [profile.to_string()];
+        mod_view::unseen(&self.catch_up, &self.config.last_seen_rev, &profile)
     }
 
     /// Opens the Activity panel with the changes to `profile` from while the
@@ -228,12 +228,10 @@ impl Ready {
     /// closed. They count as seen once the undo goes, and not while the
     /// launcher still asks.
     pub(super) fn undo_catch_up(&mut self, profiles: Vec<String>) {
-        let revs: Vec<u64> = (self.catch_up.iter())
-            .filter(|line| profiles.iter().any(|profile| line.touches(profile)))
-            .map(|line| line.rev)
-            .collect();
+        let missed = mod_view::unseen(&self.catch_up, &self.config.last_seen_rev, &profiles);
+        let revs: Vec<u64> = missed.iter().map(|line| line.rev).collect();
         let title = format!("Undo {}", count(revs.len(), "change"));
-        if !self.undo_revisions(&revs, &title, profiles.clone()) {
+        if !self.undo_revisions(&revs, &title, &profiles, profiles.clone()) {
             self.mark_seen(&profiles);
             self.notice = Some(Notice::Info("These changes are taken back already.".into()));
         }
@@ -258,7 +256,10 @@ impl Ready {
     /// refusal while it still shows the same plan.
     pub(super) fn approval_answer(&mut self) {
         if let Some(answer) = self.service.take_answer(Query::Decide) {
-            self.mods.approval.problem = answer.err().map(|refusal| refusal.sentence());
+            let approval = &mut self.mods.approval;
+            let plan = (approval.shown.as_ref()).map_or("", |plan| plan.plan_id.as_str());
+            approval.problem =
+                (answer.err()).map(|refusal| activity::about_this_plan(&refusal.sentence(), plan));
         }
     }
 
@@ -286,7 +287,7 @@ impl Ready {
             if plan.waiting() {
                 let title = activity::plan_title(&plan);
                 bar_with_toggle(ui, &title, details, &mut toggle);
-                banner_body(ui, |ui| {
+                card_body(ui, |ui| {
                     let outcome = activity::plan_outcome(&plan, profile);
                     widgets::wrapped(ui, outcome, Text::Label, theme::INK_MUTED);
                     if details {
@@ -317,7 +318,7 @@ impl Ready {
                     "This plan is out of date.".to_string()
                 };
                 banner_head(ui, &title);
-                banner_body(ui, |ui| {
+                card_body(ui, |ui| {
                     let why = if plan.status == "expired" {
                         "kjk cancels a plan 24 hours after the AI made it.".to_string()
                     } else {
@@ -456,28 +457,13 @@ pub(super) fn log_line(ui: &mut egui::Ui, line: &HistoryLine, profiles: &[String
 
 /// The AI banner's box: an `AI` outline at 34% and an `AI` fill at 12%.
 fn ai_box(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: theme::SPACE_4 as i8,
-            right: theme::SPACE_4 as i8,
-            top: theme::SPACE_1 as i8,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Frame::new()
-                .fill(theme::over_ground(theme::AI, 120))
-                .stroke(egui::Stroke::new(
-                    theme::HAIRLINE,
-                    theme::over_ground(theme::AI, 340),
-                ))
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, 0.0);
-                    add(ui);
-                });
-        });
+    let (fill, stroke) = (
+        theme::over_ground(theme::AI, 120),
+        theme::over_ground(theme::AI, 340),
+    );
+    slot(ui, |ui| {
+        bordered(ui, fill, stroke, add);
+    });
 }
 
 /// The banner's first line: an AI dot and its title.
@@ -493,47 +479,20 @@ fn bar_with_toggle(ui: &mut egui::Ui, title: &str, open: bool, toggle: &mut bool
 }
 
 fn bar_line_with(ui: &mut egui::Ui, title: &str, end: Option<&str>, toggle: &mut bool) {
-    let size = egui::vec2(
-        ui.available_width(),
-        theme::ALERT_BAR - 2.0 * theme::HAIRLINE,
-    );
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(theme::SPACE_3, 0.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            widgets::dot(ui, theme::AI);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(end) = end {
-                    *toggle = widgets::text_button(ui, end).clicked();
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(widgets::text(title, Text::Body, theme::INK_BRIGHT))
-                            .truncate(),
-                    );
-                });
+    bar_line(ui, |ui| {
+        widgets::dot(ui, theme::AI);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(end) = end {
+                *toggle = widgets::text_button(ui, end).clicked();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(widgets::text(title, Text::Body, theme::INK_BRIGHT))
+                        .truncate(),
+                );
             });
-        },
-    );
-}
-
-/// The banner's text below its first line: 28 pixels in from the left, as
-/// the alert card's.
-fn banner_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 28,
-            right: theme::SPACE_3 as i8,
-            top: 2,
-            bottom: 10,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = theme::SPACE_1;
-            add(ui);
         });
+    });
 }
 
 /// A row of buttons, 10 pixels below the text above it.

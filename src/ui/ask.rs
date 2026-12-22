@@ -12,6 +12,11 @@ use serde_json::{json, Value};
 /// How many changes the undo question lists before "And N more."
 const LISTED: usize = 8;
 
+/// Why a mod is not added when the active profile is another one than the
+/// one that the launcher asked about.
+pub(super) const SWITCHED: &str =
+    "Another profile became active in the meantime, so kjk did not add the mod. Try again to add it to that profile.";
+
 /// A change that goes once the player said yes to every question about it.
 pub(super) enum Held {
     /// An edit, and the same change in the list that the window shows.
@@ -19,11 +24,15 @@ pub(super) enum Held {
     /// The commands that delete a profile, and the notice that offers Undo
     /// afterwards.
     DeleteProfile(Vec<Value>, String),
-    /// The mods of the add sheet that are not added yet.
-    Add,
-    /// A mod of the library for the active profile of another game: the
-    /// game's key and the command.
-    AddElsewhere(String, Value),
+    /// The next mods of the add sheet, for this active profile of their
+    /// game.
+    Add(Option<String>),
+    /// A mod of the library for the active profile of another game.
+    AddElsewhere {
+        game: String,
+        profile: Option<String>,
+        command: Value,
+    },
     /// An undo, a redo or a restore.
     Revert(Revert),
 }
@@ -86,9 +95,17 @@ impl Ready {
                 self.mods.deleted = Some((done, self.service.view().rev));
                 self.service.edit(Edit::Commands(commands), |_| {});
             }
-            Held::Add => self.add_next(),
-            Held::AddElsewhere(game, command) => {
-                let target = json!({ "game": game });
+            Held::Add(profile) => self.add_next(profile.as_deref()),
+            Held::AddElsewhere {
+                game,
+                profile,
+                command,
+            } => {
+                if self.service.view().active(&game) != profile.as_deref() {
+                    self.notice = Some(Notice::Warn(SWITCHED.into()));
+                    return;
+                }
+                let target = self.active_target(&game);
                 self.service.apply_query(Query::Add, target, vec![command]);
                 self.mods.added_elsewhere = Some(game);
             }
@@ -208,12 +225,19 @@ impl Ready {
     }
 
     /// Takes back the revisions `revs` in one new revision, by putting the
-    /// profiles back as they were before the oldest of them. The changes
+    /// profiles back as they were before the oldest of them. The launcher
+    /// asks first when that changes more than `profiles`. The changes
     /// from while the launcher was closed count as seen in the profiles
     /// `seen` once the undo goes. Returns false when all of `revs` are
     /// taken back already.
-    pub(super) fn undo_revisions(&mut self, revs: &[u64], title: &str, seen: Vec<String>) -> bool {
-        let plan = activity::undo_plan(&self.service.view().history, revs);
+    pub(super) fn undo_revisions(
+        &mut self,
+        revs: &[u64],
+        title: &str,
+        profiles: &[String],
+        seen: Vec<String>,
+    ) -> bool {
+        let plan = activity::undo_plan(&self.service.view().history, revs, profiles);
         let any = plan.is_some();
         if let Some(plan) = plan {
             let button = format!("Undo {}", count(plan.all.len(), "change"));
@@ -243,9 +267,9 @@ impl Ready {
             return;
         }
         let intro = format!(
-            "kjk puts the profiles of both games back as they were at revision {}. That also takes back {}:",
+            "kjk puts the profiles of both games back as they were at revision {}. That also takes back {} that you may not expect:",
             plan.to,
-            count(plan.others.len(), "other change")
+            count(plan.others.len(), "change")
         );
         self.mods.undo_ask = Some(UndoAsk {
             title: title.into(),

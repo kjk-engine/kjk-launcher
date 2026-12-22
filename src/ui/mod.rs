@@ -1068,6 +1068,9 @@ impl Ready {
     /// Moves kjk's folder to `to` on a background thread. While kjk runs it
     /// does not start, and says why.
     fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) -> Result<(), String> {
+        // The service of the launcher keeps files of kjk's folder open. It
+        // starts again by itself when the move does not start.
+        self.service.shut_down();
         if launch::kjk_running(&self.paths.versions) {
             return Err("kjk is still running. Close it, then press Move again.".into());
         }
@@ -1077,8 +1080,6 @@ impl Ready {
             return Ok(());
         };
         self.clear_error();
-        // The service keeps files of kjk's folder open.
-        self.service.shut_down();
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let worker = progress.clone();
@@ -1140,6 +1141,7 @@ impl Ready {
                 self.games = Games::Stale;
                 // The service starts again with the new folder.
                 self.service.want(None);
+                self.mods.folders.forget_move();
             }
             Err(e) => self.notice = Some(Notice::Error(e)),
         }

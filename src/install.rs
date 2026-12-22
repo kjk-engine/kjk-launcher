@@ -569,22 +569,20 @@ fn delete_folder(dir: &Path) -> io::Result<()> {
 
 /// The installed versions other than the selected one, which "Delete older
 /// versions" removes. A version unzipped by hand is never one of them.
-pub fn older(paths: &Paths, config: &Config) -> Vec<Installed> {
-    installed(paths)
-        .into_iter()
-        .filter(|version| {
-            !version.adopted && config.current.as_deref() != Some(version.tag.as_str())
-        })
+pub fn older<'a>(installed: &'a [Installed], config: &Config) -> Vec<&'a Installed> {
+    let current = config.current.as_deref();
+    (installed.iter())
+        .filter(|version| !version.adopted && current != Some(version.tag.as_str()))
         .collect()
 }
 
 /// Uninstalls every version `older` lists and returns the tags it removed.
 /// A version that is running stays, because its folder cannot be renamed.
 pub fn delete_older(paths: &Paths, config: &Config) -> Vec<String> {
-    older(paths, config)
+    older(&installed(paths), config)
         .into_iter()
         .filter(|version| delete_folder(&version.dir).is_ok())
-        .map(|version| version.tag)
+        .map(|version| version.tag.clone())
         .collect()
 }
 

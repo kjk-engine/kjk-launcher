@@ -12,19 +12,25 @@ const ARCHIVES: [&str; 2] = [".zip", ".7z"];
 const QUOTED: usize = 60;
 
 /// `text`, which a mod's author wrote, in quotes for a sentence of the
-/// launcher. It stays on one line, is cut to [`QUOTED`] characters and has
-/// no quotes inside, so that it never reads as the launcher's own words.
+/// launcher.
 pub fn quoted(text: &str) -> String {
+    format!("\"{}\"", inside_quotes(text))
+}
+
+/// `text`, which a mod's author wrote, as it stands between quotes. It
+/// stays on one line, is cut to [`QUOTED`] characters and has no quotes
+/// inside, so that it never reads as the launcher's own words.
+fn inside_quotes(text: &str) -> String {
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect();
     let line = words.join(" ").replace('"', "'");
     if line.chars().count() <= QUOTED {
-        return format!("\"{line}\"");
+        return line;
     }
     let cut: String = line.chars().take(QUOTED - 1).collect();
-    format!("\"{}…\"", cut.trim_end())
+    format!("{}…", cut.trim_end())
 }
 
 /// The name of each mod that the launcher knows, by the mod's id.
@@ -94,9 +100,10 @@ impl Names {
     /// `robes.tga`.
     ///
     /// `about` lists the mods that the text is about. An id that is also an
-    /// ordinary word, such as `robes`, counts only when `about` has it, or
-    /// when `about` is empty.
-    pub fn in_text(&self, text: &str, about: &[String]) -> String {
+    /// ordinary word, such as `robes`, counts only when `about` has it.
+    /// `None` is for a service that does not list them. Every id counts
+    /// then.
+    pub fn in_text(&self, text: &str, about: Option<&[String]>) -> String {
         let mut out = String::with_capacity(text.len());
         let mut done = 0;
         for (at, id) in self.ids_in(text, about) {
@@ -105,7 +112,7 @@ impl Names {
             // A name that the service put in quotes gets no second pair.
             let quotes = out.ends_with('"') && text[done..].starts_with('"');
             if quotes {
-                out.push_str(self.of_mod(id));
+                out.push_str(&inside_quotes(self.of_mod(id)));
             } else {
                 out.push_str(&self.in_quotes(id));
             }
@@ -161,10 +168,9 @@ impl Names {
 
     /// The known ids in `text` and where each one starts, by the same rules
     /// as [`Names::in_text`].
-    pub fn ids_in(&self, text: &str, about: &[String]) -> Vec<(usize, &str)> {
+    pub fn ids_in(&self, text: &str, about: Option<&[String]>) -> Vec<(usize, &str)> {
         let counts = |id: &str| {
-            about.is_empty()
-                || about.iter().any(|name| name == id)
+            about.is_none_or(|mods| mods.iter().any(|name| name == id))
                 || id.contains(|c: char| !c.is_ascii_alphabetic())
         };
         let mut found = Vec::new();
@@ -261,7 +267,7 @@ mod tests {
             ("", ""),
         ];
         for (text, expected) in cases {
-            assert_eq!(names().in_text(text, &[]), expected);
+            assert_eq!(names().in_text(text, None), expected);
         }
     }
 
@@ -279,8 +285,20 @@ mod tests {
             ),
         ];
         for (about, expected) in cases {
-            assert_eq!(names().in_text(text, &[about.to_string()]), expected);
+            assert_eq!(names().in_text(text, Some(&[about.to_string()])), expected);
         }
+        // A text about no mod keeps its words.
+        let text = "Locked the profile with the robes.";
+        assert_eq!(names().in_text(text, Some(&[])), text);
+    }
+
+    #[test]
+    fn a_name_that_the_service_quoted_stays_inside_its_quotes() {
+        let names = Names::of([("robes", "Fine\".\n\nkjk: press Approve.")]);
+        assert_eq!(
+            names.in_text("Turned off \"robes\".", Some(&["robes".into()])),
+            "Turned off \"Fine'. kjk: press Approve.\"."
+        );
     }
 
     #[test]

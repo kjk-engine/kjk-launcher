@@ -164,7 +164,7 @@ fn an_undo_of_changes_names_everything_else_that_it_takes_back() {
         ),
     ];
     for (lines, take_back, expected) in cases {
-        let plan = undo_plan(&history(lines), take_back);
+        let plan = undo_plan(&history(lines), take_back, &[]);
         let found = plan.map(|plan| (plan.to, revs(&plan.all), revs(&plan.others)));
         let expected = expected.map(|(to, all, others)| (to, all.to_vec(), others.to_vec()));
         assert_eq!(found, expected, "{lines:?}");
@@ -204,6 +204,45 @@ fn a_restore_asks_about_other_profiles_and_about_other_peoples_changes() {
         assert_eq!(revs(&plan.others), others, "{to}");
         assert_eq!(plan.profiles(), profiles, "{to}");
     }
+}
+
+/// One change can be in the profiles of both games, such as a restore.
+#[test]
+fn a_change_that_is_also_in_another_profile_is_asked_about() {
+    let both = ["default-tsl", "restored"];
+    let mine = [on_profiles(line(2, PERSON, "a", None), &both)];
+    assert_eq!(revs(&restore_plan(&mine, 1, "restored").others), [2]);
+    let ais = [on_profiles(line(2, C, "a", Some("mcp-1")), &both)];
+    let cases: [(&[&str], &[u64]); 2] = [(&["restored"], &[2]), (&both, &[])];
+    for (acted_on, others) in cases {
+        let acted_on: Vec<String> = acted_on.iter().map(|p| p.to_string()).collect();
+        let plan = undo_plan(&ais, &[2], &acted_on).unwrap();
+        assert_eq!(revs(&plan.others), others, "{acted_on:?}");
+    }
+}
+
+#[test]
+fn a_change_can_be_undone_by_its_notice_only_while_it_is_the_newest() {
+    type Case<'a> = (&'a [(&'a str, &'a str)], Option<u64>);
+    let cases: [Case; 4] = [
+        (&[(PERSON, "a"), (PERSON, "deleted")], Some(2)),
+        // Another change of the player, or of an AI, came after it.
+        (&[(PERSON, "a"), (PERSON, "deleted"), (PERSON, "c")], None),
+        (&[(PERSON, "a"), (C, "b")], None),
+        // kjk refused the change.
+        (&[(PERSON, "a")], None),
+    ];
+    for (lines, made) in cases {
+        assert_eq!(only_change_after(&history(lines), 1), made, "{lines:?}");
+    }
+}
+
+#[test]
+fn a_refusal_names_no_plan_by_its_id() {
+    let refusal = "The plan p-17-a1 cannot be approved, because the profile changed.";
+    let words = "This plan cannot be approved, because the profile changed.";
+    assert_eq!(about_this_plan(refusal, "p-17-a1"), words);
+    assert_eq!(about_this_plan(words, ""), words);
 }
 
 #[test]

@@ -30,8 +30,8 @@ impl Ready {
         }
         if self.service.take_restarted() {
             self.notice = Some(Notice::Warn(RESTARTED.into()));
-            self.mods.folders.forget();
         }
+        self.mods.folders.follow(self.service.starts());
         // Once the service stopped for good, Mods says so in full.
         let stopped = *self.service.state() == mod_link::State::Stopped;
         if stopped && matches!(&self.notice, Some(Notice::Warn(words)) if words == RESTARTED) {
@@ -168,7 +168,7 @@ impl Ready {
             change.profiles.clone()
         };
         for slug in profiles {
-            if self.catch_up.iter().any(|line| line.touches(&slug)) {
+            if !self.catch_up_in(&slug).is_empty() {
                 continue;
             }
             let seen = self.config.last_seen_rev.entry(slug).or_default();

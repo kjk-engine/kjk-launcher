@@ -64,7 +64,7 @@ impl Ready {
                 ("Uninstall a version", text, "Uninstall", None)
             }
             Confirm::DeleteOlder => {
-                let older = install::older(&self.paths, &self.config);
+                let older = install::older(&self.installed, &self.config);
                 let freed: u64 = older.iter().filter_map(|i| self.sizes.get(&i.dir)).sum();
                 let mut text = vec![say(format!(
                     "{} older {} deleted from this computer. This frees {}.",
@@ -198,6 +198,7 @@ impl Ready {
                 if self.config.current.as_deref() == Some(tag.as_str()) {
                     self.service.shut_down();
                 }
+                self.service.wait_for_the_end();
                 self.notice = Some(match install::remove(&self.paths, &mut self.config, &tag) {
                     Ok(()) => Notice::Info(format!("Uninstalled {}.", release_menu::title(&tag))),
                     Err(e) => Notice::Error(e),
@@ -205,6 +206,7 @@ impl Ready {
                 self.save();
             }
             Confirm::DeleteOlder => {
+                self.service.wait_for_the_end();
                 let removed = install::delete_older(&self.paths, &self.config);
                 self.notice = Some(Notice::Info(match removed.len() {
                     0 => "No version was deleted. Close kjk and try again.".to_string(),

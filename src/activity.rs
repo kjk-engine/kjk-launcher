@@ -204,20 +204,46 @@ pub fn touched_profiles(lines: &[HistoryLine]) -> Vec<String> {
 /// session: it puts the profiles back as they were before the oldest of
 /// them. A revision that is taken back already does not count, and without
 /// any other the answer is `None`. The player does not expect the other
-/// changes after that one.
-pub fn undo_plan(history: &[HistoryLine], revs: &[u64]) -> Option<RestorePlan> {
+/// changes after that one. They also do not expect that one of `revs`
+/// changed a profile that `profiles`, the profiles they act on, leaves out.
+pub fn undo_plan(
+    history: &[HistoryLine],
+    revs: &[u64],
+    profiles: &[String],
+) -> Option<RestorePlan> {
     let in_effect = play(history.iter()).in_effect();
     let first = revs.iter().filter(|rev| in_effect.contains(rev)).min()?;
-    let expected = |line: &HistoryLine| revs.contains(&line.rev);
+    let expected = |line: &HistoryLine| revs.contains(&line.rev) && line.only_among(profiles);
     Some(RestorePlan::new(history, first.saturating_sub(1), expected))
+}
+
+/// The newest revision, when it is the only one after the revision
+/// `before` and the player made it.
+pub fn only_change_after(history: &[HistoryLine], before: u64) -> Option<u64> {
+    let mut newer = history.iter().filter(|line| line.rev > before);
+    match (newer.next(), newer.next()) {
+        (Some(line), None) if !line.by_others() => Some(line.rev),
+        _ => None,
+    }
+}
+
+/// `sentence` about the plan with the id `plan`, without that id. The id,
+/// such as `p-1766130000-a1b2c3`, says nothing to a player.
+pub fn about_this_plan(sentence: &str, plan: &str) -> String {
+    if plan.is_empty() {
+        return sentence.to_string();
+    }
+    sentence
+        .replace(&format!("The plan {plan}"), "This plan")
+        .replace(&format!("the plan {plan}"), "this plan")
 }
 
 /// The restore to the revision `to` from the history of `profile`. The
 /// player expects that it takes back their own later changes to that
-/// profile, but not the changes to another profile and not the changes that
-/// someone else made.
+/// profile alone, but not a change that is also in another profile and not
+/// the changes that someone else made.
 pub fn restore_plan(history: &[HistoryLine], to: u64, profile: &str) -> RestorePlan {
-    let expected = |line: &HistoryLine| line.touches(profile) && !line.by_others();
+    let expected = |line: &HistoryLine| line.only_in(profile) && !line.by_others();
     RestorePlan::new(history, to, expected)
 }
 

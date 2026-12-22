@@ -213,6 +213,8 @@ while IFS= read -r line; do
       reply "$id" "[$(plan waiting)]" ;;
     *:pending)
       reply "$id" '[]' ;;
+    conflict:approve)
+      refuse "$id" BAD_REQUEST "The plan plan-1 cannot be approved, because the mods changed after the AI proposed it." ;;
     *:approve)
       edit "$id" ;;
     *:reject)

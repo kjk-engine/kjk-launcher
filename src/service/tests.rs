@@ -211,8 +211,6 @@ fn a_change_from_another_program_arrives_and_refreshes() {
     wait_until(&mut client, "a second refresh", |c| {
         sent(&target, r#""op":"status""#) >= 2 && settled(c) && c.view().rev == 4
     });
-    // An undo now would take back the other program's change.
-    assert_eq!(client.newest_is_mine(), None);
 }
 
 #[test]
@@ -332,20 +330,30 @@ fn a_profile_that_kjk_cannot_read_has_no_list_and_a_name_that_says_so() {
 }
 
 #[test]
-fn a_list_asked_for_before_the_player_switched_the_game_is_left_out() {
-    let (_, mut client) = listing("switch-game", "ok");
-    client.refresh();
-    client.show_game(Some("tsl"));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        client.poll();
-        let shown = client.view().listing.as_ref().map(|l| l.game.clone());
-        assert!(shown.is_none() || shown.as_deref() == Some("tsl"));
-        if shown.is_some() && settled(&client) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no list of KOTOR II");
-        std::thread::sleep(Duration::from_millis(1));
+fn an_answer_about_the_game_that_mods_showed_before_is_left_out() {
+    // In the first mode the service lists the mods of KOTOR, and in the
+    // second one it refuses that list.
+    for mode in ["ok", "damaged"] {
+        let target = stub(&format!("switch-{mode}"), mode, "0.27.0");
+        let mut client = client();
+        client.want(Some(target.clone()));
+        client.show_game(Some("k1"));
+        wait_until(&mut client, "the first refresh", settled);
+        let list = r#""game":"k1","id""#;
+        let before = sent(&target, list);
+        client.refresh();
+        client.show_game(Some("tsl"));
+        wait_until(&mut client, "the list of KOTOR II", |c| {
+            let game = c
+                .view()
+                .listing
+                .as_ref()
+                .map(|listing| listing.game.as_str());
+            assert!(matches!(game, None | Some("tsl")), "{mode}: {game:?}");
+            assert!(!c.view().list_refused, "{mode}");
+            game.is_some() && settled(c)
+        });
+        assert_eq!(sent(&target, list), before + 1, "{mode}");
     }
 }
 
@@ -421,18 +429,14 @@ fn an_undo_waits_until_the_newest_change_is_in_the_history() {
     let (_, mut client) = listing("undo", "ok");
     wait_until(&mut client, "the first refresh", settled);
     assert!(client.can_undo());
-    assert_eq!(client.newest_is_mine(), None);
     turn_off(&mut client, "k1cp");
     // A second press of Undo in the same moment must not go.
     assert!(!client.can_undo());
-    while client.newest_is_mine().is_none() {
-        assert!(!client.can_undo(), "the history lacks the change still");
-        client.poll();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(client.newest_is_mine(), Some(4));
-    wait_until(&mut client, "the history", |c| c.can_undo());
-    assert_eq!(client.view().history[0].rev, 4);
+    wait_until(&mut client, "the history", |c| {
+        let shows_it = c.view().history[0].rev == 4;
+        assert!(shows_it || !c.can_undo(), "the history lacks the change");
+        shows_it && c.can_undo()
+    });
 }
 
 #[test]

@@ -417,6 +417,7 @@ impl Ready {
                     Err(e) => Notice::Error(e),
                 });
                 self.games = Games::Stale;
+                self.service.game_folder_changed();
             }
             FolderChecked::Refused(why) => {
                 self.folder_problems.insert(game.key(), why);
