@@ -10,7 +10,8 @@ impl Ready {
     /// the whole page scrolls.
     pub(super) fn play_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(current) = self.current().cloned() else {
-            scrolling(ui, |ui| {
+            let delta = self.pending_scroll_delta;
+            scrolling(ui, "play_empty_scroll", delta, |ui| {
                 self.progress(ui);
                 self.nothing_installed(ui, ctx);
             });
@@ -25,7 +26,12 @@ impl Ready {
             self.play_top(ui, ctx, &current, report.as_ref());
             self.release_notes(ui, &current, true);
         } else {
-            scrolling(ui, |ui| {
+            let delta = if self.was_version_menu_open {
+                0.0
+            } else {
+                self.pending_scroll_delta
+            };
+            scrolling(ui, "play_page_scroll", delta, |ui| {
                 self.play_top(ui, ctx, &current, report.as_ref());
                 self.release_notes(ui, &current, false);
             });
@@ -48,18 +54,19 @@ impl Ready {
         // the room they leave and never runs under them.
         let running = self.game_running();
         let can_play = blocked.is_none() && self.job.is_none() && !running;
-        let focus = self.focus_start && can_play;
+        let focus = self.focus_start && can_play && !self.nav.prefer_update;
         let issues = self.issues();
         let (_, (play, issues)) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| self.version_menu(ui, ctx, &current.tag),
             |ui| {
-                // Play closes the launcher, which would stop a download or
-                // a move half way, so it waits for the job to end.
+                // Play closes or hides the launcher, which would stop a
+                // download or a move half way, so it waits for the job to end.
                 let label = if running { "Running" } else { "Play" };
                 let play = ui
                     .add_enabled_ui(can_play, |ui| widgets::primary_button(ui, label))
                     .inner;
+                nav::register(ui, &play, nav::Role::Landing, false);
                 if focus {
                     play.request_focus();
                 }
@@ -80,7 +87,7 @@ impl Ready {
             },
         );
         if issues {
-            self.tab = Tab::Mods;
+            self.open_tab(Tab::Mods);
         }
         if play {
             self.play(ctx);
@@ -100,6 +107,12 @@ impl Ready {
             ui.add_space(theme::SPACE_6);
         }
 
+        let ja_missing = report.is_some_and(|report| report.optional_and_missing(Game::Ja));
+        if ja_missing && !self.config.ja_notice_dismissed {
+            self.ja_missing_box(ui, ctx);
+            ui.add_space(theme::SPACE_6);
+        }
+
         if self.mods_section(ui) {
             ui.add_space(theme::SPACE_6);
         }
@@ -110,17 +123,25 @@ impl Ready {
     /// keeps it open after Play. When Steam started the launcher, the
     /// window hides until kjk exits.
     fn play(&mut self, ctx: &egui::Context) {
+        let stay_alive = self.from_steam || crate::couch::under_steam();
+        // The thread that reads the controllers ends before kjk starts, so
+        // that kjk is the only program that uses them.
+        self.stop_pad_poller();
         match launch::play(&self.paths, &mut self.config, &self.args) {
-            Ok(started) if self.from_steam => {
+            Ok(started) if stay_alive => {
                 // Steam counts the time while the launcher runs: it
                 // stays, hidden, until kjk exits. The thread below ends the
-                // launcher at once, so the mod service stops now.
+                // launcher at once, so the mod service stops now. Wayland
+                // cannot hide a window, so the window is also minimized and
+                // Play says that kjk runs.
                 self.leave();
+                self.kjk_running = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 let mut child = started.child;
                 std::thread::spawn(move || {
-                    let _ = child.wait();
-                    std::process::exit(0);
+                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
+                    std::process::exit(code);
                 });
             }
             Ok(started) if self.config.keep_open_after_play => {
@@ -130,7 +151,10 @@ impl Ready {
                 self.leave();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => self.notice = Some(Notice::Error(e)),
+            Err(e) => {
+                self.start_pad_poller(ctx);
+                self.notice = Some(Notice::Error(e));
+            }
         }
     }
 
@@ -164,13 +188,22 @@ impl Ready {
             widgets::muted(ui, "The release notes for this version are not available.");
             return;
         };
-        let height = ui.available_height() - 2.0 * theme::SPACE_4;
+        let height = (ui.available_height() - 2.0 * theme::SPACE_4).max(80.0);
+        let delta = if self.version_menu_open {
+            0.0
+        } else {
+            self.pending_scroll_delta
+        };
         widgets::panel(ui, |ui| {
             if fill {
                 egui::ScrollArea::vertical()
+                    .id_salt("play_notes_scroll")
                     .max_height(height)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| note_lines(ui, &lines));
+                    .show(ui, |ui| {
+                        nav::apply_scroll(ui, delta);
+                        note_lines(ui, &lines);
+                    });
             } else {
                 note_lines(ui, &lines);
             }
@@ -190,9 +223,11 @@ impl Ready {
             );
             ui.add_space(theme::SPACE_2);
             widgets::wrapped_mono(ui, &program.display().to_string(), theme::INK);
-            ui.add_space(theme::SPACE_3);
-            if widgets::compact_button(ui, "Open its folder").clicked() {
-                launch::open_folder(&crate::own::folder_of(program));
+            if !self.gamescope {
+                ui.add_space(theme::SPACE_3);
+                if widgets::compact_button(ui, "Open its folder").clicked() {
+                    launch::open_folder(&crate::own::folder_of(program));
+                }
             }
         });
     }
@@ -226,11 +261,9 @@ impl Ready {
             return;
         }
         let Some(report) = report else { return };
-        let can_collapse = kjk_report::all_ready(report) && !kjk_report::any_refused(report);
+        let can_collapse = kjk_report::all_ready(report);
         if can_collapse && !self.show_details {
-            let ja_missing = report.is_optional(Game::Ja)
-                && !matches!(report.status(Game::Ja), Some(GameStatus::Found { .. }));
-            let label = if ja_missing {
+            let label = if report.optional_and_missing(Game::Ja) {
                 "Ready to play (Classic KOTOR)"
             } else {
                 "Ready to play"
@@ -268,7 +301,9 @@ impl Ready {
         for game in Game::ALL {
             widgets::hairline(ui);
             let status = report.status(game).cloned().unwrap_or(GameStatus::Missing);
-            self.game_row(ui, game, &status, report.is_optional(game));
+            ui.push_id(("game", game.key()), |ui| {
+                self.game_row(ui, game, &status, report.is_optional(game));
+            });
         }
         widgets::hairline(ui);
     }
@@ -290,15 +325,11 @@ impl Ready {
         };
         let checking = self.folder_check.as_ref().map(|check| check.game);
         let (mut pick, mut typed) = (false, false);
-        let title = if optional {
-            format!("{} (Optional)", game.name())
-        } else {
-            game.name().to_string()
-        };
+        let couch = self.couch;
         widgets::row(
             ui,
             |ui| {
-                ui.label(widgets::text(title, Text::Heading, theme::INK));
+                ui.label(widgets::text(game.name(), Text::Heading, theme::INK));
                 match status {
                     GameStatus::Found { path, .. } | GameStatus::Refused { path, .. } => {
                         widgets::wrapped_mono(ui, &path.display().to_string(), theme::INK_MUTED);
@@ -314,7 +345,7 @@ impl Ready {
                 }
             },
             |ui| {
-                (pick, typed) = folder_buttons(ui, label, checking.is_none());
+                (pick, typed) = folder_buttons(ui, label, checking.is_none(), couch);
                 ui.add_space(theme::SPACE_4);
                 if checking == Some(game) {
                     ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
@@ -406,7 +437,7 @@ impl Ready {
             theme::INK,
         ));
         ui.label(widgets::text(
-            "kjk needs your own copies of KOTOR, KOTOR II and Jedi Academy. It finds them the first time it starts.",
+            "kjk needs your own copies of KOTOR and KOTOR II. From kjk 0.26 on, Jedi Academy is optional and adds real-time combat. kjk finds the games the first time it starts.",
             Text::Body,
             theme::INK_MUTED,
         ));
@@ -423,6 +454,7 @@ impl Ready {
                 ui.horizontal(|ui| {
                     let label = format!("Install {}", release_menu::title(&release.tag_name));
                     let install = widgets::primary_button(ui, &label);
+                    nav::register(ui, &install, nav::Role::Landing, false);
                     if self.focus_start {
                         install.request_focus();
                     }
@@ -460,19 +492,28 @@ impl Ready {
         let mut show_all = false;
         let mut add = false;
         let busy = self.job.is_some();
-        // A click, or Enter or Space while the title has the focus, opens
-        // and closes the menu.
-        let open = std::mem::take(&mut self.open_menu)
-            .then_some(egui::SetOpenCommand::Bool(true))
-            .or(button.clicked().then_some(egui::SetOpenCommand::Toggle));
-        widgets::menu(&button)
+        let toggle_requested = std::mem::take(&mut self.toggle_version_menu);
+        let close_requested = std::mem::take(&mut self.close_version_menu);
+        // A click, Enter/Space while focused, or Y on a controller toggles the menu;
+        // B closes it immediately on the same frame without focus flicker.
+        let open = close_requested
+            .then_some(egui::SetOpenCommand::Bool(false))
+            .or_else(|| {
+                std::mem::take(&mut self.open_menu).then_some(egui::SetOpenCommand::Bool(true))
+            })
+            .or((button.clicked() || toggle_requested).then_some(egui::SetOpenCommand::Toggle));
+        let was_open = self.was_version_menu_open;
+        let menu_scroll_delta = self.pending_scroll_delta;
+        let shown = widgets::menu(&button)
             .open_memory(open)
             .width(theme::MENU_WIDTH)
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical()
+                    .id_salt("version_menu_scroll")
                     .max_height(theme::MENU_HEIGHT)
                     .show(ui, |ui| {
+                        nav::apply_scroll(ui, menu_scroll_delta);
                         for (label, rows) in [
                             ("Your builds", &menu.own),
                             ("Releases", &menu.releases),
@@ -500,19 +541,28 @@ impl Ready {
                                 // A second install cannot start during a job.
                                 let enabled =
                                     !busy || row.state != release_menu::State::NotInstalled;
-                                let clicked = ui
-                                    .add_enabled_ui(enabled, |ui| {
-                                        widgets::menu_row(
-                                            ui,
-                                            release_menu::shown_tag(&row.tag),
-                                            Text::Mono,
-                                            state,
-                                        )
+                                let resp = ui
+                                    .push_id(("vmenu", &row.tag), |ui| {
+                                        ui.add_enabled_ui(enabled, |ui| {
+                                            widgets::menu_row(
+                                                ui,
+                                                release_menu::shown_tag(&row.tag),
+                                                Text::Mono,
+                                                state,
+                                            )
+                                        })
+                                        .inner
                                     })
-                                    .inner
-                                    .clicked();
-                                if clicked {
+                                    .inner;
+                                if row.state == release_menu::State::Selected {
+                                    nav::register(ui, &resp, nav::Role::SelectedMenuRow, false);
+                                    if !was_open {
+                                        resp.request_focus();
+                                    }
+                                }
+                                if resp.clicked() {
                                     picked = Some(row.clone());
+                                    ui.close();
                                 }
                             }
                             ui.add_space(theme::SPACE_2);
@@ -521,11 +571,22 @@ impl Ready {
                 widgets::hairline(ui);
                 if widgets::menu_row(ui, "Add your own build", Text::Body, "").clicked() {
                     add = true;
+                    ui.close();
                 }
                 if widgets::menu_row(ui, "Show all versions", Text::Body, "").clicked() {
                     show_all = true;
+                    ui.close();
                 }
             });
+        if let Some(inner) = shown {
+            self.version_menu_open = true;
+            // Trap focus and clicks inside the popup so hidden offer-box
+            // buttons behind it cannot be focused or activated blindly.
+            ctx.memory_mut(|m| m.set_modal_layer(inner.response.layer_id));
+            nav::set_active_layer(ctx, inner.response.layer_id);
+        } else if was_open && !show_all && !add {
+            self.nav.return_focus = Some(button.id);
+        }
         if show_all {
             self.open_page(settings::Page::Versions);
         }
@@ -559,7 +620,8 @@ impl Ready {
             ));
             ui.add_space(theme::SPACE_3);
             ui.horizontal(|ui| {
-                if !offer.html_url.is_empty()
+                if !self.gamescope
+                    && !offer.html_url.is_empty()
                     && widgets::secondary_button(ui, "Release notes").clicked()
                 {
                     ctx.open_url(egui::OpenUrl::new_tab(&offer.html_url));
@@ -573,19 +635,66 @@ impl Ready {
                         widgets::secondary_button(ui, "Update")
                     })
                     .inner;
+                nav::register(ui, &update, nav::Role::UpdateOffer, false);
+                if self.focus_start && self.nav.prefer_update && self.job.is_none() {
+                    update.request_focus();
+                }
                 if update.clicked() {
                     self.start_install(ctx, offer.clone(), true);
                 }
             });
         });
     }
+
+    /// The notice that kjk did not find Jedi Academy, shown when the
+    /// selected kjk version can play without it. Without this notice, a
+    /// player whose Jedi Academy is in a folder kjk does not look in would
+    /// play Classic KOTOR without knowing why real-time combat is missing.
+    fn ja_missing_box(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let checking = self.folder_check.is_some();
+        let problem = self.folder_problems.get(Game::Ja.key()).cloned();
+        widgets::panel(ui, |ui| {
+            widgets::status(ui, Status::Warn, "Jedi Academy not found");
+            ui.add_space(theme::SPACE_2);
+            ui.label(widgets::text(
+                "kjk needs Jedi Academy for real-time combat. Without it, kjk plays in Classic KOTOR mode. If Jedi Academy is installed, choose its folder.",
+                Text::Body,
+                theme::INK_MUTED,
+            ));
+            if let Some(problem) = problem {
+                ui.label(widgets::text(problem, Text::Body, theme::ERROR));
+            }
+            ui.add_space(theme::SPACE_3);
+            ui.horizontal(|ui| {
+                let choose = ui
+                    .add_enabled_ui(!checking, |ui| {
+                        widgets::secondary_button(ui, "Choose folder")
+                    })
+                    .inner;
+                if choose.clicked() {
+                    self.choose_game_folder(ctx, Game::Ja);
+                }
+                if widgets::secondary_button(ui, "Dismiss").clicked() {
+                    self.config.ja_notice_dismissed = true;
+                    self.save();
+                }
+                if checking {
+                    ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
+                }
+            });
+        });
+    }
 }
 
-/// The whole page in a scroll area.
-fn scrolling(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+/// The whole page in a scroll area, applying right-stick `scroll_delta`.
+fn scrolling(ui: &mut egui::Ui, salt: &str, scroll_delta: f32, add: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
+        .id_salt(salt)
         .auto_shrink([false, false])
-        .show(ui, add);
+        .show(ui, |ui| {
+            nav::apply_scroll(ui, scroll_delta);
+            add(ui);
+        });
 }
 
 /// Release notes: headings in the heading style, the rest in the body style.

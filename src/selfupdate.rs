@@ -102,29 +102,43 @@ pub fn clean(home: &Path) {
     }
 }
 
-/// Starts the new launcher and returns; the caller then exits.
-pub fn restart(home: &Path) -> Result<(), String> {
+/// Starts the new launcher with the same CLI arguments (`args`). When
+/// running under Steam, waits for the new launcher process to exit and
+/// returns its child handle so Steam keeps tracking the session.
+pub fn restart(home: &Path, args: &[String]) -> Result<std::process::Child, String> {
+    let wait_mac = crate::couch::under_steam();
     let mut command = if cfg!(target_os = "macos") {
         let mut open = Command::new("open");
+        if wait_mac {
+            open.arg("-W");
+        }
         open.arg("-n").arg(home.join("kjk launcher.app"));
+        if !args.is_empty() {
+            open.arg("--args").args(args);
+        }
         open
     } else if cfg!(windows) {
-        Command::new(home.join("kjk-launcher.exe"))
+        let mut cmd = Command::new(home.join("kjk-launcher.exe"));
+        cmd.args(args);
+        cmd
     } else {
-        Command::new(home.join("kjk-launcher"))
+        let mut cmd = Command::new(home.join("kjk-launcher"));
+        cmd.args(args);
+        cmd
     };
     command
         .spawn()
-        .map(drop)
         .map_err(|e| format!("could not start the new launcher: {e}"))
 }
 
-/// Downloads `release` into `<home>/.update`, swaps it in, and starts it.
+/// Downloads `release` into `<home>/.update`, swaps it in, and starts it
+/// with `args`.
 pub fn update(
     release: &Release,
     downloads: &Path,
     progress: &crate::install::Progress,
-) -> Result<(), String> {
+    args: &[String],
+) -> Result<std::process::Child, String> {
     let home = home().ok_or("could not tell where the launcher is")?;
     let staged = home.join(".update");
     if staged.exists() {
@@ -132,7 +146,7 @@ pub fn update(
     }
     let done = crate::install::fetch_package(release, downloads, &staged, progress)
         .and_then(|()| swap(&home, &staged))
-        .and_then(|()| restart(&home));
+        .and_then(|()| restart(&home, args));
     let _ = fs::remove_dir_all(&staged);
     done
 }

@@ -103,7 +103,7 @@ fn profile_names(entry: &LibraryEntry, view: &View) -> String {
 impl Ready {
     pub(super) fn open_pane(&mut self, pane: Pane) {
         self.mods.pane = Some(pane);
-        self.tab = Tab::Mods;
+        self.open_tab(Tab::Mods);
     }
 
     /// The open full-pane view.
@@ -150,6 +150,7 @@ impl Ready {
         let rows = &self.mods.library.shown.rows;
         let mut picked: Option<(String, RowAction)> = None;
         let mut delete: Option<LibraryEntry> = None;
+        let scroll = self.pending_scroll_delta;
         pad_to(ui, 0.0, |ui| {
             if rows.is_empty() {
                 let shown = &self.mods.library.shown;
@@ -162,7 +163,7 @@ impl Ready {
                     cell(ui, words, Text::Label, theme::INK_FAINT, width);
                 }
             });
-            table_rows(ui, "library", rows.len(), |ui, at| {
+            table_rows(ui, "library", rows.len(), scroll, |ui, at| {
                 let entry = &library[rows[at]];
                 cell(ui, entry.name(), Text::Body, theme::INK, widths[0]);
                 let facts = [
@@ -297,12 +298,13 @@ impl Ready {
             .filter(|line| line.touches(&listing.profile))
             .collect();
         let mut restore = None;
+        let scroll = self.pending_scroll_delta;
         pad_to(ui, 0.0, |ui| {
             if lines.is_empty() {
                 widgets::muted(ui, "Nobody changed this profile yet.");
                 return;
             }
-            table_rows(ui, "history", lines.len(), |ui, at| {
+            table_rows(ui, "history", lines.len(), scroll, |ui, at| {
                 let line = lines[at];
                 cell(
                     ui,
@@ -382,12 +384,14 @@ fn no_rows(total: usize, unused: bool, search: &str) -> &'static str {
 }
 
 /// The rows of a table in the room that is left. It draws only the rows in
-/// view. `add` draws the row at a place. The table reaches the right edge of
+/// view. `scroll` is how far the right stick scrolls it in this frame.
+/// `add` draws the row at a place. The table reaches the right edge of
 /// the window, so that its scroll bar does not cover the ends of the rows.
 fn table_rows(
     ui: &mut egui::Ui,
     id: &str,
     total: usize,
+    scroll: f32,
     mut add: impl FnMut(&mut egui::Ui, usize),
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -395,6 +399,7 @@ fn table_rows(
         .id_salt(id)
         .auto_shrink([false, false])
         .show_rows(ui, theme::ROW, total, |ui, range| {
+            nav::apply_scroll(ui, scroll);
             for at in range {
                 table_row(ui, false, |ui| add(ui, at));
             }

@@ -1,27 +1,63 @@
-//! The launcher's command line. `kjk-launcher [-- args]` opens the window,
-//! and the args (after `--`, or all of them) go to kjk when Play starts it.
-//! `kjk-launcher --play ...` starts the selected version at once, for
-//! Steam's launch options, and ignores what follows.
+//! The launcher's command line.
+//! - `kjk-launcher [--couch|--gamepad|--big-picture|--desktop] [-- args]`
+//!   opens the window; launcher flags before `--` are consumed and never
+//!   passed through to kjk.
+//! - `kjk-launcher --play ...` starts the selected version at once, for
+//!   Steam's launch options, and ignores what follows.
 
 use std::path::Path;
 
 #[derive(Debug, PartialEq)]
 pub enum Mode {
-    /// Args for kjk (after "--", or all of them, as in 0.1.0).
+    /// Args for kjk (after "--", or all non-launcher args, as in 0.1.0).
     Window { pass: Vec<String> },
     /// "--play" seen; everything after it is ignored.
     Play,
 }
 
-pub fn parse(args: &[String]) -> Mode {
-    if args.iter().any(|a| a == "--play") {
-        return Mode::Play;
+#[derive(Debug, PartialEq)]
+pub struct Parsed {
+    pub mode: Mode,
+    /// Explicit Couch Mode override from `--couch`/`--gamepad`/`--big-picture`
+    /// (`Some(true)`) or `--desktop` (`Some(false)`).
+    pub couch: Option<bool>,
+}
+
+pub fn parse(args: &[String]) -> Parsed {
+    let mut couch = None;
+    let mut rest = Vec::new();
+    let mut after_sep = false;
+    let mut play = false;
+    let mut seen_sep = false;
+
+    for arg in args {
+        if after_sep {
+            rest.push(arg.clone());
+            continue;
+        }
+        match arg.as_str() {
+            "--" => {
+                after_sep = true;
+                seen_sep = true;
+                // Args before `--` were not meant for kjk when `--` is used.
+                rest.clear();
+            }
+            "--couch" | "--gamepad" | "--big-picture" => couch = Some(true),
+            "--desktop" => couch = Some(false),
+            "--play" => {
+                play = true;
+                break;
+            }
+            _ => rest.push(arg.clone()),
+        }
     }
-    let pass = match args.iter().position(|a| a == "--") {
-        Some(at) => args[at + 1..].to_vec(),
-        None => args.to_vec(),
+
+    let mode = if play && !seen_sep {
+        Mode::Play
+    } else {
+        Mode::Window { pass: rest }
     };
-    Mode::Window { pass }
+    Parsed { mode, couch }
 }
 
 /// The line for Steam's launch options, for this computer.
@@ -33,19 +69,57 @@ pub fn steam_line(launcher: &Path) -> String {
 mod tests {
     use super::*;
 
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| a.to_string()).collect()
+    }
+
     #[test]
-    fn parses_modes() {
-        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse(&s(&[])), Mode::Window { pass: vec![] });
+    fn parses_modes_and_strips_launcher_flags() {
         assert_eq!(
-            parse(&s(&["--", "--mute"])),
-            Mode::Window {
-                pass: s(&["--mute"])
+            parse(&s(&[])),
+            Parsed {
+                mode: Mode::Window { pass: vec![] },
+                couch: None,
+            }
+        );
+        assert_eq!(
+            parse(&s(&["--couch"])),
+            Parsed {
+                mode: Mode::Window { pass: vec![] },
+                couch: Some(true),
+            }
+        );
+        assert_eq!(
+            parse(&s(&["--gamepad", "--", "--mute"])),
+            Parsed {
+                mode: Mode::Window {
+                    pass: s(&["--mute"]),
+                },
+                couch: Some(true),
+            }
+        );
+        assert_eq!(
+            parse(&s(&["--desktop", "--mute"])),
+            Parsed {
+                mode: Mode::Window {
+                    pass: s(&["--mute"]),
+                },
+                couch: Some(false),
             }
         );
         assert_eq!(
             parse(&s(&["--play", "C:\\Steam\\swkotor.exe", "-x"])),
-            Mode::Play
+            Parsed {
+                mode: Mode::Play,
+                couch: None,
+            }
+        );
+        assert_eq!(
+            parse(&s(&["--couch", "--play", "swkotor.exe"])),
+            Parsed {
+                mode: Mode::Play,
+                couch: Some(true),
+            }
         );
     }
 

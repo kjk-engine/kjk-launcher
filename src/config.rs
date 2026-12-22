@@ -53,6 +53,10 @@ pub struct Config {
     pub mods_folded: BTreeMap<String, BTreeSet<String>>,
     /// Whether the player left the Mods inspector open. It starts open.
     pub mods_inspector: Option<bool>,
+    /// The player dismissed the notice that kjk did not find Jedi Academy.
+    pub ja_notice_dismissed: bool,
+    /// Fullscreen 10-foot Couch / Big Picture mode (`auto`, `on`, `off`).
+    pub couch_mode: crate::couch::CouchMode,
 }
 
 impl Default for Config {
@@ -74,6 +78,8 @@ impl Default for Config {
             mods_game: None,
             mods_folded: BTreeMap::new(),
             mods_inspector: None,
+            ja_notice_dismissed: false,
+            couch_mode: crate::couch::CouchMode::Auto,
         }
     }
 }

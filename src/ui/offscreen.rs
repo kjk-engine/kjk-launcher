@@ -142,7 +142,7 @@ fn open() -> Harness<'static, App> {
         .with_size(shot::window_size().unwrap_or(theme::WINDOW))
         .with_pixels_per_point(2.0)
         .wgpu()
-        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None));
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None, None));
     run_for(&mut harness, Duration::from_secs(3));
     harness
 }

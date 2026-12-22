@@ -349,7 +349,7 @@ impl Ready {
             return;
         }
         let game = self.mods_game().key();
-        self.tab = Tab::Mods;
+        self.open_tab(Tab::Mods);
         if let Some(sheet) = &mut self.mods.sheet {
             let more = files.into_iter().map(|file| Item::new(file, game));
             sheet.items.extend(more);
@@ -686,7 +686,7 @@ impl Ready {
         if !self.service.is_ready() {
             // Mods says why no mod can be added now.
             if !dropped.is_empty() {
-                self.tab = Tab::Mods;
+                self.open_tab(Tab::Mods);
             }
             return;
         }

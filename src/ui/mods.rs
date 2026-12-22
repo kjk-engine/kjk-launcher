@@ -247,7 +247,7 @@ impl Ready {
                     let field = egui::TextEdit::singleline(name)
                         .char_limit(NAME_MAX)
                         .desired_width(f32::INFINITY);
-                    let field = widgets::add(ui, field);
+                    let field = widgets::add_text_edit(ui, field);
                     if first {
                         field.request_focus();
                     }
@@ -440,9 +440,13 @@ impl Ready {
     fn play_from_mods(&mut self, ctx: &egui::Context, game: Game) {
         let direct = self.service.has("play_game").then_some(game);
         let args = game_args(&self.args, direct);
+        self.stop_pad_poller();
         match launch::play(&self.paths, &mut self.config, &args) {
             Ok(started) => self.watch_game(ctx, started.child),
-            Err(e) => self.notice = Some(Notice::Error(e)),
+            Err(e) => {
+                self.start_pad_poller(ctx);
+                self.notice = Some(Notice::Error(e));
+            }
         }
     }
 

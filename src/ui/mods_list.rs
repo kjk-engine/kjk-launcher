@@ -776,7 +776,9 @@ impl Ready {
         }
         let mut events = Vec::new();
         let total = frame.layout.lines.lines.len();
+        let scroll = self.pending_scroll_delta;
         let output = area.show_rows(ui, theme::MOD_ROW, total, |ui, range| {
+            nav::apply_scroll(ui, scroll);
             let first = range.start;
             for at in range {
                 let rect = row_rect(ui);
@@ -1244,7 +1246,7 @@ impl Ready {
 
     /// Whether something over the Mods tab takes the keys: a dialog, a
     /// right-click menu or the menu of a button.
-    fn keys_taken(&self) -> bool {
+    pub(super) fn keys_taken(&self) -> bool {
         self.dialog_over() || self.mods.menu.is_some() || self.mods.popup_open
     }
 

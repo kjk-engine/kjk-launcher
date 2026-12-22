@@ -194,7 +194,7 @@ impl Ready {
 
     /// Opens Mods with the mods of `game`, and remembers the game.
     pub(super) fn show_mods_of(&mut self, game: Game) {
-        self.tab = Tab::Mods;
+        self.open_tab(Tab::Mods);
         self.config.mods_game = Some(game.key().to_string());
         self.save();
     }
@@ -202,7 +202,9 @@ impl Ready {
     /// Whether kjk runs: the game that Play started, or a kjk that the
     /// service says runs.
     pub(super) fn game_running(&self) -> bool {
-        self.playing.is_some() || (self.service.is_ready() && self.service.view().running)
+        self.kjk_running
+            || self.playing.is_some()
+            || (self.service.is_ready() && self.service.view().running)
     }
 
     /// While a kjk that started elsewhere runs, asks the service every few
@@ -239,20 +241,21 @@ impl Ready {
     }
 
     /// Notices that the game Play started has ended.
-    pub(super) fn poll_game(&mut self) {
+    pub(super) fn poll_game(&mut self, ctx: &egui::Context) {
         let ended = self
             .playing
             .as_ref()
             .is_some_and(|rx| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         if ended {
             self.playing = None;
+            self.start_pad_poller(ctx);
             self.service.refresh();
         }
     }
 
     /// The Settings page `page`, opened, and remembered for next time.
     pub(super) fn open_page(&mut self, page: settings::Page) {
-        self.tab = Tab::Settings;
+        self.open_tab(Tab::Settings);
         if self.page != page {
             self.page = page;
             self.config.settings_page = Some(page.key());

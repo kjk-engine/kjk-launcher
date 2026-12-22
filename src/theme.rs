@@ -146,6 +146,14 @@ pub const SIGN: f32 = 8.0;
 /// The width of the left bar of a row that conflicts with the selected mod
 /// or that changed a moment ago.
 pub const ROW_BAR: f32 = 2.0;
+/// The height of the controller hint bar under the footer.
+pub const HINT_ROW: f32 = 28.0;
+/// Face button badge diameter and painter stroke width for PlayStation shapes.
+pub const GLYPH_SIZE: f32 = 18.0;
+pub const GLYPH_STROKE: f32 = 1.5;
+/// Bumper / stick badge dimensions (`LB`, `RB`, `L1`, `R1`, `RS`).
+pub const BUMPER_WIDTH: f32 = 28.0;
+pub const BUMPER_HEIGHT: f32 = 18.0;
 
 /// A dialog's widest content.
 pub const DIALOG_WIDTH: f32 = 440.0;

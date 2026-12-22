@@ -1,6 +1,6 @@
 [package]
 name = "kjk-launcher"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Launcher for kjk that checks GitHub for new releases and installs them only when asked"
 license = "MIT"
@@ -21,6 +21,7 @@ chrono = "0.4.45"
 dirs = "7.0.0"
 eframe = "0.37.0"
 flate2 = "1.1.11"
+gilrs = "0.11.2"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 rfd = "0.18.0"
 semver = "1.0.28"
@@ -46,3 +47,11 @@ opt-level = 3
 lto = "thin"
 strip = true
 codegen-units = 4
+
+# Patched copies from kjk (`third_party/README.md`): fixes Windows 11 WGI
+# NonRoamableId() failures, WGI thread panics, unfocused stick slams, hot-plug
+# races, Switch Pro force-feedback hangs, macOS D-pad usages, and honours
+# SDL_GAMECONTROLLER_IGNORE_DEVICES / ALLOW_STEAM_VIRTUAL_GAMEPAD on Steam Deck.
+[patch.crates-io]
+gilrs = { path = "third_party/gilrs" }
+gilrs-core = { path = "third_party/gilrs-core" }
