@@ -1,0 +1,215 @@
+//! Pictures of the launcher without a window. The ignored test below draws
+//! the whole launcher into memory, plays a script of clicks and keys on it,
+//! and saves pictures. It reads the same environment variables as a real
+//! launcher (see `shot.rs`), so a script can pick the tab and the folders.
+//!
+//! `KJK_LAUNCHER_STEPS=<file>` names the script and `KJK_LAUNCHER_PICTURES`
+//! names the folder for the pictures. Run it with:
+//!
+//! `cargo test --lib -- --ignored --exact ui::offscreen::plays_a_script`
+//!
+//! Each line of the script is one step. A line that starts with `#` is
+//! skipped. The steps are:
+//!
+//! - `shot <name>` saves the picture `<name>.png`.
+//! - `click <words>` and `rclick <words>` click the control with that label.
+//!   `click <words> @2` clicks the second one, from the top.
+//! - `at <x> <y>` clicks a place in the window, and `rat <x> <y>` right-clicks
+//!   it.
+//! - `hover <words>` moves the pointer over a control, and `leave` moves it
+//!   away.
+//! - `key <key>` presses a key, written as in `KJK_LAUNCHER_KEYS`.
+//! - `type <text>` types into the field with the keyboard focus.
+//! - `drop <path>` drops a file or a folder on the window.
+//! - `scroll <points>` turns the wheel at the pointer.
+//! - `size <width>x<height>` changes the window's size.
+//! - `wait <seconds>` lets the launcher run that long.
+//! - `see <words>` and `gone <words>` fail unless a label has, or no label
+//!   has, those words.
+//! - `sh <command>` runs a shell command and waits for it to end.
+//! - `tree` prints every label in the window.
+//!
+//! A script must not click a button that opens the system's file dialog,
+//! because that dialog is a real window.
+
+use super::*;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::Harness;
+use std::time::Instant;
+
+/// How long the launcher runs after each step, so that a reply of the mod
+/// service and a fade are done.
+const SETTLE: Duration = Duration::from_millis(700);
+const FRAME: Duration = Duration::from_millis(16);
+
+/// A file or a folder that a script drops on the window.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Runs the launcher for `time`.
+fn run_for(harness: &mut Harness<'_, App>, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        harness.step();
+        std::thread::sleep(FRAME);
+    }
+}
+
+/// The words of each visible label, with the middle of its control and
+/// whether it can be clicked, from the top.
+fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, bool)> {
+    let window = harness.ctx.content_rect();
+    let mut found: Vec<(String, egui::Pos2, bool)> = harness
+        .query_all(egui_kittest::kittest::by().recursive(true))
+        .filter_map(|node| {
+            let inner = node.accesskit_node();
+            let words = inner.label().or(inner.value())?.trim().to_string();
+            let rect = node.rect();
+            let clicks = inner.data().supports_action(egui::accesskit::Action::Click);
+            (!words.is_empty() && window.intersects(rect)).then_some((words, rect.center(), clicks))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+    found
+}
+
+/// The place of the control a step names: a label with exactly those words,
+/// or else one that contains them. Controls that take clicks come first.
+fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
+    let (words, nth) = match target.rsplit_once(" @") {
+        Some((words, n)) if n.parse::<usize>().is_ok() => (words, n.parse().unwrap_or(1)),
+        _ => (target, 1),
+    };
+    let all = labels(harness);
+    for (exact, needs_click) in [(true, true), (true, false), (false, true), (false, false)] {
+        let named = |label: &str| {
+            if exact {
+                label == words
+            } else {
+                label.contains(words)
+            }
+        };
+        let mut hits =
+            (all.iter()).filter(|(label, _, clicks)| named(label) && (*clicks || !needs_click));
+        if let Some((_, at, _)) = hits.nth(nth - 1) {
+            return *at;
+        }
+    }
+    let seen: Vec<&str> = all.iter().map(|(label, ..)| label.as_str()).collect();
+    panic!("nothing on screen is labelled {target:?}. On screen: {seen:#?}");
+}
+
+fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
+fn pair(rest: &str, between: char) -> egui::Vec2 {
+    let (a, b) = rest.split_once(between).expect("two numbers");
+    let number = |text: &str| text.trim().parse().expect("a number");
+    egui::vec2(number(a), number(b))
+}
+
+fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) {
+    use egui::PointerButton::{Primary, Secondary};
+    let (step, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let rest = rest.trim();
+    match step {
+        "shot" => {
+            let to = pictures.join(format!("{rest}.png"));
+            let picture = harness.render().expect("the picture is drawn");
+            picture.save(&to).expect("the picture is saved");
+            eprintln!("saved {}", to.display());
+            return;
+        }
+        "click" => click(harness, find(harness, rest), Primary),
+        "rclick" => click(harness, find(harness, rest), Secondary),
+        "at" => click(harness, pair(rest, ' ').to_pos2(), Primary),
+        "rat" => click(harness, pair(rest, ' ').to_pos2(), Secondary),
+        "hover" => harness.hover_at(find(harness, rest)),
+        "leave" => harness.remove_cursor(),
+        "key" => {
+            let (key, modifiers) = shot::key(rest).expect("a key");
+            harness.key_press_modifiers(modifiers, key);
+        }
+        "type" => harness.event(egui::Event::Text(rest.to_string())),
+        "drop" => {
+            let file = Arc::new(Dropped(PathBuf::from(rest)));
+            harness.input_mut().dropped_files.push(file);
+        }
+        "scroll" => harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -rest.parse::<f32>().expect("a number")),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }),
+        "size" => {
+            harness.set_size(pair(rest, 'x'));
+        }
+        "wait" => {
+            let seconds = rest.parse().expect("seconds");
+            run_for(harness, Duration::from_secs_f32(seconds));
+            return;
+        }
+        "see" | "gone" => {
+            let there = labels(harness)
+                .iter()
+                .any(|(label, ..)| label.contains(rest));
+            assert_eq!(there, step == "see", "{line}: {:#?}", labels(harness));
+            return;
+        }
+        "sh" => {
+            let status = std::process::Command::new("sh").args(["-c", rest]).status();
+            assert!(status.is_ok_and(|s| s.success()), "{line} failed");
+        }
+        "tree" => {
+            for (label, at, clicks) in labels(harness) {
+                let mark = if clicks { "*" } else { " " };
+                eprintln!("{mark} {:>4.0} {:>4.0}  {label}", at.x, at.y);
+            }
+            return;
+        }
+        _ => panic!("{step} is not a step"),
+    }
+    run_for(harness, SETTLE);
+}
+
+#[test]
+#[ignore = "needs KJK_LAUNCHER_STEPS, see the top of this file"]
+fn plays_a_script() {
+    let script = std::env::var("KJK_LAUNCHER_STEPS").expect("KJK_LAUNCHER_STEPS names a script");
+    let script = std::fs::read_to_string(script).expect("the script can be read");
+    let pictures = std::env::var_os("KJK_LAUNCHER_PICTURES").expect("a folder for the pictures");
+    let pictures = PathBuf::from(pictures);
+    let mut harness = Harness::builder()
+        .with_size(shot::window_size().unwrap_or(theme::WINDOW))
+        .with_pixels_per_point(2.0)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None));
+    run_for(&mut harness, Duration::from_secs(3));
+    for line in script.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        play(&mut harness, line, &pictures);
+    }
+}

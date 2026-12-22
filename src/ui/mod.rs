@@ -11,6 +11,8 @@ mod lighting;
 mod mod_service;
 mod mods;
 mod mods_list;
+#[cfg(test)]
+mod offscreen;
 mod panes;
 mod play;
 mod settings;

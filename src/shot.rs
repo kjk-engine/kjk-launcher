@@ -155,7 +155,7 @@ fn save(ctx: &egui::Context, to: PathBuf, close: bool) {
 
 /// A key of `KJK_LAUNCHER_KEYS`: tab, up, down, left, right, enter, space,
 /// escape or a letter, with any of `shift+`, `alt+` and `cmd+` before it.
-fn key(name: &str) -> Option<(egui::Key, egui::Modifiers)> {
+pub(crate) fn key(name: &str) -> Option<(egui::Key, egui::Modifiers)> {
     use egui::Key;
     let mut modifiers = egui::Modifiers::NONE;
     let mut name = name;
