@@ -353,8 +353,6 @@ pub struct Layout {
     pub lines: Lines,
     /// The mods' names in load order.
     pub order: Vec<String>,
-    /// How many mods the tab Issues shows without another filter.
-    pub flagged: usize,
     /// The issues in the order of [`alert_order`].
     pub alerts: Vec<usize>,
     /// The keys of the library mods that the profile uses.
@@ -380,9 +378,6 @@ impl Layout {
         Layout {
             lines: lines(&listing, shape),
             order: order(&listing),
-            flagged: (listing.mods())
-                .filter(|row| flagged(row, marks.get(&row.name)))
-                .count(),
             alerts: alert_order(&listing),
             library: (listing.mods.iter())
                 .filter_map(|row| row.library.clone())

@@ -479,7 +479,8 @@ impl Ready {
     /// The filter strip: All, Issues with its count, the sub-filter, the
     /// Filter menu and the search field.
     fn filter_strip(&mut self, ui: &mut egui::Ui, frame: &Shown) {
-        let flagged = frame.layout.flagged;
+        // The same number as in the health line and in the pager of the card.
+        let issues = frame.layout.alerts.len();
         let count_color = if frame.layout.listing.health.problems > 0 {
             theme::ERROR
         } else {
@@ -489,7 +490,7 @@ impl Ready {
             ui.spacing_mut().item_spacing.x = theme::SPACE_4;
             for (tab, words) in [(list::Tab::All, "All"), (list::Tab::Issues, "Issues")] {
                 let count =
-                    (tab == list::Tab::Issues && flagged > 0).then_some((flagged, count_color));
+                    (tab == list::Tab::Issues && issues > 0).then_some((issues, count_color));
                 let on = self.mods.filter.tab == tab;
                 if underline_tab(ui, rect, words, count, on).clicked() {
                     self.mods.filter.tab = tab;
@@ -815,23 +816,9 @@ impl Ready {
                         Text::Body,
                         theme::INK_MUTED,
                     ));
-                    ui.horizontal(|ui| {
-                        let words = (widgets::width(ui, "Add mod", Text::Body)
-                            + widgets::width(ui, "Browse collections", Text::Body))
-                            + 4.0 * theme::SPACE_4
-                            + theme::SPACE_2;
-                        ui.add_space(((ui.available_width() - words) / 2.0).max(0.0));
-                        if widgets::secondary_button(ui, "Add mod").clicked() {
-                            events.push(RowEvent::AddMod);
-                        }
-                        ui.add_enabled_ui(false, |ui| {
-                            widgets::secondary_button(ui, "Browse collections")
-                        })
-                        .response
-                        .on_disabled_hover_text(
-                            "Collections come with a later version of the mod manager.",
-                        );
-                    });
+                    if widgets::secondary_button(ui, "Add mod").clicked() {
+                        events.push(RowEvent::AddMod);
+                    }
                 },
             );
         });
@@ -1390,7 +1377,7 @@ impl Ready {
         let area = egui::Area::new(egui::Id::unique("mods row menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
-            .constrain(true)
+            .constrain_to(ctx.content_rect().shrink(theme::SPACE_2))
             .show(ctx, |ui| {
                 widgets::raised_frame().show(ui, |ui| {
                     ui.set_width(MENU_WIDTH);

@@ -313,8 +313,6 @@ impl Ready {
                 if mods_list::menu_item(ui, "Open library", "", false, true).clicked() {
                     picked = Some(2);
                 }
-                mods_list::menu_item(ui, "Browse collections", "", false, false)
-                    .on_hover_text("Collections come with a later version of the mod manager.");
             });
         match picked {
             Some(0) => self.choose_files(),

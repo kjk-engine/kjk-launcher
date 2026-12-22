@@ -581,7 +581,7 @@ fn a_list_of_forty_thousand_mods_lays_out_in_time() {
     for filter in [&Filter::default(), &filter] {
         let layout = Layout::new(list.clone(), filter, &BTreeSet::new(), false);
         assert_eq!(layout.lines.shown, 40_000);
-        assert_eq!(layout.flagged, 40_000);
+        assert_eq!(layout.alerts.len(), 39_999);
         assert!(layout.row("mod-39999").is_some());
     }
     let mut selection = Selection {
