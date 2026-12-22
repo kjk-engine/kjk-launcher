@@ -225,11 +225,16 @@ impl Ready {
         let moving = matches!(self.mods.folders.asked, Some(FolderChange::Move(_)));
         let changing = self.mods.folders.changing();
         let running = self.game_running();
-        let key = (library.clone(), self.visit);
-        let there = *(self.looked.library).get(key, |(library, _)| library.is_dir());
-        let there = (folders.as_ref())
+        // The service looks at the folder outside this thread. Until it
+        // answers, the folder counts as missing. Only for an older kjk, which
+        // does not say it, the launcher looks by itself.
+        let exists = (folders.as_ref())
             .and_then(|folders| folders.library_exists)
-            .unwrap_or(there);
+            .or_else(|| self.service.has("library_missing").then_some(false));
+        let there = exists.unwrap_or_else(|| {
+            let key = (library.clone(), self.visit);
+            *(self.looked.library).get(key, |(library, _)| library.is_dir())
+        });
         let missing = (folders.as_ref()).and_then(|folders| {
             let profiles = &self.service.view().profiles;
             missing_words(folders, profiles.iter().any(|profile| profile.mods > 0))
@@ -617,7 +622,7 @@ impl Ready {
 #[derive(Default)]
 pub(super) struct Looked {
     /// Whether the library folder exists.
-    library: Kept<(PathBuf, u64), bool>,
+    pub(super) library: Kept<(PathBuf, u64), bool>,
     /// Whether the selected version has a save editor.
     editor: Kept<(PathBuf, u64), bool>,
     /// The instructions for AIs of the selected version.

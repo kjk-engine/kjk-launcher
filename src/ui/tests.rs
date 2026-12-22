@@ -5,10 +5,11 @@
 
 use super::offscreen::{click, find, labels, pad, run_for};
 use super::*;
+use crate::kept::Kept;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 /// How long a test waits for the words or the request that it expects.
@@ -168,6 +169,33 @@ impl Window {
             .collect()
     }
 
+    /// Lets GitHub have the release `tag` of kjk for this computer.
+    fn add_release(&mut self, tag: &str) {
+        let release = serde_json::json!({
+            "tag_name": tag,
+            "html_url": "https://example.com",
+            "assets": [{
+                "name": format!("kjk-{tag}{}", github::package_suffix()),
+                "browser_download_url": "",
+                "size": 0,
+            }],
+        });
+        let release = serde_json::from_value(release).unwrap();
+        self.ready().releases.push(release);
+        self.settle();
+    }
+
+    /// Lets the folder of the mod `name` exist, as it does for a player.
+    fn add_folder(&mut self, name: &str) {
+        let ready = self.ready();
+        let listing = ready.mods.seen.clone().unwrap();
+        let row = listing.mods.iter().find(|row| row.name == name).unwrap();
+        let folder = ready.folder_path(row).unwrap();
+        let rev = ready.service.view().rev;
+        ready.mods.folder = Kept::default();
+        ready.mods.folder.get((folder, rev), |_| true);
+    }
+
     /// What the open dialog for a typed path asks for.
     fn typed_for(&mut self) -> Option<PathFor> {
         let typed = self.ready().typed.as_ref();
@@ -239,21 +267,14 @@ impl Drop for Window {
     }
 }
 
-/// A kjk program in `dir` that reports its games with `tests/stub_kjk.sh`
-/// and runs the stand-in service in `mode`.
+/// A kjk program in `dir`, which is a link to `tests/stub_ui.sh`. It runs the
+/// stand-in service in `mode`.
 fn stub(dir: &Path, mode: &str) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("mode"), mode).unwrap();
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = installs ]; then exec '{kjk}' \"$@\"; fi\nSTUB_SERVE_MODE={mode} STUB_SERVE_LOG='{log}' STUB_SERVE_RUNS='{runs}' exec '{serve}' \"$@\"\n",
-        kjk = tests.join("stub_kjk.sh").display(),
-        serve = tests.join("stub_serve.sh").display(),
-        log = dir.join("log").display(),
-        runs = dir.join("runs").display(),
-    );
     let program = dir.join("kjk-stub");
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(tests.join("stub_ui.sh"), &program).unwrap();
     program
 }
 

@@ -32,6 +32,14 @@ fn the_page_says_that_the_library_folder_is_missing() {
 }
 
 #[test]
+fn the_launcher_looks_for_the_library_only_when_kjk_does_not_say_whether_it_exists() {
+    for (mode, looks) in [("ok", false), ("no_library", false), ("m3", true)] {
+        let mut window = page(&format!("library-look-{mode}"), mode);
+        assert_eq!(window.ready().looked.library.found(), looks, "{mode}");
+    }
+}
+
+#[test]
 fn a_move_without_the_old_files_asks_first() {
     let mut window = page("library-go-on", "no_library");
     window.ready().move_library_to("/new".into(), false);

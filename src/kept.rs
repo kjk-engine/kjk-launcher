@@ -22,6 +22,12 @@ impl<K: PartialEq, T> Kept<K, T> {
         });
         &self.0.insert(kept).1
     }
+
+    /// Whether the value was found already, for a test.
+    #[cfg(test)]
+    pub fn found(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 #[cfg(test)]

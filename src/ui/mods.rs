@@ -532,12 +532,17 @@ impl Ready {
                 )],
             ),
         };
+        // Another kjk does not help a launcher that is too old, and no
+        // second install starts during a job.
+        let old_kjk = !matches!(why, Unsupported::Protocol(p) if p > newest_protocol);
+        let has = |tag: &str| self.installed.iter().any(|i| i.tag == tag);
         let newest = github::newest_since(
             &self.releases,
             self.config.prereleases,
             mod_link::SERVICE_SINCE,
         )
         .filter(|release| self.config.current.as_deref() != Some(&release.tag_name))
+        .filter(|release| old_kjk && (self.job.is_none() || has(&release.tag_name)))
         .cloned();
         let (mut switch, mut versions) = (false, false);
         widgets::panel(ui, |ui| {
@@ -555,7 +560,7 @@ impl Ready {
             });
         });
         if let Some(release) = newest.filter(|_| switch) {
-            if self.installed.iter().any(|i| i.tag == release.tag_name) {
+            if has(&release.tag_name) {
                 self.choose(release.tag_name.clone());
             } else {
                 self.start_install(ctx, release, true);

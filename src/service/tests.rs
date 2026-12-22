@@ -47,9 +47,12 @@ fn sent(target: &Target, part: &str) -> usize {
         .count()
 }
 
-/// Reads the service until `done`, and fails after twenty seconds.
+/// How long a test waits for the service.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Reads the service until `done`, and fails after [`PATIENCE`].
 fn wait_until(client: &mut Client, what: &str, done: impl Fn(&Client) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     while !done(client) {
         assert!(
             Instant::now() < deadline,
@@ -796,10 +799,11 @@ fn a_library_move_reports_its_progress_and_what_moved() {
 
 /// Plays the frames of the window for `time`: it reads the service and asks
 /// for the full check when that is due at the time `now` tells. On a busy
-/// computer it goes on until the service answered everything.
+/// computer it goes on until the service answered everything, but for
+/// [`PATIENCE`] at most.
 fn frames(client: &mut Client, time: Duration, now: impl Fn() -> Instant) {
     let start = Instant::now();
-    let waits = |client: &Client| !client.asked.is_empty() && start.elapsed() < 20 * time;
+    let waits = |client: &Client| !client.asked.is_empty() && start.elapsed() < PATIENCE;
     while start.elapsed() < time || waits(client) {
         client.poll();
         client.check_shown(now());

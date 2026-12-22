@@ -182,7 +182,7 @@ impl Ready {
         }
         let options = entry.map(LibraryEntry::options).unwrap_or_default();
         let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
-        let folder = self.known_folder(&row);
+        let folder = self.mod_folder(&row);
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
         }
@@ -236,24 +236,18 @@ impl Ready {
         }
     }
 
-    /// [`Self::mod_folder`] for the mod in the inspector. It looks on the
-    /// disk once for each folder and revision, and not on each frame.
-    fn known_folder(&mut self, row: &ModRow) -> Option<PathBuf> {
+    /// The folder of a mod that the player can open: a mod in My mods, or
+    /// a library mod. It looks on the disk once for each folder and revision,
+    /// and not on each frame.
+    pub(super) fn mod_folder(&mut self, row: &ModRow) -> Option<PathBuf> {
         let path = self.folder_path(row)?;
         let key = (path.clone(), self.service.view().rev);
         let exists = *(self.mods.folder).get(key, |(path, _)| path.is_dir());
         exists.then_some(path)
     }
 
-    /// The folder of a mod that the player can open: a mod in My mods, or
-    /// a library mod. It looks on the disk, so call it when the player does
-    /// something and not on each frame.
-    pub(super) fn mod_folder(&self, row: &ModRow) -> Option<PathBuf> {
-        self.folder_path(row).filter(|path| path.is_dir())
-    }
-
     /// Where the folder of a mod is, by the service's word.
-    fn folder_path(&self, row: &ModRow) -> Option<PathBuf> {
+    pub(super) fn folder_path(&self, row: &ModRow) -> Option<PathBuf> {
         let path = row
             .untrusted_metadata
             .get("path")
