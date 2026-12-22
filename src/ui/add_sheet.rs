@@ -74,7 +74,7 @@ enum Act {
 impl Ready {
     /// The `Add ▾` button of the Mods header and its menu.
     pub(super) fn add_menu(&mut self, ui: &mut egui::Ui) {
-        let button = widgets::compact_primary(ui, "Add ▾");
+        let button = widgets::compact_primary_menu(ui, "Add");
         let mut picked = None;
         egui::Popup::from_toggle_button_response(&button)
             .frame(widgets::raised_frame())

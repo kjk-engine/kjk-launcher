@@ -930,6 +930,7 @@ fn profile_button(ui: &mut egui::Ui, name: &str, locked: bool) -> egui::Response
     );
     let chevron = egui::pos2(x + width + theme::SPACE_1 + theme::SIGN / 2.0, middle);
     widgets::paint_menu_chevron(painter, chevron, theme::INK_FAINT);
+    widgets::name(&response, name);
     let response = if locked {
         response.on_hover_text("This profile is locked for a playthrough.")
     } else {
@@ -975,6 +976,7 @@ fn health_status(ui: &mut egui::Ui, health: &mod_view::Health, narrow: bool) -> 
         response
     };
     widgets::focus_outline(ui, &response);
+    widgets::name(&response, line);
     response
 }
 

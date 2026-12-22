@@ -20,8 +20,9 @@
 //!   away.
 //! - `key <key>` presses a key, written as in `KJK_LAUNCHER_KEYS`.
 //! - `type <text>` types into the field with the keyboard focus.
-//! - `drop <path>` drops a file or a folder on the window.
-//! - `scroll <points>` turns the wheel at the pointer.
+//! - `drop <path> | <path>` drops files or folders on the window.
+//! - `over <x> <y>` moves the pointer to a place, and `scroll <points>` turns
+//!   the wheel there.
 //! - `size <width>x<height>` changes the window's size.
 //! - `wait <seconds>` lets the launcher run that long.
 //! - `see <words>` and `gone <words>` fail unless a label has, or no label
@@ -73,9 +74,15 @@ fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, bool)> {
         .query_all(egui_kittest::kittest::by().recursive(true))
         .filter_map(|node| {
             let inner = node.accesskit_node();
+            // egui lists each line of a wrapped text once more.
+            if inner.role() == egui::Role::TextRun {
+                return None;
+            }
             let words = inner.label().or(inner.value())?.trim().to_string();
             let rect = node.rect();
-            let clicks = inner.data().supports_action(egui::accesskit::Action::Click);
+            // Plain text that the player can select takes clicks as well.
+            let clicks = inner.role() != egui::Role::Label
+                && inner.data().supports_action(egui::accesskit::Action::Click);
             (!words.is_empty() && window.intersects(rect)).then_some((words, rect.center(), clicks))
         })
         .collect();
@@ -144,6 +151,7 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
         "at" => click(harness, pair(rest, ' ').to_pos2(), Primary),
         "rat" => click(harness, pair(rest, ' ').to_pos2(), Secondary),
         "hover" => harness.hover_at(find(harness, rest)),
+        "over" => harness.hover_at(pair(rest, ' ').to_pos2()),
         "leave" => harness.remove_cursor(),
         "key" => {
             let (key, modifiers) = shot::key(rest).expect("a key");
@@ -151,8 +159,10 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
         }
         "type" => harness.event(egui::Event::Text(rest.to_string())),
         "drop" => {
-            let file = Arc::new(Dropped(PathBuf::from(rest)));
-            harness.input_mut().dropped_files.push(file);
+            for path in rest.split(" | ") {
+                let file = Arc::new(Dropped(PathBuf::from(path)));
+                harness.input_mut().dropped_files.push(file);
+            }
         }
         "scroll" => harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -202,7 +212,6 @@ fn plays_a_script() {
     let mut harness = Harness::builder()
         .with_size(shot::window_size().unwrap_or(theme::WINDOW))
         .with_pixels_per_point(2.0)
-        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None));
     run_for(&mut harness, Duration::from_secs(3));

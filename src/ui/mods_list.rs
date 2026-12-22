@@ -865,6 +865,7 @@ impl Ready {
             state.left() - from - theme::SPACE_3,
         );
         widgets::focus_outline(ui, &response);
+        widgets::name(&response, "Game setup");
         if response.clicked() {
             events.push(RowEvent::Setup);
         }
@@ -886,6 +887,7 @@ impl Ready {
         let row = &frame.listing.mods[index];
         let name = row.name.as_str();
         let response = ui.interact(rect, id, egui::Sense::CLICK | egui::Sense::DRAG);
+        widgets::name_check(&response, row.enabled, row.title());
         let hovered = response.hovered() && self.mods.drag.is_none();
         let pointer = response.hover_pos();
         let middle = rect.center().y;
@@ -1641,6 +1643,7 @@ fn group_line(
         }
     }
     widgets::focus_outline(ui, &response);
+    widgets::name(&response, list::group_title(key));
     if response.clicked() {
         events.push(match switch {
             Some(on) => RowEvent::GroupSwitch(line.clone(), on),
@@ -1700,6 +1703,9 @@ fn part_line(
         check.right() + theme::SPACE_2,
         middle,
     );
+    if part.is_some() {
+        widgets::name_check(&response, row.enabled, &title);
+    }
     let tag = match (part, row.enabled) {
         (None, _) => "Required",
         (Some(_), true) => "On",
@@ -1984,6 +1990,7 @@ pub(super) fn underline_tab(
         );
     }
     widgets::focus_outline(ui, &response);
+    widgets::name(&response, words);
     response
 }
 
@@ -2012,6 +2019,7 @@ pub(super) fn menu_button(ui: &mut egui::Ui, words: &str, color: egui::Color32) 
     let middle = egui::pos2(rect.right() - theme::SIGN / 2.0, rect.center().y);
     widgets::paint_menu_chevron(painter, middle, color);
     widgets::focus_outline(ui, &response);
+    widgets::name(&response, words);
     response
 }
 
@@ -2052,6 +2060,7 @@ fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool) -> egui::Response {
         ],
         egui::Stroke::new(1.5, color),
     ));
+    widgets::name(&response, words);
     response
 }
 
@@ -2119,6 +2128,7 @@ pub(super) fn menu_item(
     let top = egui::pos2(inset.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(top, galley, ink);
     widgets::focus_outline(ui, &response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, left));
     response
 }
 

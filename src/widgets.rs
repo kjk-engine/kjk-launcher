@@ -75,6 +75,38 @@ pub fn compact_primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
     .inner
 }
 
+/// A compact primary button that opens a menu: `compact_primary` with a
+/// painted chevron after its words.
+pub fn compact_primary_menu(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::font(Text::Label), theme::ON_INK);
+    let gap = theme::SPACE_1 + theme::SIGN;
+    let size = egui::vec2(galley.size().x + gap + 2.0 * theme::SPACE_3, theme::COMPACT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if response.hovered() {
+        theme::INK_BRIGHT
+    } else {
+        theme::INK
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
+    let top = egui::pos2(
+        rect.left() + theme::SPACE_3,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(top, galley, theme::ON_INK);
+    let middle = egui::pos2(
+        rect.right() - theme::SPACE_3 - theme::SIGN / 2.0,
+        rect.center().y,
+    );
+    paint_menu_chevron(painter, middle, theme::ON_INK);
+    focus_outline(ui, &response);
+    name(&response, label);
+    response
+}
+
 /// A compact ghost button: label-size words with no outline, `COMPACT`
 /// high, on a `LINE` fill under the pointer. A `dot` in its color comes
 /// before the words.
@@ -109,6 +141,7 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) 
     let top = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
     painter.galley(top, galley, theme::INK);
     focus_outline(ui, &response);
+    name(&response, label);
     response
 }
 
@@ -325,6 +358,17 @@ pub fn add(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
     let response = ui.add(widget);
     focus_outline(ui, &response);
     response
+}
+
+/// Names a control drawn by hand, for screen readers and for the scripts of
+/// `ui/offscreen.rs`. egui names only its own controls.
+pub fn name(response: &egui::Response, words: &str) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+}
+
+/// Names a row drawn by hand that is `on` or off, such as a mod.
+pub fn name_check(response: &egui::Response, on: bool, words: &str) {
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words));
 }
 
 /// The focus outline of `add`, for a control drawn by hand. A control that
@@ -544,6 +588,7 @@ pub fn version_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
     let stroke = Stroke::new(theme::FOCUS_WIDTH, theme::INK);
     chevron(painter, middle, theme::CHEVRON, stroke);
     focus_outline(ui, &response);
+    name(&response, title);
     response
 }
 
@@ -576,6 +621,7 @@ pub fn nav_row(ui: &mut egui::Ui, words: &str, open: bool) -> egui::Response {
             .vline(x, rect.y_range(), Stroke::new(theme::HAIRLINE, theme::INK));
     }
     focus_outline(ui, &response);
+    name(&response, words);
     response
 }
 
@@ -672,6 +718,7 @@ pub fn pill(
         );
     }
     focus_outline(ui, &response);
+    name(&response, words);
     response
 }
 
@@ -739,6 +786,7 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
     let top = egui::pos2(inset.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(top, galley, theme::INK);
     focus_outline(ui, &response);
+    name(&response, left);
     if cut {
         response.on_hover_text(left)
     } else {

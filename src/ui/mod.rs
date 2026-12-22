@@ -1090,6 +1090,7 @@ impl Ready {
             let response = ui
                 .interact(rect, ui.scope_id().with(tab.name()), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            widgets::name(&response, tab.name());
             widgets::focus_outline(ui, &response);
             if open {
                 underline = Some(rect.x_range());
