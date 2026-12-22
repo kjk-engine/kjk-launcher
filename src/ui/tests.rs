@@ -263,4 +263,5 @@ mod list;
 mod override_card;
 mod settings_general;
 mod setup;
+mod unsupported;
 mod waiting;

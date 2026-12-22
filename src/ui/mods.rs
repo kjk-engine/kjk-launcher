@@ -511,21 +511,13 @@ impl Ready {
             .unwrap_or_default();
         let newest_protocol = mod_link::PROTOCOLS.iter().max().copied().unwrap_or(0);
         let (title, lines): (&str, Vec<String>) = match why {
-            Unsupported::NoService => match mod_link::SERVICE_SINCE {
-                Some(since) => (
-                    "The mod manager needs a newer kjk",
-                    vec![format!(
-                        "The mod manager needs kjk {since} or newer. You selected {selected}."
-                    )],
-                ),
-                None => (
-                    "The mod manager needs a newer kjk",
-                    vec![
-                        format!("You selected {selected}. This version has no mod service."),
-                        "No release of kjk has the mod manager yet.".into(),
-                    ],
-                ),
-            },
+            Unsupported::NoService => (
+                "The mod manager needs a newer kjk",
+                vec![format!(
+                    "The mod manager needs kjk {} or newer. You selected {selected}.",
+                    mod_link::SERVICE_SINCE
+                )],
+            ),
             Unsupported::Protocol(protocol) if protocol > newest_protocol => (
                 "The launcher needs an update",
                 vec![
@@ -540,15 +532,13 @@ impl Ready {
                 )],
             ),
         };
-        let newest = mod_link::SERVICE_SINCE
-            .and_then(|_| {
-                github::newest(&github::installable(
-                    &self.releases,
-                    self.config.prereleases,
-                ))
-                .cloned()
-            })
-            .filter(|release| self.config.current.as_deref() != Some(&release.tag_name));
+        let newest = github::newest_since(
+            &self.releases,
+            self.config.prereleases,
+            mod_link::SERVICE_SINCE,
+        )
+        .filter(|release| self.config.current.as_deref() != Some(&release.tag_name))
+        .cloned();
         let (mut switch, mut versions) = (false, false);
         widgets::panel(ui, |ui| {
             ui.label(widgets::text(title, Text::Heading, theme::INK));

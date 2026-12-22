@@ -42,9 +42,8 @@ pub const CONFLICT: &str =
 /// stopped before it answered a query.
 pub const STOPPED: &str = "SERVICE_STOPPED";
 
-/// The first release of kjk with the mod service, once there is one. While
-/// it is `None`, the Mods tab says that no release has the mod manager yet.
-pub const SERVICE_SINCE: Option<&str> = None;
+/// The first release of kjk with the mod service.
+pub const SERVICE_SINCE: &str = "0.26.0";
 
 /// How many times the launcher starts a stopped service again within
 /// `RESTART_WINDOW`, before it waits for the player.

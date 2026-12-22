@@ -252,6 +252,19 @@ pub fn newest<'a>(list: &[&'a Release]) -> Option<&'a Release> {
     })
 }
 
+/// The newest release under the channel that is `since` or a later version. A
+/// build from a branch has no version number, so it never counts.
+pub fn newest_since<'a>(
+    list: &'a [Release],
+    prereleases: bool,
+    since: &str,
+) -> Option<&'a Release> {
+    let since = semver(since);
+    let mut found = installable(list, prereleases);
+    found.retain(|release| semver(&release.tag_name).is_some_and(|tag| Some(tag) >= since));
+    newest(&found)
+}
+
 /// The release to offer: the newest under the channel, when it is newer
 /// than `current` (tag, publish date), not skipped, and not pinned.
 pub fn offer<'a>(
@@ -311,6 +324,28 @@ mod tests {
                 browser_download_url: String::new(),
                 size: 0,
             }],
+        }
+    }
+
+    #[test]
+    fn names_only_a_release_with_the_wanted_version() {
+        let old = [
+            release("v0.25.0", "2026-12-09T16:28:20Z", false),
+            release("v0.26.0-rc.3", "2026-12-19T21:07:15Z", true),
+            release("pre-feat-x-v0.26.0-3-gabc", "2026-12-20T10:00:00Z", true),
+        ];
+        let first = release("v0.26.0", "2026-12-28T10:00:00Z", false);
+        let next = release("v0.27.0-rc.1", "2027-01-05T10:00:00Z", true);
+        let with_first = [&old[..], &[first]].concat();
+        let with_next = [&with_first[..], &[next]].concat();
+        for (list, prereleases, wanted) in [
+            (&old[..], true, None),
+            (&with_first, true, Some("v0.26.0")),
+            (&with_next, false, Some("v0.26.0")),
+            (&with_next, true, Some("v0.27.0-rc.1")),
+        ] {
+            let found = newest_since(list, prereleases, "0.26.0");
+            assert_eq!(found.map(|r| r.tag_name.as_str()), wanted);
         }
     }
 

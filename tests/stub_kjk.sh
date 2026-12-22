@@ -6,7 +6,7 @@
 # reports that folder as found, and any other check as refused. Anything
 # else exits with 2. With STUB_KJK_SECONDS=n, anything else waits n seconds
 # first and then exits with 0, as a game would. `mod serve` refuses the
-# command as every released kjk does, because none has the mod manager.
+# command as every kjk before 0.26.0 does.
 if [ "$1" = "installs" ] && [ "$2" = "--json" ]; then
   if [ "$3" = "--check" ]; then
     if [ "$4" = "k1" ] && [ "$5" = "/good" ]; then
