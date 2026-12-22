@@ -137,14 +137,14 @@ impl Ready {
                 open.then_some(egui::SetOpenCommand::Bool(true))
             };
             let can_export_import = self.service.has("profile_export_import");
-            widgets::menu(&button)
-                .open_memory(command)
-                .width(PROFILE_MENU)
-                .show(|ui| {
-                    widgets::start_menu(ui);
+            widgets::menu(
+                &button,
+                |menu| menu.open_memory(command).width(PROFILE_MENU),
+                |ui| {
                     let readable = line.name.is_some();
                     action = profile_menu(ui, &profiles, readable, locked, can_export_import);
-                });
+                },
+            );
             if let Some(health) = &health {
                 alert = health_status(ui, &health.parts()).clicked();
             }
@@ -770,18 +770,21 @@ impl Ready {
             );
             if profiles.len() >= 2 {
                 let pill = widgets::pill(ui, line.profile_words(), None, true);
-                widgets::menu(&pill).width(PROFILE_MENU).show(|ui| {
-                    widgets::start_menu(ui);
-                    widgets::section_label(ui, &format!("{} profiles", game.name()));
-                    for profile in &profiles {
-                        let row = menu_item(ui, &profile.name, "", profile.active, true);
-                        if row.clicked() && !profile.active {
-                            picked = Some(profile.slug.clone());
+                widgets::menu(
+                    &pill,
+                    |menu| menu.width(PROFILE_MENU),
+                    |ui| {
+                        widgets::section_label(ui, &format!("{} profiles", game.name()));
+                        for profile in &profiles {
+                            let row = menu_item(ui, &profile.name, "", profile.active, true);
+                            if row.clicked() && !profile.active {
+                                picked = Some(profile.slug.clone());
+                            }
                         }
-                    }
-                    menu_line(ui);
-                    manage = menu_item(ui, "Manage mods", "", false, true).clicked();
-                });
+                        menu_line(ui);
+                        manage = menu_item(ui, "Manage mods", "", false, true).clicked();
+                    },
+                );
             }
             match &line.health {
                 Some(health) => widgets::health(ui, &health.parts()),

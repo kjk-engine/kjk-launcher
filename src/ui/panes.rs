@@ -105,8 +105,15 @@ fn profile_names(entry: &LibraryEntry, view: &View) -> String {
 
 impl Ready {
     pub(super) fn open_pane(&mut self, pane: Pane) {
+        self.nav.opens_view();
         self.mods.pane = Some(pane);
         self.open_tab(Tab::Mods);
+    }
+
+    /// Returns from the open full-pane view to the list.
+    pub(super) fn close_pane(&mut self) {
+        self.nav.closes_view(None);
+        self.mods.pane = None;
     }
 
     /// The open full-pane view.
@@ -144,7 +151,7 @@ impl Ready {
             }
         });
         if back {
-            self.mods.pane = None;
+            self.close_pane();
             return;
         }
         // A second press before the service answered would add the mod twice.
@@ -298,7 +305,7 @@ impl Ready {
         let mut back = false;
         pane_header(ui, "History", &listing.name, &mut back, |_| {});
         if back {
-            self.mods.pane = None;
+            self.close_pane();
             return;
         }
         let can_undo = self.service.can_undo();

@@ -6,7 +6,7 @@
 
 use super::ask::Held;
 use super::mods::NameDialog;
-use super::setup_rows::{item_menu_items, ItemAction, ItemMenu};
+use super::setup_rows::{item_menu_items, ItemAction};
 use super::*;
 use crate::game_setup::{self, Part, Unfolded};
 use crate::kept::Kept;
@@ -51,7 +51,7 @@ pub(super) struct ModsView {
     pub(super) seen: Option<Arc<Listing>>,
     /// Everything that the list is drawn from, worked out again only when
     /// the list, the filter or the folds change.
-    layout: Arc<list::Layout>,
+    pub(super) layout: Arc<list::Layout>,
     /// The newest change messages, oldest first.
     changes: Vec<Change>,
     /// Whether the alert card is open, and which issue it shows.
@@ -63,6 +63,9 @@ pub(super) struct ModsView {
     pub(super) popup_open: bool,
     drag: Option<Drag>,
     menu: Option<Menu>,
+    /// The row whose menu the player asked for with X on a controller, in
+    /// this frame.
+    pub(super) menu_of: Option<egui::Id>,
     /// The open profile dialog.
     pub(super) dialog: Option<super::mods::NameDialog>,
     /// A change to a locked profile, while the launcher asks the player.
@@ -102,6 +105,8 @@ pub(super) struct ModsView {
     /// Whether the player opened the right panel over the list. In a narrow
     /// window the list comes first, and the panel shows only then.
     pub(super) side_over: bool,
+    /// Whether a control of the right panel had the focus on the last frame.
+    pub(super) side_focused: bool,
     /// Whether the folder of the mod in the inspector exists, by the folder
     /// and the revision at which the launcher looked for it.
     pub(super) folder: Kept<(PathBuf, u64), bool>,
@@ -215,40 +220,74 @@ impl Dragged {
     }
 }
 
-/// An open right-click menu: where it opened, and for which mods. A group's
-/// menu keeps the names of its mods, because the places in the load order
-/// can change while the menu is open.
-enum Menu {
+/// The open menu of a row: where it opened, and what it is about.
+struct Menu {
+    place: MenuPlace,
+    of: MenuOf,
+    /// Whether the first item of the menu still has to get the focus.
+    focus: bool,
+}
+
+impl Menu {
+    fn new(place: MenuPlace, of: MenuOf) -> Menu {
+        let focus = place.opener.is_some();
+        Menu { place, of, focus }
+    }
+}
+
+/// Where the menu of a row opens.
+pub(super) struct MenuPlace {
+    at: egui::Pos2,
+    /// The control that opened the menu, when the player used the keyboard
+    /// or a controller. It gets the focus back when the menu closes.
+    opener: Option<egui::Id>,
+}
+
+impl MenuPlace {
+    /// The place of the pointer, or the lower left corner of the control
+    /// `from` when the player used the keyboard or a controller.
+    pub(super) fn of(from: &egui::Response) -> MenuPlace {
+        let pointer = from.interact_pointer_pos();
+        MenuPlace {
+            at: pointer.unwrap_or(from.rect.left_bottom()),
+            opener: pointer.is_none().then_some(from.id),
+        }
+    }
+}
+
+/// What the menu of a row is about. A group's menu keeps the names of its
+/// mods, because the places in the load order can change while the menu is
+/// open.
+enum MenuOf {
     Row {
-        at: egui::Pos2,
         name: String,
-        /// The mod's folder, when it exists.
+        /// The mod's folder, when the player can open it.
         folder: Option<PathBuf>,
     },
     Group {
-        at: egui::Pos2,
         key: String,
         mods: Vec<String>,
     },
-    Item(ItemMenu),
+    /// The Steam Workshop item with this ID.
+    Item(String),
 }
 
 /// What the player did on a row, handled after the list is drawn.
 pub(super) enum RowEvent {
     Click(String, egui::Modifiers),
-    Menu(String, egui::Pos2),
+    Menu(String, MenuPlace),
     Check(String),
     Pin(String),
     DragStart(String),
     Fold(String),
     GroupSwitch(Line, bool),
-    GroupMenu(Line, egui::Pos2),
+    GroupMenu(Line, MenuPlace),
     Setup,
     Part(Part, bool),
     /// Folds or unfolds the Steam Workshop items.
     Items,
     Item(String, ItemAction),
-    ItemMenu(ItemMenu),
+    ItemMenu(String, MenuPlace),
     ItemDrag(String),
     /// Asks for the folder of a missing Jedi Academy.
     AcademyFolder(paths::Ask),
@@ -263,6 +302,36 @@ pub(super) struct Shown<'a> {
     pub(super) game: &'a str,
     filtering: bool,
     now: Instant,
+    /// The row whose menu the player asked for with X on a controller.
+    menu_of: Option<egui::Id>,
+}
+
+impl Shown<'_> {
+    /// Where the menu of the row `row` opens, when the player right-clicked
+    /// the row, or pressed X on a controller while it had the focus. Call it
+    /// after the row is in the focus ring.
+    pub(super) fn opens_menu(&self, ui: &egui::Ui, row: &egui::Response) -> Option<MenuPlace> {
+        nav::offer_menu(ui, row);
+        let asked = row.secondary_clicked() || self.menu_of == Some(row.id);
+        asked.then(|| MenuPlace::of(row))
+    }
+}
+
+/// Whether the window has no room for the right panel beside the list.
+pub(super) fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < theme::MODS_NARROW
+}
+
+/// The id of a row of the list, by the kind of the row and its name. A row
+/// keeps its focus when it moves in the list.
+pub(super) fn row_id(kind: &str, name: &str) -> egui::Id {
+    egui::Id::unique("mods row").with((kind, name))
+}
+
+/// The id of the alert bar, and of `Hide` on the open alert card. The focus
+/// of a controller stays on it when the card opens and closes.
+fn alert_id() -> egui::Id {
+    egui::Id::unique("alert bar")
 }
 
 impl Ready {
@@ -376,8 +445,7 @@ impl Ready {
             self.pane_keys(ui.ctx());
             return;
         }
-        let narrow = ui.ctx().content_rect().width() < theme::MODS_NARROW;
-        if self.mods_side(ui, &layout, narrow) {
+        if self.mods_side(ui, &layout) {
             self.side_keys(ui.ctx());
             return;
         }
@@ -386,6 +454,7 @@ impl Ready {
             game: self.mods_game().name(),
             filtering: self.mods.filter.active(),
             now: Instant::now(),
+            menu_of: self.mods.menu_of,
         };
         self.filter_strip(ui, &frame);
         self.alert_slot(ui, &frame);
@@ -517,11 +586,12 @@ impl Ready {
             if !self.mods.selection.contains(&name) {
                 self.mods.selection.click(&name);
             }
-            self.mods.menu = Some(Menu::Row {
+            let place = MenuPlace {
                 at: egui::pos2(320.0, 300.0),
-                name,
-                folder: None,
-            });
+                opener: None,
+            };
+            let folder = None;
+            self.mods.menu = Some(Menu::new(place, MenuOf::Row { name, folder }));
         }
         if let Some(words) = setup.search {
             self.mods.filter.search = words;
@@ -566,16 +636,19 @@ impl Ready {
 
     /// `Filter ▾` and its menu of sub-filters.
     fn filter_menu(&mut self, ui: &mut egui::Ui) {
-        let response = menu_button(ui, "Filter", theme::INK_FAINT);
-        widgets::menu(&response).width(MENU_WIDTH).show(|ui| {
-            widgets::start_menu(ui);
-            for only in list::Only::ALL {
-                let on = self.mods.filter.only == Some(only);
-                if menu_item(ui, only.label(), "", on, true).clicked() {
-                    self.mods.filter.only = (!on).then_some(only);
+        let button = menu_button(ui, "Filter", theme::INK_FAINT);
+        widgets::menu(
+            &button,
+            |menu| menu.width(MENU_WIDTH),
+            |ui| {
+                for only in list::Only::ALL {
+                    let on = self.mods.filter.only == Some(only);
+                    if menu_item(ui, only.label(), "", on, true).clicked() {
+                        self.mods.filter.only = (!on).then_some(only);
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     /// The search field of the filter strip.
@@ -646,7 +719,7 @@ impl Ready {
             bar_line(ui, |ui| {
                 widgets::dot(ui, color);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    chevron_after(ui, &format!("1 of {count} · Show"), false);
+                    chevron_after(ui, &format!("1 of {count} · Show"), false, None);
                     // The sentence starts at the dot, in the room that the
                     // pager leaves.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -659,11 +732,7 @@ impl Ready {
             });
         });
         let response = ui
-            .interact(
-                response.rect,
-                ui.scope_id().with("alert bar"),
-                egui::Sense::click(),
-            )
+            .interact(response.rect, alert_id(), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         widgets::focus_outline(ui, &response);
         response
@@ -706,7 +775,9 @@ impl Ready {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if chevron_after(ui, "Hide", true).clicked() {
+                    let hide = chevron_after(ui, "Hide", true, Some(alert_id()));
+                    widgets::focus_outline(ui, &hide);
+                    if hide.clicked() {
                         self.mods.alert_open = false;
                     }
                 });
@@ -726,7 +797,8 @@ impl Ready {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_2;
                     if folder {
                         let idle = self.folder_check.is_none();
-                        asked = folder_buttons(ui, "Choose folder", idle, self.couch).inner;
+                        let typed = self.types_paths();
+                        asked = folder_buttons(ui, "Choose folder", idle, typed).inner;
                     }
                     for each in fixes {
                         if fix_button(ui, &each.label).clicked() {
@@ -735,23 +807,26 @@ impl Ready {
                     }
                     if !keeps.is_empty() || can_ignore {
                         let more = menu_button(ui, "More", theme::INK);
-                        widgets::menu(&more).width(MENU_WIDTH).show(|ui| {
-                            widgets::start_menu(ui);
-                            if let Some(each) = keeps.first() {
-                                if menu_item(ui, "Keep order", "", false, true).clicked() {
-                                    keep = Some(each.commands.clone());
+                        widgets::menu(
+                            &more,
+                            |menu| menu.width(MENU_WIDTH),
+                            |ui| {
+                                if let Some(each) = keeps.first() {
+                                    if menu_item(ui, "Keep order", "", false, true).clicked() {
+                                        keep = Some(each.commands.clone());
+                                    }
                                 }
-                            }
-                            if can_ignore
-                                && menu_item(ui, "Ignore warning", "", false, true).clicked()
-                            {
-                                ignore = Some(json!({
-                                    "cmd": "ignore",
-                                    "code": issue.code,
-                                    "mods": issue.mods,
-                                }));
-                            }
-                        });
+                                if can_ignore
+                                    && menu_item(ui, "Ignore warning", "", false, true).clicked()
+                                {
+                                    ignore = Some(json!({
+                                        "cmd": "ignore",
+                                        "code": issue.code,
+                                        "mods": issue.mods,
+                                    }));
+                                }
+                            },
+                        );
                     }
                 });
             });
@@ -940,14 +1015,19 @@ impl Ready {
         at: usize,
         events: &mut Vec<RowEvent>,
     ) {
-        let line = &frame.layout.lines.lines[at];
-        // A row of a mod keeps its focus when the mod moves in the list.
+        let lines = &frame.layout.lines.lines;
+        let listing = &frame.layout.listing;
+        let line = &lines[at];
         let id = match line {
-            Line::Mod { index, .. } => {
-                let name = &frame.layout.listing.mods[*index].name;
-                ui.scope_id().with(("mod", name))
+            Line::Setup => row_id("setup", ""),
+            Line::Part(part) => row_id("part", part.title(frame.game)),
+            Line::Item(index) => row_id("item", &game_setup::items(listing)[*index].id),
+            Line::Mod { index, .. } => row_id("mod", &listing.mods[*index].name),
+            Line::Group { key, .. } => {
+                // A group has one header for each run of its mods.
+                let same = |line: &&Line| matches!(line, Line::Group { key: k, .. } if k == key);
+                row_id("group", key).with(lines[..at].iter().filter(same).count())
             }
-            _ => ui.scope_id().with(("mod line", at)),
         };
         match line {
             Line::Setup => self.setup_line(ui, rect, id, frame, events),
@@ -1100,6 +1180,13 @@ impl Ready {
             response = response.on_hover_text(row.title());
         }
 
+        if pad {
+            widgets::focus_outline(ui, &response);
+            if nav::is_focused(ui, &response) {
+                events.push(RowEvent::Focused(name.to_string()));
+            }
+        }
+        let menu = frame.opens_menu(ui, &response);
         if response.drag_started_by(egui::PointerButton::Primary) && !frame.filtering {
             events.push(RowEvent::DragStart(name.to_string()));
         } else if response.clicked() {
@@ -1111,17 +1198,8 @@ impl Ready {
             } else {
                 RowEvent::Click(name.to_string(), modifiers)
             });
-        } else if response.secondary_clicked() {
-            let at = response
-                .interact_pointer_pos()
-                .unwrap_or(rect.left_bottom());
-            events.push(RowEvent::Menu(name.to_string(), at));
-        }
-        if pad {
-            widgets::focus_outline(ui, &response);
-            if nav::is_focused(ui, &response) {
-                events.push(RowEvent::Focused(name.to_string()));
-            }
+        } else if let Some(place) = menu {
+            events.push(RowEvent::Menu(name.to_string(), place));
         }
     }
 
@@ -1207,17 +1285,17 @@ impl Ready {
                         selection.click(&name);
                     }
                     ctx.memory_mut(|m| m.surrender_focus(search_id()));
-                    let wide = ctx.content_rect().width() >= theme::MODS_NARROW;
-                    if wide && self.mods.side.is_none() && !modifiers.shift && !modifiers.command {
+                    let plain = !modifiers.shift && !modifiers.command;
+                    if plain && self.mods.side.is_none() && !narrow(ctx) {
                         self.set_inspector(true);
                     }
                 }
-                RowEvent::Menu(name, at) => {
+                RowEvent::Menu(name, place) => {
                     if !self.mods.selection.contains(&name) {
                         self.mods.selection.click(&name);
                     }
                     let folder = (frame.layout.row(&name)).and_then(|row| self.mod_folder(row));
-                    self.mods.menu = Some(Menu::Row { at, name, folder });
+                    self.mods.menu = Some(Menu::new(place, MenuOf::Row { name, folder }));
                 }
                 RowEvent::Check(name) => {
                     let on = !frame.layout.row(&name).is_some_and(|row| row.enabled);
@@ -1243,13 +1321,10 @@ impl Ready {
                     let names = list::group_mods(&frame.layout.listing, &line);
                     self.switch_mods(&frame.layout.listing, names, on);
                 }
-                RowEvent::GroupMenu(line, at) => {
+                RowEvent::GroupMenu(line, place) => {
                     if let Line::Group { key, .. } = &line {
-                        self.mods.menu = Some(Menu::Group {
-                            at,
-                            key: key.clone(),
-                            mods: list::group_mods(listing, &line),
-                        });
+                        let (key, mods) = (key.clone(), list::group_mods(listing, &line));
+                        self.mods.menu = Some(Menu::new(place, MenuOf::Group { key, mods }));
                     }
                 }
                 RowEvent::Setup => self.mods.setup_open = !self.mods.setup_open,
@@ -1257,7 +1332,9 @@ impl Ready {
                 RowEvent::Part(part, on) => self.switch_part(part, on),
                 RowEvent::Items => self.mods.items_open = !self.mods.items_open,
                 RowEvent::Item(id, action) => self.item_action(ctx, listing, &id, action),
-                RowEvent::ItemMenu(menu) => self.mods.menu = Some(Menu::Item(menu)),
+                RowEvent::ItemMenu(id, place) => {
+                    self.mods.menu = Some(Menu::new(place, MenuOf::Item(id)));
+                }
                 RowEvent::ItemDrag(id) => {
                     self.mods.drag = Some(Drag {
                         what: Dragged::Item,
@@ -1281,25 +1358,55 @@ impl Ready {
         });
     }
 
-    /// The selected mods, and whether Y on a controller turns them on.
-    /// `None` when Y does nothing: something else has the keys, or neither
-    /// the list nor the panel of the selected mod is on screen.
-    pub(super) fn pad_switch(&self, ctx: &egui::Context) -> Option<(Vec<String>, bool)> {
+    /// The list of mods, while the open tab is Mods and shows it or one of
+    /// the views in its place.
+    fn listing_on_screen(&self) -> Option<&Listing> {
         let view = self.service.view();
-        let listing = view.listing.as_ref()?;
         let ready = view.loaded && self.service.is_ready() && self.current().is_some();
+        (view.listing.as_deref()).filter(|_| self.tab == Tab::Mods && ready)
+    }
+
+    /// The selected mods that the player can see in the list, and whether Y
+    /// on a controller turns them on. `None` when Y does nothing: something
+    /// else has the keys, or neither the list nor the panel of the selected
+    /// mod is on screen.
+    pub(super) fn pad_switch(&self, ctx: &egui::Context) -> Option<(Vec<String>, bool)> {
+        let listing = self.listing_on_screen()?;
         let side = (self.mods.side).filter(|_| self.mods.side_over);
         let hidden = side.is_some_and(|side| side != inspector::Side::Inspector);
-        let typing = ctx
-            .memory(|m| m.focused())
-            .is_some_and(|id| self.nav.is_text_edit(id));
-        let shown = self.tab == Tab::Mods && ready && self.mods.pane.is_none() && !hidden;
-        if !shown || typing || self.keys_taken() {
+        let taken = self.nav.typing(ctx) || self.keys_taken();
+        if self.mods.pane.is_some() || hidden || taken {
             return None;
         }
-        let names = self.mods.selection.in_order(&self.mods.layout.order);
+        let layout = &self.mods.layout;
+        let seen = layout.lines.names(&layout.listing);
+        let names = self.mods.selection.among(&seen);
         let on = list::turns_on(listing, &names);
         (!names.is_empty()).then_some((names, on))
+    }
+
+    /// The topmost open thing on Mods, which Escape and B on a controller
+    /// close, while no menu and no dialog is open.
+    pub(super) fn topmost(&self, ctx: &egui::Context) -> Option<list::Topmost> {
+        self.listing_on_screen()?;
+        let narrow = narrow(ctx);
+        let side = self.side_on_screen(narrow).map(|_| narrow);
+        list::topmost(self.mods.pane.is_some(), side, self.mods.alert_open)
+    }
+
+    /// Closes the topmost open thing on Mods. Returns false when nothing is
+    /// open.
+    pub(super) fn close_topmost(&mut self, ctx: &egui::Context) -> bool {
+        match self.topmost(ctx) {
+            Some(list::Topmost::Pane) => self.close_pane(),
+            Some(list::Topmost::SideOver | list::Topmost::SideBeside) => self.close_side(),
+            Some(list::Topmost::AlertCard) => {
+                self.mods.alert_open = false;
+                self.nav.return_focus = Some(alert_id());
+            }
+            None => return false,
+        }
+        true
     }
 
     /// Turns the selected mods on or off when the player pressed Y.
@@ -1411,7 +1518,7 @@ impl Ready {
     fn key(&mut self, ctx: &egui::Context, frame: &Shown, action: KeyAction) {
         let listing = &frame.layout.listing;
         let order = &frame.layout.order;
-        let selected = self.mods.selection.in_order(order);
+        let selected = self.mods.selection.among(order);
         match action {
             KeyAction::Step { down, extend } => {
                 let visible = frame.layout.lines.names(listing);
@@ -1439,14 +1546,8 @@ impl Ready {
                 ctx.request_repaint();
             }
             KeyAction::Escape => {
-                // In a narrow window the list shows only while the panel does
-                // not.
-                let wide = ctx.content_rect().width() >= theme::MODS_NARROW;
-                let open = wide && self.mods.side.is_some();
-                match list::escape_closes(self.mods.alert_open, open) {
-                    list::Topmost::AlertCard => self.mods.alert_open = false,
-                    list::Topmost::Side => self.close_side(),
-                    list::Topmost::Selection => self.mods.selection.clear(),
+                if !self.close_topmost(ctx) {
+                    self.mods.selection.clear();
                 }
             }
         }
@@ -1469,7 +1570,7 @@ impl Ready {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.mods.pane = None;
+            self.close_topmost(ctx);
         }
     }
 
@@ -1479,49 +1580,43 @@ impl Ready {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.close_side();
+            self.close_topmost(ctx);
         }
     }
 
-    /// The open right-click menu of a row or a group header. A click
-    /// outside it or Escape closes it.
+    /// The open menu of a row or a group header. A click outside it or
+    /// Escape closes it.
     fn row_menu(&mut self, ctx: &egui::Context, frame: &Shown) {
-        let at = match &self.mods.menu {
-            // Someone else removed the mod while its menu was open.
-            Some(Menu::Row { name, .. }) if frame.layout.row(name).is_none() => {
-                self.mods.menu = None;
-                return;
-            }
-            // The item left Steam while its menu was open.
-            Some(Menu::Item(menu)) if !has_item(&frame.layout.listing, &menu.id) => {
-                self.mods.menu = None;
-                return;
-            }
-            Some(Menu::Row { at, .. } | Menu::Group { at, .. }) => *at,
-            Some(Menu::Item(menu)) => menu.at,
-            None => return,
-        };
-        let mut picked: Option<MenuAction> = None;
         // The menu goes back when it stays open.
-        let mut menu = self.mods.menu.take();
+        let Some(mut menu) = self.mods.menu.take() else {
+            return;
+        };
+        let there = match &menu.of {
+            // Someone else can remove the mod while its menu is open.
+            MenuOf::Row { name, .. } => frame.layout.row(name).is_some(),
+            // The item can leave Steam while its menu is open.
+            MenuOf::Item(id) => has_item(&frame.layout.listing, id),
+            MenuOf::Group { .. } => true,
+        };
+        if !there {
+            return;
+        }
+        let mut picked: Option<MenuAction> = None;
         let area = egui::Area::new(egui::Id::unique("mods row menu"))
             .order(egui::Order::Foreground)
-            .fixed_pos(at)
+            .fixed_pos(menu.place.at)
             .constrain_to(ctx.content_rect().shrink(theme::SPACE_2))
             .show(ctx, |ui| {
                 widgets::raised_frame().show(ui, |ui| {
                     ui.set_width(MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    picked = match &mut menu {
-                        None => None,
-                        Some(Menu::Item(menu)) => {
-                            let action = item_menu_items(ui, &frame.layout.listing, menu);
-                            action.map(|action| MenuAction::Item(menu.id.clone(), action))
-                        }
-                        Some(Menu::Row { folder, .. }) => {
+                    picked = match &menu.of {
+                        MenuOf::Item(id) => item_menu_items(ui, &frame.layout.listing, id)
+                            .map(|action| MenuAction::Item(id.clone(), action)),
+                        MenuOf::Row { folder, .. } => {
                             self.row_menu_items(ui, frame, folder.as_deref())
                         }
-                        Some(Menu::Group { key, mods, .. }) => group_menu_items(
+                        MenuOf::Group { key, mods } => group_menu_items(
                             ui,
                             frame,
                             key,
@@ -1532,6 +1627,10 @@ impl Ready {
                     };
                 });
             });
+        let opener = menu.place.opener;
+        if menu.focus {
+            menu.focus = !nav::focus_first(ctx, area.response.layer_id);
+        }
         let outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer
@@ -1541,12 +1640,8 @@ impl Ready {
         let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if !(picked.is_some() || outside || escape) {
             nav::set_active_layer(ctx, area.response.layer_id);
-            self.mods.menu = menu;
-        } else if let Some(Menu::Item(ItemMenu {
-            opener: Some(opener),
-            ..
-        })) = menu
-        {
+            self.mods.menu = Some(menu);
+        } else if let Some(opener) = opener {
             ctx.memory_mut(|m| m.request_focus(opener));
         }
         if let Some(action) = picked {
@@ -1563,7 +1658,7 @@ impl Ready {
         folder: Option<&std::path::Path>,
     ) -> Option<MenuAction> {
         let listing = &frame.layout.listing;
-        let selected = self.mods.selection.in_order(&frame.layout.order);
+        let selected = self.mods.selection.among(&frame.layout.order);
         let many = selected.len() > 1;
         let on = list::turns_on(listing, &selected);
         let pinned = selected
@@ -1622,7 +1717,7 @@ impl Ready {
     fn menu_action(&mut self, ctx: &egui::Context, frame: &Shown, action: MenuAction) {
         let listing = &frame.layout.listing;
         let order = &frame.layout.order;
-        let selected = self.mods.selection.in_order(order);
+        let selected = self.mods.selection.among(order);
         match action {
             MenuAction::Switch(on) => self.switch_mods(&frame.layout.listing, selected, on),
             MenuAction::Top | MenuAction::Bottom => {
@@ -1632,6 +1727,10 @@ impl Ready {
                     action == MenuAction::Top,
                 );
                 self.move_mods(&frame.layout.listing, new);
+                // The focus of a controller stays only on a row that shows.
+                if self.show_pad_ui() {
+                    self.mods.scroll_to = self.mods.selection.focus().map(str::to_string);
+                }
             }
             MenuAction::Pin(pin) => self.pin_mods(selected, pin),
             MenuAction::Remove => self.remove_mods(selected),
@@ -1876,16 +1975,14 @@ fn group_line(
     }
     widgets::focus_outline(ui, &response);
     widgets::name(&response, list::group_title(key));
+    let menu = frame.opens_menu(ui, &response);
     if response.clicked() {
         events.push(match switch {
             Some(on) => RowEvent::GroupSwitch(line.clone(), on),
             None => RowEvent::Fold(key.to_string()),
         });
-    } else if response.secondary_clicked() {
-        let at = response
-            .interact_pointer_pos()
-            .unwrap_or(rect.left_bottom());
-        events.push(RowEvent::GroupMenu(line.clone(), at));
+    } else if let Some(place) = menu {
+        events.push(RowEvent::GroupMenu(line.clone(), place));
     }
 }
 
@@ -2243,8 +2340,9 @@ pub(super) fn menu_button(ui: &mut egui::Ui, words: &str, color: egui::Color32) 
 }
 
 /// Words with a chevron after them that points down, or up when `up`, such
-/// as `Show` and `Hide`.
-fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool) -> egui::Response {
+/// as `Show` and `Hide`. `id` is the id of the control, when it has one of
+/// its own.
+fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool, id: Option<egui::Id>) -> egui::Response {
     let galley =
         ui.painter()
             .layout_no_wrap(words.into(), theme::font(Text::Label), theme::INK_MUTED);
@@ -2252,7 +2350,8 @@ fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool) -> egui::Response {
         galley.size().x + theme::SPACE_1 + theme::SIGN,
         theme::COMPACT,
     );
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (auto_id, rect) = ui.allocate_space(size);
+    let response = ui.interact(rect, id.unwrap_or(auto_id), egui::Sense::click());
     let color = if response.hovered() {
         theme::INK
     } else {
@@ -2346,7 +2445,9 @@ pub(super) fn menu_item(
     );
     let top = egui::pos2(inset.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(top, galley, ink);
-    widgets::focus_outline(ui, &response);
+    if enabled {
+        widgets::focus_outline(ui, &response);
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, left));
     response
 }

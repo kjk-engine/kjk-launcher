@@ -240,7 +240,7 @@ impl Ready {
             missing_words(folders, profiles.iter().any(|profile| profile.mods > 0))
         });
         let (mut open, mut asked) = (false, None);
-        let couch = self.couch;
+        let typed = self.types_paths();
         widgets::row(
             ui,
             |ui| {
@@ -254,7 +254,7 @@ impl Ready {
                     } else {
                         "kjk is changing the folders now."
                     };
-                    let shown = folder_buttons(ui, "Change", !changing && !running, couch);
+                    let shown = folder_buttons(ui, "Change", !changing && !running, typed);
                     shown.response.on_disabled_hover_text(why);
                     asked = shown.inner;
                 }
@@ -541,8 +541,7 @@ impl Ready {
                 |_: &u64| config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
             let default = self.looked.default_folder.get(self.visit, look).clone();
             let (mut back, mut asked) = (false, None);
-            let couch = self.couch;
-            let gamescope = self.gamescope;
+            let (typed, gamescope) = (self.types_paths(), self.gamescope);
             widgets::hairline(ui);
             widgets::row(
                 ui,
@@ -568,7 +567,7 @@ impl Ready {
                     }
                 },
                 |ui| {
-                    asked = folder_buttons(ui, "Move", movable, couch).inner;
+                    asked = folder_buttons(ui, "Move", movable, typed).inner;
                     if !gamescope && widgets::compact_button(ui, "Open").clicked() {
                         launch::open_folder(&dir);
                     }

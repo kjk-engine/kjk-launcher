@@ -325,21 +325,22 @@ impl Ready {
     pub(super) fn add_menu(&mut self, ui: &mut egui::Ui) {
         let button = widgets::compact_primary_menu(ui, "Add");
         let mut picked = None;
-        widgets::menu(&button)
-            .width(240.0)
-            .align(egui::RectAlign::BOTTOM_END)
-            .show(|ui| {
-                widgets::start_menu(ui);
-                if mods_list::menu_item(ui, "Choose file", "Or drop here", false, true).clicked() {
-                    picked = Some(0);
+        widgets::menu(
+            &button,
+            |menu| menu.width(240.0).align(egui::RectAlign::BOTTOM_END),
+            |ui| {
+                let items = [
+                    ("Choose file", "Or drop here"),
+                    ("Choose folder", ""),
+                    ("Open library", ""),
+                ];
+                for (at, (words, note)) in items.into_iter().enumerate() {
+                    if mods_list::menu_item(ui, words, note, false, true).clicked() {
+                        picked = Some(at);
+                    }
                 }
-                if mods_list::menu_item(ui, "Choose folder", "", false, true).clicked() {
-                    picked = Some(1);
-                }
-                if mods_list::menu_item(ui, "Open library", "", false, true).clicked() {
-                    picked = Some(2);
-                }
-            });
+            },
+        );
         match picked {
             Some(0) => self.choose_path(ui.ctx(), PathFor::ModFiles),
             Some(1) => self.choose_path(ui.ctx(), PathFor::ModFolder),
@@ -363,7 +364,10 @@ impl Ready {
             return;
         }
         let game = self.mods_game().key();
-        self.open_tab(Tab::Mods);
+        // On Mods the control that opened the sheet gets the focus back.
+        if self.tab != Tab::Mods {
+            self.open_tab(Tab::Mods);
+        }
         if let Some(sheet) = &mut self.mods.sheet {
             let more = files.into_iter().map(|file| Item::new(file, game));
             sheet.items.extend(more);

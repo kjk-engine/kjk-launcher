@@ -4,7 +4,7 @@
 //! the player's approval.
 
 use super::inspector::{pad, section_label, side_header};
-use super::mods_list::{bar_line, bordered, card_body, slot};
+use super::mods_list::{bar_line, bordered, card_body, narrow, slot};
 use super::*;
 use crate::activity;
 use crate::service::view::{actor_name, count, HistoryLine, Listing, Mode, Plan};
@@ -71,9 +71,8 @@ impl Ready {
             .on_hover_text(hover)
             .clicked()
         {
-            let wide = ui.ctx().content_rect().width() >= theme::MODS_NARROW;
-            let shown = self.mods.side == Some(inspector::Side::Activity);
-            if shown && (wide || self.mods.side_over) {
+            let shown = self.side_on_screen(narrow(ui.ctx()));
+            if shown == Some(inspector::Side::Activity) {
                 self.close_side();
             } else {
                 self.show_side(inspector::Side::Activity);
@@ -88,7 +87,13 @@ impl Ready {
 
     /// The Activity panel: the AI access, Pause AI, Undo of the newest AI
     /// session and the recent changes of the shown profile.
-    pub(super) fn activity_panel(&mut self, ui: &mut egui::Ui, listing: &Listing, back: bool) {
+    pub(super) fn activity_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        listing: &Listing,
+        back: bool,
+        scroll: f32,
+    ) {
         if side_header(ui, "Activity", &listing.name, back) {
             self.close_side();
         }
@@ -108,6 +113,7 @@ impl Ready {
             .id_salt("activity")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                nav::apply_scroll(ui, scroll);
                 pad(ui, |ui| {
                     section_label(ui, "AI access");
                     let options: Vec<(Mode, &str)> =

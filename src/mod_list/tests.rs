@@ -430,7 +430,7 @@ fn the_selection_forgets_removed_mods() {
     selection.toggle("z");
     selection.retain(&listing("abc"));
     assert_eq!(selection.single(), Some("b"));
-    assert_eq!(selection.in_order(&names("cba")), names("b"));
+    assert_eq!(selection.among(&names("cba")), names("b"));
 }
 
 #[test]
@@ -772,14 +772,18 @@ fn a_file_can_be_preferred_only_where_kjk_can_hide_the_other_mods_file() {
 }
 
 #[test]
-fn escape_closes_one_thing_at_a_time() {
+fn one_press_closes_only_the_topmost_open_thing() {
     let cases = [
-        ((true, true), Topmost::AlertCard),
-        ((true, false), Topmost::AlertCard),
-        ((false, true), Topmost::Side),
-        ((false, false), Topmost::Selection),
+        ((true, Some(true), true), Some(Topmost::Pane)),
+        ((true, Some(false), true), Some(Topmost::Pane)),
+        ((false, Some(true), true), Some(Topmost::SideOver)),
+        ((false, Some(false), true), Some(Topmost::AlertCard)),
+        ((false, None, true), Some(Topmost::AlertCard)),
+        ((false, Some(false), false), Some(Topmost::SideBeside)),
+        ((false, None, false), None),
     ];
-    for ((alert_card, side), expected) in cases {
-        assert_eq!(escape_closes(alert_card, side), expected);
+    for ((pane, side, alert_card), expected) in cases {
+        let found = topmost(pane, side, alert_card);
+        assert_eq!(found, expected, "{pane} {side:?} {alert_card}");
     }
 }

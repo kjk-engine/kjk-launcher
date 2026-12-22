@@ -724,12 +724,11 @@ impl Selection {
         self.focus.as_deref()
     }
 
-    /// The selected mods in load order.
-    pub fn in_order(&self, order: &[String]) -> Vec<String> {
-        order
-            .iter()
+    /// The selected mods among `names`, in the order of `names`.
+    pub fn among<S: AsRef<str>>(&self, names: &[S]) -> Vec<String> {
+        (names.iter().map(AsRef::as_ref))
             .filter(|name| self.names.contains(*name))
-            .cloned()
+            .map(str::to_string)
             .collect()
     }
 
@@ -859,21 +858,40 @@ pub fn key_action(key: Key, modifiers: Modifiers) -> Option<KeyAction> {
     }
 }
 
-/// What Escape closes on Mods while no menu and no dialog is open.
+/// Something open on Mods that Escape and B on a controller close.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Topmost {
+    /// The Library or the History, in place of the list.
+    Pane,
+    /// The side panel in place of the list, in a narrow window.
+    SideOver,
     AlertCard,
-    Side,
-    Selection,
+    /// The side panel beside the list.
+    SideBeside,
 }
 
-/// The topmost of the open things, which is all that one press of Escape
-/// closes: the alert card, then the side panel, then the selection.
-pub fn escape_closes(alert_card: bool, side: bool) -> Topmost {
-    match (alert_card, side) {
-        (true, _) => Topmost::AlertCard,
-        (false, true) => Topmost::Side,
-        (false, false) => Topmost::Selection,
+impl Topmost {
+    /// What the hint bar of a controller says about B.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Topmost::Pane | Topmost::SideOver => "Back",
+            Topmost::AlertCard => "Hide",
+            Topmost::SideBeside => "Close",
+        }
+    }
+}
+
+/// The topmost of the open things on Mods, which is all that one press
+/// closes: the pane, then the side panel over the list, then the alert card,
+/// then the side panel beside the list. `side` is `None` while the side panel
+/// is not on screen, and otherwise whether it is over the list.
+pub fn topmost(pane: bool, side: Option<bool>, alert_card: bool) -> Option<Topmost> {
+    match side {
+        _ if pane => Some(Topmost::Pane),
+        Some(true) => Some(Topmost::SideOver),
+        _ if alert_card => Some(Topmost::AlertCard),
+        Some(false) => Some(Topmost::SideBeside),
+        None => None,
     }
 }
 

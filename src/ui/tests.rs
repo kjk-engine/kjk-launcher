@@ -267,6 +267,17 @@ impl Drop for Window {
     }
 }
 
+/// Runs `test` for each of `cases`, six at a time. Most of the time of such a
+/// test goes by while the launcher waits for the service.
+fn at_once<T: Sync>(cases: &[T], test: impl Fn(&T) + Sync) {
+    let test = &test;
+    std::thread::scope(|scope| {
+        for part in cases.chunks(cases.len().div_ceil(6)) {
+            scope.spawn(move || part.iter().for_each(test));
+        }
+    });
+}
+
 /// A kjk program in `dir`, which is a link to `tests/stub_ui.sh`. It runs the
 /// stand-in service in `mode`.
 fn stub(dir: &Path, mode: &str) -> PathBuf {
@@ -279,6 +290,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
 }
 
 mod controller;
+mod leaving;
 mod library;
 mod list;
 mod override_card;

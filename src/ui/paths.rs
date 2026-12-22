@@ -129,11 +129,17 @@ impl PathFor {
 }
 
 impl Ready {
-    /// Asks for a path in the system's dialog and goes on with it. In Couch
-    /// Mode, with `KJK_LAUNCHER_TYPE_PATHS=1`, or when no system dialog
-    /// opened, the launcher's own dialog asks for a typed path.
+    /// Whether the player types every path in the launcher's own dialog: in
+    /// Couch Mode and with `KJK_LAUNCHER_TYPE_PATHS=1`.
+    pub(super) fn types_paths(&self) -> bool {
+        self.couch || folders::type_paths()
+    }
+
+    /// Asks for a path in the system's dialog and goes on with it. When the
+    /// player types every path, or when no system dialog opened, the
+    /// launcher's own dialog asks for a typed path.
     pub(super) fn choose_path(&mut self, ctx: &egui::Context, path_for: PathFor) {
-        let system = !self.couch && !folders::type_paths();
+        let system = !self.types_paths();
         match system.then(|| self.system_dialog(&path_for)).flatten() {
             Some(picked) => {
                 let checked: Result<Vec<PathBuf>, String> = (picked.into_iter())
@@ -281,19 +287,19 @@ impl Ready {
     }
 }
 
-/// A button that opens the system's folder dialog and, on Linux outside Couch
-/// Mode, a "Type a path" text button beside it. In Couch Mode the main button
-/// already opens the dialog for a typed path directly. The response is the
-/// main button's. Call it in a right-to-left layout.
+/// A button that opens the system's folder dialog and, on Linux, a "Type a
+/// path" text button beside it. When the player `types` every path, the main
+/// button already opens the dialog for a typed path directly. The response is
+/// the main button's. Call it in a right-to-left layout.
 pub(super) fn folder_buttons(
     ui: &mut egui::Ui,
     label: &str,
     enabled: bool,
-    couch: bool,
+    types: bool,
 ) -> egui::InnerResponse<Option<Ask>> {
     ui.add_enabled_ui(enabled, |ui| {
         let main = widgets::compact_button(ui, label);
-        let typed = !couch
+        let typed = !types
             && cfg!(target_os = "linux")
             && widgets::text_button(ui, "Type a path").clicked();
         let ask = if main.clicked() {

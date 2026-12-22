@@ -3,7 +3,7 @@
 //! At 880 pixels of window width and wider it sits beside the list. Below
 //! that it takes the list's place and has a `← Mod list` button.
 
-use super::mods_list::{fix_button, underline_tab};
+use super::mods_list::{fix_button, narrow, row_id, underline_tab};
 use super::*;
 use crate::adding::game_name;
 use crate::mod_list::Layout;
@@ -87,6 +87,9 @@ pub(super) fn history_of<'a>(
 impl Ready {
     /// Opens or closes the inspector, and remembers the choice.
     pub(super) fn set_inspector(&mut self, open: bool) {
+        if open {
+            self.nav.opens_view();
+        }
         self.mods.side = open.then_some(Side::Inspector);
         self.mods.side_over = open;
         if self.config.mods_inspector != Some(open) {
@@ -97,31 +100,44 @@ impl Ready {
 
     /// Opens the panel `side`, in a narrow window over the list.
     pub(super) fn show_side(&mut self, side: Side) {
+        self.nav.opens_view();
         self.mods.side = Some(side);
         self.mods.side_over = true;
     }
 
+    /// The right panel that is on screen. In an empty profile the inspector
+    /// stays closed, and in a `narrow` window the panel shows only after the
+    /// player opened it there.
+    pub(super) fn side_on_screen(&self, narrow: bool) -> Option<Side> {
+        let empty = self.mods.layout.order.is_empty();
+        (self.mods.side)
+            .filter(|side| !empty || *side != Side::Inspector)
+            .filter(|_| !narrow || self.mods.side_over)
+    }
+
     /// The right panel beside the list, or in the list's place when the
-    /// window is `narrow`. Returns true when it took the list's place, which
-    /// it does only after the player opened it there.
-    pub(super) fn mods_side(&mut self, ui: &mut egui::Ui, layout: &Layout, narrow: bool) -> bool {
+    /// window is narrow. Returns true when it took the list's place.
+    pub(super) fn mods_side(&mut self, ui: &mut egui::Ui, layout: &Layout) -> bool {
+        let narrow = narrow(ui.ctx());
         // A panel beside the list does not cover it when the window becomes
         // narrow.
         self.mods.side_over &= narrow;
-        let Some(side) = self.mods.side else {
+        let focused = std::mem::take(&mut self.mods.side_focused);
+        let Some(side) = self.side_on_screen(narrow) else {
             return false;
         };
-        // In an empty profile the inspector stays closed.
-        let empty = side == Side::Inspector && layout.order.is_empty();
-        if empty || (narrow && !self.mods.side_over) {
-            return false;
-        }
+        // The right stick scrolls either the panel or the list.
+        let scroll = if narrow || focused {
+            std::mem::take(&mut self.pending_scroll_delta)
+        } else {
+            0.0
+        };
         let frame = egui::Frame::new().fill(theme::GROUND);
         if narrow {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height(ui.available_height());
-                self.side_body(ui, side, layout, true);
+                self.side_body(ui, side, layout, true, scroll);
             });
             return true;
         }
@@ -137,21 +153,31 @@ impl Ready {
                     rect.y_range(),
                     egui::Stroke::new(theme::HAIRLINE, theme::LINE),
                 );
-                self.side_body(ui, side, layout, false);
+                self.side_body(ui, side, layout, false, scroll);
             });
         false
     }
 
-    fn side_body(&mut self, ui: &mut egui::Ui, side: Side, layout: &Layout, back: bool) {
+    /// The panel `side`. `back` is whether it is in the list's place, and
+    /// `scroll` is how far the right stick scrolls it in this frame.
+    fn side_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        side: Side,
+        layout: &Layout,
+        back: bool,
+        scroll: f32,
+    ) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        match side {
-            Side::Inspector => self.inspector(ui, layout, back),
-            Side::Activity => self.activity_panel(ui, &layout.listing, back),
-        }
+        let ctx = ui.ctx().clone();
+        self.mods.side_focused = nav::has_focus_in(&ctx, || match side {
+            Side::Inspector => self.inspector(ui, layout, back, scroll),
+            Side::Activity => self.activity_panel(ui, &layout.listing, back, scroll),
+        });
     }
 
     /// The inspector of the selected mod.
-    fn inspector(&mut self, ui: &mut egui::Ui, layout: &Layout, back: bool) {
+    fn inspector(&mut self, ui: &mut egui::Ui, layout: &Layout, back: bool, scroll: f32) {
         let listing = &layout.listing;
         let selected = &self.mods.selection;
         let focus = (selected.focus()).or_else(|| layout.first_of(selected.names()));
@@ -224,6 +250,7 @@ impl Ready {
             .id_salt(("inspector", open.words()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                nav::apply_scroll(ui, scroll);
                 pad(ui, |ui| match open {
                     InspectorTab::Overview => overview(ui, layout, &row, entry, folder, &mut acts),
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
@@ -321,6 +348,8 @@ impl Ready {
     /// it is closed. Over the list, closing only brings the list back. The
     /// marks of Review go with the panel.
     pub(super) fn close_side(&mut self) {
+        let row = (self.mods.selection.focus()).map(|name| row_id("mod", name));
+        self.nav.closes_view(row);
         self.mods.reviewing = None;
         let over = std::mem::take(&mut self.mods.side_over);
         match self.mods.side {
@@ -592,9 +621,12 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
     closed
 }
 
-/// The `← Mod list` button.
+/// The `← Mod list` button, which gets the focus of a controller when the
+/// view opens.
 pub(super) fn back_button(ui: &mut egui::Ui) -> bool {
-    widgets::edge_button(ui, "← Mod list").clicked()
+    let button = widgets::edge_button(ui, "← Mod list");
+    nav::register(ui, &button, nav::Role::Landing, false);
+    button.clicked()
 }
 
 /// The panel's room: 12 pixels above and below, 16 at each side.

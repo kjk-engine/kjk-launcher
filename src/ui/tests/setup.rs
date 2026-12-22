@@ -1,6 +1,7 @@
 //! The rows of Game setup, against the profile of KOTOR II, which has Jedi
 //! Academy, 60 Override files and three Steam Workshop items.
 
+use super::controller::focus_on;
 use super::*;
 
 const TSLRCM: &str = "The Sith Lords Restored Content Mod (TSLRCM)";
@@ -170,36 +171,28 @@ fn a_workshop_item_drops_only_among_the_items() {
 }
 
 #[test]
-fn the_keyboard_opens_the_menu_of_a_workshop_item() {
+fn the_handle_of_a_workshop_item_keeps_the_focus_when_the_item_moves() {
     let mut window = items("setup-keys");
-    let handle = |window: &mut Window| {
-        let ring = &window.ready().nav.prev;
-        // The Steam Workshop has a check box and a row, and each item has a
-        // row and a handle.
-        let ids: Vec<egui::Id> = ring.iter().map(|entry| entry.id).collect();
-        ids
-    };
-    let ring = handle(&mut window);
-    window.right_click(TSLRCM);
-    window.key(egui::Key::Escape);
-    let at = find(&window.harness, &format!("Menu of {TSLRCM}"));
-    let grip = (window.ready().nav.prev.iter())
-        .find(|entry| entry.rect.contains(at) && entry.rect.width() < 40.0)
-        .map(|entry| entry.id)
-        .expect("the handle is in the focus ring");
-    assert!(ring.contains(&grip));
-    window.harness.ctx.memory_mut(|m| m.request_focus(grip));
-    window.settle();
-    window.key(egui::Key::Enter);
-    assert!(window.shows("Open Steam page"));
-    // The first item has the focus, and Down goes to the next one that
-    // works, because the item is at the top already.
-    window.key(egui::Key::ArrowDown);
-    window.key(egui::Key::Enter);
-    assert_eq!(item_rows(&window), [SECOND, TSLRCM, THIRD]);
-    assert!(!window.shows("Open Steam page"));
-    let focus = window.harness.ctx.memory(|m| m.focused());
-    assert_eq!(focus, Some(grip), "the handle has the focus again");
+    let handle = format!("Menu of {TSLRCM}");
+    focus_on(&mut window, &handle);
+    // The first line of the menu has the focus. Of the lines below it, only
+    // `Move down` and `Move to bottom` work, because the item is at the top.
+    // After the first move, `Move to top` and `Move up` work, too.
+    for (presses, expected) in [(1, [SECOND, TSLRCM, THIRD]), (3, [SECOND, THIRD, TSLRCM])] {
+        window.key(egui::Key::Enter);
+        assert!(window.shows("Open Steam page"));
+        for _ in 0..presses {
+            window.key(egui::Key::ArrowDown);
+        }
+        window.key(egui::Key::Enter);
+        assert_eq!(item_rows(&window), expected);
+        assert!(!window.shows("Open Steam page"));
+        let ctx = window.harness.ctx.clone();
+        let at = find(&window.harness, &handle);
+        let focused = window.ready().nav.focused(&ctx).map(|entry| entry.rect);
+        let there = focused.is_some_and(|rect| rect.center().distance(at) < 1.0);
+        assert!(there, "{focused:?} is not the handle at {at:?}");
+    }
 }
 
 #[test]

@@ -258,7 +258,7 @@ impl Ready {
     /// The dialog that adds a build of the player's own: its program and
     /// the name it is listed by.
     pub(super) fn add_build_window(&mut self, ctx: &egui::Context) {
-        let couch = self.couch;
+        let types_paths = self.types_paths();
         let pad_ui = self.show_pad_ui();
         let Some(add) = &mut self.adding else { return };
         let (mut submit, mut cancel, mut choose) = (false, false, false);
@@ -270,7 +270,7 @@ impl Ready {
             );
             ui.add_space(theme::SPACE_3);
             widgets::section_label(ui, "Program");
-            if couch || folders::type_paths() {
+            if types_paths {
                 let field = egui::TextEdit::singleline(&mut add.program)
                     .font(theme::font(Text::Mono))
                     .hint_text(PROGRAM_HINT)

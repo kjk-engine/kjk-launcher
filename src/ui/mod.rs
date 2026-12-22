@@ -1402,6 +1402,7 @@ impl Ready {
     /// Dispatches high-level controller actions queued during `raw_input_hook`.
     fn handle_pad_actions(&mut self, ctx: &egui::Context, dialog: bool) {
         let actions = std::mem::take(&mut self.pending_pad_actions);
+        self.mods.menu_of = None;
         let overlay = self.keys_taken() || self.was_version_menu_open;
         for action in actions {
             match action {
@@ -1431,17 +1432,20 @@ impl Ready {
                     Tab::Mods => self.switch_selected(ctx),
                     _ => {}
                 },
-                PadAction::Keyboard => {
-                    let focused = ctx.memory(|m| m.focused());
-                    if focused.is_some_and(|id| self.nav.is_text_edit(id)) {
+                PadAction::Keyboard => match self.nav.focused(ctx) {
+                    Some(entry) if entry.is_text_edit => {
                         couch::open_steam_keyboard();
                     }
-                }
+                    Some(entry) if entry.has_menu && !overlay => {
+                        self.mods.menu_of = Some(entry.id);
+                    }
+                    _ => {}
+                },
                 PadAction::Back if !overlay => {
                     if self.tab == Tab::Play && self.show_details {
                         self.show_details = false;
                         self.nav.want_landing = true;
-                    } else if self.tab != Tab::Play {
+                    } else if self.tab != Tab::Play && !self.close_topmost(ctx) {
                         self.open_tab(Tab::Play);
                     }
                     // On Play with nothing open, B is intentionally a no-op so
@@ -1455,26 +1459,28 @@ impl Ready {
     /// Contextual bottom controller hint bar.
     fn controller_hint_bar(&self, ui: &mut egui::Ui) {
         let kind = self.active_pad_kind();
-        let dialog = self.dialog_over();
-        let text_dialog = self.typed.is_some() || self.adding.is_some();
         let size = egui::vec2(ui.available_width(), theme::HINT_ROW);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, layout, |ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_4;
-            if text_dialog {
+            if self.dialog_over() {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
                 glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
-                glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
-                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
-            } else if dialog {
-                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
-                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
-                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                if self.nav.has_text_edit() {
+                    glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
+                    glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
+                } else {
+                    glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                }
             } else if self.version_menu_open || self.was_version_menu_open {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
                 glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
                 glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            } else if self.keys_taken() {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
             } else if self.tab == Tab::Play {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
                 if self.current().is_some() {
@@ -1485,17 +1491,23 @@ impl Ready {
                 }
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
-            } else if self.keys_taken() {
-                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
-                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
-                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
             } else {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
                 if let Some((names, on)) = self.pad_switch(ui.ctx()) {
                     let words = mods_list::switch_words(names.len(), on);
                     glyphs::hint(ui, kind, glyphs::Glyph::ActionY, &words);
                 }
-                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Play");
+                match self.nav.focused(ui.ctx()) {
+                    Some(entry) if entry.is_text_edit => {
+                        glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
+                    }
+                    Some(entry) if entry.has_menu => {
+                        glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Menu");
+                    }
+                    _ => {}
+                }
+                let back = (self.topmost(ui.ctx())).map_or("Play", |top| top.hint());
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, back);
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
             }
@@ -1768,7 +1780,7 @@ impl Ready {
     fn install_folder(&mut self, ui: &mut egui::Ui) {
         let folder = self.paths.versions.display().to_string();
         let idle = self.job.is_none();
-        let couch = self.couch;
+        let typed = self.types_paths();
         let mut asked = None;
         widgets::row(
             ui,
@@ -1777,7 +1789,7 @@ impl Ready {
                 widgets::wrapped_mono(ui, &folder, theme::INK_MUTED);
             },
             |ui| {
-                asked = folder_buttons(ui, "Change", idle, couch).inner;
+                asked = folder_buttons(ui, "Change", idle, typed).inner;
             },
         );
         if let Some(ask) = asked {

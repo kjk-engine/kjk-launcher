@@ -33,6 +33,7 @@
 #   plan_ja     as ok, and a plan waits that turns Jedi Academy off in the
 #               profile of KOTOR II
 #   damaged     as ok, but kjk cannot read the active profile of KOTOR
+#   locked      as ok, but the active profile of KOTOR is locked
 #   slow_end    as ok, but needs half a second to stop
 #   stuck_end   as ok, but does not stop by itself
 # `list` answers for the game that it names. The profile of KOTOR II has 60
@@ -85,6 +86,8 @@ checked=2
 library=/kjk/mods/library
 library_there=true
 if [ "$mode" = "no_library" ]; then library_there=false; fi
+locked=false
+if [ "$mode" = "locked" ]; then locked=true; fi
 keep_downloads=false
 broken=""
 # The profile that the last change was for.
@@ -289,7 +292,7 @@ list_k1() {
   missing=
   if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
-  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
+  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":$locked,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
 }
 
 # A mod of KOTOR II that needs Jedi Academy: its name and its title.
@@ -394,7 +397,7 @@ while IFS= read -r line; do
       if [ "$mode" = "damaged" ]; then k1='"name":null,"health":null'; fi
       reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"restored\",$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
     *:profiles)
-      reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":false,"locked":false,"mods":0},{"slug":"restored","name":"Restored and fixed","game":"k1","active":true,"locked":false,"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
+      reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":false,"locked":false,"mods":0},{"slug":"restored","name":"Restored and fixed","game":"k1","active":true,"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
     *:access)
       reply "$id" '{"mode":"allow","paused":false}' ;;
     *:history)

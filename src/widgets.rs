@@ -30,18 +30,28 @@ pub fn text(words: impl Into<String>, style: Text, color: egui::Color32) -> Rich
 }
 
 /// The menu under a button that the player opens and closes with a click.
-pub fn menu(button: &egui::Response) -> egui::Popup<'_> {
-    egui::Popup::from_toggle_button_response(button)
+/// `set` changes the menu, such as its width, and `add` draws its rows, which
+/// touch. A controller stays in the menu while it is open. The menu closes
+/// when the player picks a row with the mouse, the keyboard or a controller.
+pub fn menu<'a, R>(
+    button: &'a egui::Response,
+    set: impl FnOnce(egui::Popup<'a>) -> egui::Popup<'a>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let menu = egui::Popup::from_toggle_button_response(button)
         .frame(raised_frame())
         .align(egui::RectAlign::BOTTOM_START)
-        .gap(theme::SPACE_1)
-}
-
-/// Starts the content of a menu. The rows of a menu touch, and a controller
-/// stays in the menu while it is open.
-pub fn start_menu(ui: &mut egui::Ui) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    crate::ui::nav::set_active_layer(ui.ctx(), ui.layer_id());
+        .gap(theme::SPACE_1);
+    set(menu).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        crate::ui::nav::set_active_layer(ui.ctx(), ui.layer_id());
+        let drawn = add(ui);
+        // egui itself closes a menu only after a click of the mouse.
+        if crate::ui::nav::picked_with_key(ui) {
+            ui.close();
+        }
+        drawn
+    })
 }
 
 /// A search field, `width` wide and `COMPACT` high, with a clear button

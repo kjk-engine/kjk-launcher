@@ -4,7 +4,8 @@
 //! `crate::game_setup` decides which rows there are and what they say.
 
 use super::activity_panel::buttons;
-use super::mods_list::{bordered, menu_item, menu_line, paint_row_back, Mark, RowEvent, Shown};
+use super::mods_list::{bordered, menu_item, menu_line, paint_row_back};
+use super::mods_list::{Mark, MenuPlace, RowEvent, Shown};
 use super::*;
 use crate::game_setup::{self, Part, State};
 use crate::mod_list as list;
@@ -22,18 +23,6 @@ pub(super) enum ItemAction {
     Bottom,
     /// Opens the item's page on Steam.
     Page,
-}
-
-/// The open menu of a Steam Workshop item.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ItemMenu {
-    pub(super) at: egui::Pos2,
-    pub(super) id: String,
-    /// The control that opened the menu, when the player used the keyboard
-    /// or a controller. It gets the focus back when the menu closes.
-    pub(super) opener: Option<egui::Id>,
-    /// Whether the first item of the menu still has to get the focus.
-    pub(super) focus: bool,
 }
 
 /// Where a row of Game setup has its signs and its words.
@@ -265,7 +254,7 @@ impl Ready {
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let idle = self.folder_check.is_none();
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(layout), |ui| {
-            folder_buttons(ui, "Choose folder", idle, self.couch)
+            folder_buttons(ui, "Choose folder", idle, self.types_paths())
         });
         if let Some(ask) = shown.inner.inner {
             events.push(RowEvent::AcademyFolder(ask));
@@ -360,20 +349,15 @@ impl Ready {
         let grip = grip.on_hover_text("Drag to move this item. Click to open its menu.");
 
         let primary = egui::PointerButton::Primary;
-        let menu = [&row, &grip].into_iter().find(|r| r.secondary_clicked());
+        let [on_row, on_grip] = [&row, &grip].map(|control| frame.opens_menu(ui, control));
+        let menu = (on_row.or(on_grip)).or_else(|| grip.clicked().then(|| MenuPlace::of(&grip)));
         if row.drag_started_by(primary) || grip.drag_started_by(primary) {
             events.push(RowEvent::ItemDrag(item.id.clone()));
         } else if row.clicked() {
             let action = ItemAction::Switch(!item.on);
             events.push(RowEvent::Item(item.id.clone(), action));
-        } else if let Some(from) = menu.or(grip.clicked().then_some(&grip)) {
-            let pointer = from.interact_pointer_pos();
-            events.push(RowEvent::ItemMenu(ItemMenu {
-                at: pointer.unwrap_or(from.rect.left_bottom()),
-                id: item.id.clone(),
-                opener: pointer.is_none().then_some(from.id),
-                focus: pointer.is_none(),
-            }));
+        } else if let Some(place) = menu {
+            events.push(RowEvent::ItemMenu(item.id.clone(), place));
         }
     }
 
@@ -480,15 +464,15 @@ impl Ready {
     }
 }
 
-/// The items of the menu of a Steam Workshop item, and which one the player
-/// picked.
+/// The items of the menu of the Steam Workshop item `id`, and which one the
+/// player picked.
 pub(super) fn item_menu_items(
     ui: &mut egui::Ui,
     listing: &Listing,
-    menu: &mut ItemMenu,
+    id: &str,
 ) -> Option<ItemAction> {
     let items = game_setup::items(listing);
-    let at = items.iter().position(|item| item.id == menu.id)?;
+    let at = items.iter().position(|item| item.id == id)?;
     let (first, last) = (at == 0, at + 1 == items.len());
     let on = items[at].on;
     let mut picked = None;
@@ -502,18 +486,14 @@ pub(super) fn item_menu_items(
         ("Move up", ItemAction::Up, !first),
         ("Move down", ItemAction::Down, !last),
         ("Move to bottom", ItemAction::Bottom, !last),
-        ("Open Steam page", ItemAction::Page, true),
     ] {
-        if action == ItemAction::Page {
-            menu_line(ui);
-        }
-        let response = menu_item(ui, words, "", false, enabled);
-        if std::mem::take(&mut menu.focus) {
-            response.request_focus();
-        }
-        if response.clicked() {
+        if menu_item(ui, words, "", false, enabled).clicked() {
             picked = Some(action);
         }
+    }
+    menu_line(ui);
+    if menu_item(ui, "Open Steam page", "", false, true).clicked() {
+        picked = Some(ItemAction::Page);
     }
     picked
 }

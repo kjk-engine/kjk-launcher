@@ -35,6 +35,8 @@ pub struct Entry {
     pub layer_id: egui::LayerId,
     pub role: Role,
     pub is_text_edit: bool,
+    /// Whether X on a controller opens a menu of this control.
+    pub has_menu: bool,
 }
 
 /// Persistent context key for the frame's collected focus entries.
@@ -91,6 +93,7 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
         layer_id: response.layer_id,
         role,
         is_text_edit,
+        has_menu: false,
     };
     ui.ctx().data_mut(|data| {
         let list = data.get_temp_mut_or_default::<Vec<Entry>>(next_ring_id());
@@ -105,6 +108,52 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
             list.push(entry);
         }
     });
+}
+
+/// Marks the control of `response`, which is in the ring already, as one that
+/// has a menu for X on a controller.
+pub fn offer_menu(ui: &egui::Ui, response: &egui::Response) {
+    ui.ctx().data_mut(|data| {
+        let list = data.get_temp_mut_or_default::<Vec<Entry>>(next_ring_id());
+        if let Some(entry) = list.iter_mut().find(|e| e.id == response.id) {
+            entry.has_menu = true;
+        }
+    });
+}
+
+/// The controls that were drawn so far in this frame.
+fn drawn(ctx: &egui::Context) -> Vec<Entry> {
+    ctx.data(|data| data.get_temp::<Vec<Entry>>(next_ring_id()))
+        .unwrap_or_default()
+}
+
+/// Whether the player pressed Enter or Space on a control in the layer of
+/// `ui`. A controller presses Enter for its A button.
+pub fn picked_with_key(ui: &egui::Ui) -> bool {
+    let keys = [egui::Key::Enter, egui::Key::Space];
+    let focused = ui.memory(|m| m.focused());
+    ui.input(|i| keys.into_iter().any(|key| i.key_pressed(key)))
+        && (drawn(ui.ctx()).iter())
+            .any(|entry| Some(entry.id) == focused && entry.layer_id == ui.layer_id())
+}
+
+/// Draws controls with `add`, and returns whether one of them has the focus.
+pub fn has_focus_in(ctx: &egui::Context, add: impl FnOnce()) -> bool {
+    let before = drawn(ctx).len();
+    add();
+    let focused = ctx.memory(|m| m.focused());
+    (drawn(ctx).iter().skip(before)).any(|entry| Some(entry.id) == focused)
+}
+
+/// Puts the focus on the first control in the layer `layer_id`. Returns
+/// false when the layer has no control that works yet, as on the first frame
+/// of a menu, on which egui only measures it.
+pub fn focus_first(ctx: &egui::Context, layer_id: egui::LayerId) -> bool {
+    let first = (drawn(ctx).iter()).find_map(|e| (e.layer_id == layer_id).then_some(e.id));
+    if let Some(id) = first {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+    first.is_some()
 }
 
 /// Marks `layer_id` as the active modal/popup focus layer for this frame so
@@ -133,8 +182,7 @@ pub fn begin_frame(ctx: &egui::Context) {
 /// and ordering entries top-to-bottom (then left-to-right) so bottom-panel
 /// controls such as the Couch Mode Exit button never precede page content.
 pub fn finish_frame(ctx: &egui::Context) -> Vec<Entry> {
-    let raw = ctx.data(|data| data.get_temp::<Vec<Entry>>(next_ring_id()));
-    let raw = raw.unwrap_or_default();
+    let raw = drawn(ctx);
     let explicit_top = active_layer(ctx);
     let mut filtered = if let Some(top) = explicit_top {
         let scoped: Vec<Entry> = raw.iter().filter(|e| e.layer_id == top).cloned().collect();
@@ -169,8 +217,10 @@ pub struct FocusNav {
     preferred_x: Option<f32>,
     /// Last focused widget ID (used to detect newly focused TextEdits).
     last_focused: Option<egui::Id>,
-    /// Focus ID to restore after a popup or dialog closes.
+    /// Focus ID to restore after a popup, a dialog or a view closes.
     pub return_focus: Option<egui::Id>,
+    /// The control that opened the open view, such as the Library.
+    opener: Option<egui::Id>,
     /// Whether a menu or a dialog was open on the last frame.
     covered: bool,
     /// Whether to request landing focus on the next frame (e.g. after a tab switch).
@@ -193,9 +243,38 @@ impl FocusNav {
         self.preferred_x = None;
     }
 
-    /// Returns whether `id` is registered as a `TextEdit` in the previous frame.
-    pub fn is_text_edit(&self, id: egui::Id) -> bool {
-        self.prev.iter().any(|e| e.id == id && e.is_text_edit)
+    /// The control that has the focus, as the previous frame drew it.
+    pub fn focused(&self, ctx: &egui::Context) -> Option<&Entry> {
+        let focused = ctx.memory(|m| m.focused())?;
+        self.prev.iter().find(|entry| entry.id == focused)
+    }
+
+    /// Whether the player types in the control that has the focus.
+    pub fn typing(&self, ctx: &egui::Context) -> bool {
+        self.focused(ctx).is_some_and(|entry| entry.is_text_edit)
+    }
+
+    /// Whether the player can reach a text field, which is one of the open
+    /// dialog while a dialog is open.
+    pub fn has_text_edit(&self) -> bool {
+        self.prev.iter().any(|entry| entry.is_text_edit)
+    }
+
+    /// Call this when the player opens a view that takes the place of other
+    /// controls. The control that opened it, or the button of the menu that
+    /// did, gets the focus back when the view closes.
+    pub fn opens_view(&mut self) {
+        self.opener = if self.covered {
+            self.return_focus
+        } else {
+            self.last_focused
+        };
+    }
+
+    /// Call this when the open view closes. Without a control that opened
+    /// it, `or` gets the focus.
+    pub fn closes_view(&mut self, or: Option<egui::Id>) {
+        self.return_focus = self.opener.take().or(or);
     }
 
     /// Computes the next widget to focus when moving in `dir` from `current`.
@@ -254,12 +333,15 @@ impl FocusNav {
     /// focus. That row is so far inside `view` that the list does not scroll
     /// back for it. Call this after the rows are drawn.
     pub fn keep_in_view(&self, ctx: &egui::Context, view: egui::Rect) {
+        // A menu, a dialog or a view closed, and its opener gets the focus.
+        if self.return_focus.is_some() {
+            return;
+        }
         let focused = ctx.memory(|m| m.focused());
         let was = (self.prev.iter())
             .find(|entry| Some(entry.id) == focused && view.contains(entry.rect.center()));
         let Some(was) = was else { return };
-        let drawn = ctx.data(|data| data.get_temp::<Vec<Entry>>(next_ring_id()));
-        let drawn = drawn.unwrap_or_default();
+        let drawn = drawn(ctx);
         if (drawn.iter()).any(|entry| entry.id == was.id && view.intersects(entry.rect)) {
             return;
         }
@@ -310,6 +392,9 @@ impl FocusNav {
                     self.preferred_x = None;
                     ctx.request_repaint();
                 }
+            } else if !covered {
+                // The focus did not go away with what closed.
+                self.return_focus = None;
             }
         } else {
             self.want_landing = false;
@@ -441,6 +526,7 @@ mod tests {
             layer_id: egui::LayerId::background(),
             role,
             is_text_edit: false,
+            has_menu: false,
         }
     }
 

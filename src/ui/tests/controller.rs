@@ -6,11 +6,11 @@ use super::offscreen::play_pad;
 use super::*;
 use crate::pad::NavDir;
 
-const DOWN: PadAction = PadAction::Move(NavDir::Down);
+pub(super) const DOWN: PadAction = PadAction::Move(NavDir::Down);
 const UP: PadAction = PadAction::Move(NavDir::Up);
 
 /// The Mods tab in Couch Mode.
-fn couch(name: &str) -> Window {
+pub(super) fn couch(name: &str) -> Window {
     let mut window = Window::mods(name, "ok", K1);
     window.ready().couch = true;
     window.settle();
@@ -18,35 +18,40 @@ fn couch(name: &str) -> Window {
 }
 
 /// Opens the profile menu and picks the line `words`.
-fn pick_in_profile_menu(window: &mut Window, words: &str) {
+pub(super) fn pick_in_profile_menu(window: &mut Window, words: &str) {
     window.ready().mods.profile_menu = true;
     window.settle();
     window.click(words);
 }
 
-fn pick_in_add_menu(window: &mut Window, words: &str) {
+pub(super) fn pick_in_add_menu(window: &mut Window, words: &str) {
     window.click("Add");
     window.wait_for(words);
     window.click(words);
 }
 
-fn change_library(window: &mut Window) {
+pub(super) fn change_library(window: &mut Window) {
     window.ready().open_page(settings::Page::Mods);
     window.wait_for("Keep downloads");
     window.click("Change");
 }
 
-/// Gives the focus to the control named `words`.
-fn focus_on(window: &mut Window, words: &str) {
+/// Gives the focus to the control named `words`, which is the smallest one
+/// there.
+pub(super) fn focus_on(window: &mut Window, words: &str) {
     let at = find(&window.harness, words);
-    let entry = (window.ready().nav.prev.iter()).find(|entry| entry.rect.contains(at));
-    let id = entry.expect("a control in the focus ring").id;
+    let entry = (window.ready().nav.prev.iter())
+        .filter(|entry| entry.rect.contains(at))
+        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
+    let id = entry
+        .unwrap_or_else(|| panic!("the focus cannot reach {words}"))
+        .id;
     window.harness.ctx.memory_mut(|m| m.request_focus(id));
     window.settle();
 }
 
 /// The words of the controls that the D-pad can reach now.
-fn reachable(window: &mut Window) -> Vec<String> {
+pub(super) fn reachable(window: &mut Window) -> Vec<String> {
     let ring: Vec<egui::Rect> = (window.ready().nav.prev.iter())
         .map(|entry| entry.rect)
         .collect();
@@ -100,7 +105,7 @@ fn an_open_menu_stays_open_when_the_full_check_starts_and_ends() {
 }
 
 /// Opens one dialog for a typed path.
-type Opens = fn(&mut Window);
+pub(super) type Opens = fn(&mut Window);
 
 /// A dialog for a typed path: what opens it, its title, its main button,
 /// what the player types, and two parts of the request that kjk gets.
@@ -115,7 +120,7 @@ struct Typed {
 
 /// Types the path of the file `name` in the window's folder into the open
 /// dialog and presses A. The player first empties the field.
-fn type_path(window: &mut Window, name: &str) {
+pub(super) fn type_path(window: &mut Window, name: &str) {
     window.ready().typed.as_mut().expect("the dialog").clear();
     window.settle();
     let path = window.dir.join(name);
@@ -124,7 +129,7 @@ fn type_path(window: &mut Window, name: &str) {
 }
 
 /// The Mods tab in Couch Mode, with a mod and a profile file on the disk.
-fn with_files(name: &str) -> Window {
+pub(super) fn with_files(name: &str) -> Window {
     let window = couch(name);
     fs::create_dir_all(window.dir.join("mod")).unwrap();
     for file in ["mod.zip", "old.kjkprofile"] {
@@ -254,7 +259,7 @@ fn with_the_keyboard_a_wrong_path_can_be_corrected_after_enter() {
 const MODS: [&str; 4] = ["K1 Community Patch", "Bigger Blasters", "HK Voice", "Robes"];
 
 /// Presses Down until the row of the mod `title` has the focus.
-fn go_to(window: &mut Window, title: &str) {
+pub(super) fn go_to(window: &mut Window, title: &str) {
     for _ in 0..40 {
         if window.selected() == [title] {
             return;
@@ -339,6 +344,49 @@ fn y_switches_all_selected_mods() {
     window.pad(PadAction::ActionY);
     for title in ["K1 Community Patch", "Bigger Blasters"] {
         assert_eq!(window.checked(title), Some(false), "{title}");
+    }
+}
+
+#[test]
+fn y_changes_only_the_selected_mods_that_the_player_sees() {
+    // What hides Bigger Blasters, which stays selected, and whether K1
+    // Community Patch still shows. The search finds one of its files.
+    let hides: [(&str, bool, Opens); 3] = [
+        ("search", true, |window| {
+            window.ready().mods.filter.search = "vandar".into();
+            window.wait_until("the search in the files", |window| {
+                !window.ready().mods.filter.file_matches.is_empty()
+            });
+        }),
+        ("filter", false, |window| {
+            window.ready().mods.filter.only = Some(crate::mod_list::Only::Off)
+        }),
+        ("fold", true, |window| {
+            let folds = &mut window.ready().config.mods_folded;
+            let folded = folds.entry("restored".into()).or_default();
+            folded.insert(crate::mod_list::NO_GROUP.into());
+        }),
+    ];
+    for (name, left, hide) in hides {
+        let mut window = Window::mods(&format!("pad-hidden-{name}"), "ok", K1);
+        go_to(&mut window, "Bigger Blasters");
+        assert!(window.shows("Turn off mod"), "{name}");
+        // The first mod is in a group of its own, which stays unfolded. The
+        // focus is outside the list, so that it selects no other mod.
+        window.ready().mods.selection.toggle("k1cp");
+        focus_on(&mut window, "Filter");
+        hide(&mut window);
+        window.settle();
+        assert_eq!(window.selected().len(), 2, "{name}");
+        assert_eq!(window.shows("Turn off mod"), left, "{name}");
+        assert!(!window.shows("Turn off 2 mods"), "{name}");
+        window.pad(PadAction::ActionY);
+        if left {
+            window.sent(r#""name":"k1cp""#);
+        } else {
+            window.never_sent(r#""name":"k1cp""#);
+        }
+        window.never_sent(r#""name":"bigger-blasters""#);
     }
 }
 
@@ -434,6 +482,73 @@ fn a_held_d_pad_reaches_the_last_mod_of_a_long_list() {
     let listing = window.ready().mods.seen.clone().unwrap();
     let all: Vec<&str> = listing.mods().map(|row| row.name.as_str()).collect();
     assert_eq!(selected, all);
+}
+
+/// The height of `words` in the window, or `None` when they scrolled away.
+fn height(window: &Window, words: &str) -> Option<f32> {
+    let all = labels(&window.harness);
+    let found = all.into_iter().find(|(label, ..)| label == words);
+    found.map(|(_, at, _)| at.y)
+}
+
+#[test]
+fn the_right_stick_scrolls_the_side_panel_or_the_list_and_never_both() {
+    // The first case of each panel has the focus in the list, the second one
+    // in the panel beside the list, and the third one in the panel over it.
+    // The two words of a case are in the list and in the panel.
+    let activity: Opens = |window| window.ready().show_side(inspector::Side::Activity);
+    let inspector: Opens = |window| window.ready().show_side(inspector::Side::Inspector);
+    let cases = [
+        ("activity", 960.0, activity, None, "AI access", true),
+        (
+            "activity-focus",
+            960.0,
+            activity,
+            Some("Pause AI"),
+            "AI access",
+            false,
+        ),
+        ("activity-over", 800.0, activity, None, "AI access", false),
+        ("inspector", 960.0, inspector, None, "Needs", true),
+        (
+            "inspector-focus",
+            960.0,
+            inspector,
+            Some("Conflicts"),
+            "Needs",
+            false,
+        ),
+        ("inspector-over", 800.0, inspector, None, "Needs", false),
+    ];
+    at_once(
+        &cases,
+        |(name, width, open, focus, in_panel, list_moves)| {
+            let mut window = low(&format!("stick-{name}"));
+            window.harness.set_size(egui::vec2(*width, 300.0));
+            open(&mut window);
+            window.settle();
+            if let Some(words) = focus {
+                focus_on(&mut window, words);
+            }
+            let heights = |window: &Window| ["Fixes", in_panel].map(|words| height(window, words));
+            let before = heights(&window);
+            window.ready().scroll_velocity = 300.0;
+            for _ in 0..12 {
+                window.harness.step();
+            }
+            let after = heights(&window);
+            let moved = [before[0] != after[0], before[1] != after[1]];
+            // Over the list, the panel is the only one on screen.
+            let list = *width > theme::MODS_NARROW || *list_moves;
+            assert_eq!(before[0].is_some(), list, "{name}: {:#?}", window.words());
+            assert!(before[1].is_some(), "{name}: {:#?}", window.words());
+            assert_eq!(
+                moved,
+                [*list_moves, !*list_moves],
+                "{name}: {before:?} {after:?}"
+            );
+        },
+    );
 }
 
 #[test]

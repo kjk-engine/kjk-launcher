@@ -325,7 +325,7 @@ impl Ready {
         };
         let checking = self.folder_check.as_ref().map(|check| check.game);
         let mut asked = None;
-        let couch = self.couch;
+        let typed = self.types_paths();
         widgets::row(
             ui,
             |ui| {
@@ -345,7 +345,7 @@ impl Ready {
                 }
             },
             |ui| {
-                asked = folder_buttons(ui, label, checking.is_none(), couch).inner;
+                asked = folder_buttons(ui, label, checking.is_none(), typed).inner;
                 ui.add_space(theme::SPACE_4);
                 if checking == Some(game) {
                     ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
@@ -502,11 +502,10 @@ impl Ready {
             .or((button.clicked() || toggle_requested).then_some(egui::SetOpenCommand::Toggle));
         let was_open = self.was_version_menu_open;
         let menu_scroll_delta = self.pending_scroll_delta;
-        let shown = widgets::menu(&button)
-            .open_memory(open)
-            .width(theme::MENU_WIDTH)
-            .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+        let shown = widgets::menu(
+            &button,
+            |menu| menu.open_memory(open).width(theme::MENU_WIDTH),
+            |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("version_menu_scroll")
                     .max_height(theme::MENU_HEIGHT)
@@ -560,28 +559,21 @@ impl Ready {
                                 }
                                 if resp.clicked() {
                                     picked = Some(row.clone());
-                                    ui.close();
                                 }
                             }
                             ui.add_space(theme::SPACE_2);
                         }
                     });
                 widgets::hairline(ui);
-                if widgets::menu_row(ui, "Add your own build", Text::Body, "").clicked() {
-                    add = true;
-                    ui.close();
-                }
-                if widgets::menu_row(ui, "Show all versions", Text::Body, "").clicked() {
-                    show_all = true;
-                    ui.close();
-                }
-            });
+                add = widgets::menu_row(ui, "Add your own build", Text::Body, "").clicked();
+                show_all = widgets::menu_row(ui, "Show all versions", Text::Body, "").clicked();
+            },
+        );
         if let Some(inner) = shown {
             self.version_menu_open = true;
             // Trap focus and clicks inside the popup so hidden offer-box
             // buttons behind it cannot be focused or activated blindly.
             ctx.memory_mut(|m| m.set_modal_layer(inner.response.layer_id));
-            nav::set_active_layer(ctx, inner.response.layer_id);
         } else if was_open && !show_all && !add {
             self.nav.return_focus = Some(button.id);
         }
