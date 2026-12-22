@@ -194,6 +194,12 @@ enum Confirm {
     MoveKjk(PathBuf),
     /// Use this folder, which already has kjk's files, as kjk's folder.
     UseKjk(PathBuf),
+    /// Use the folder `to` for the library, although kjk found no files of
+    /// the mods in the folder `from`.
+    MoveMissingLibrary {
+        from: PathBuf,
+        to: PathBuf,
+    },
 }
 
 /// The game folders as the selected version reports them.
@@ -230,6 +236,8 @@ enum FolderFor {
     Game(Game),
     InstallDir,
     KjkFolder,
+    /// The library of the mods.
+    Library,
 }
 
 impl FolderFor {
@@ -239,6 +247,7 @@ impl FolderFor {
             FolderFor::Game(game) => format!("Choose the {} folder", game.name()),
             FolderFor::InstallDir => "Choose the folder for kjk's versions".into(),
             FolderFor::KjkFolder => "Choose the new place for the kjk folder".into(),
+            FolderFor::Library => "Choose the new library folder".into(),
         }
     }
 }
@@ -1019,7 +1028,7 @@ impl Ready {
                     .as_deref()
                     .and_then(std::path::Path::parent)
                     .map(std::path::Path::to_path_buf),
-                FolderFor::Game(_) => None,
+                FolderFor::Game(_) | FolderFor::Library => None,
             };
             let mut dialog = rfd::FileDialog::new().set_title(folder_for.title());
             if let Some(start) = start {
@@ -1052,6 +1061,7 @@ impl Ready {
             FolderFor::Game(game) => self.game_folder_chosen(ctx, game, folder),
             FolderFor::InstallDir => self.install_dir_chosen(folder),
             FolderFor::KjkFolder => self.kjk_folder_chosen(folder),
+            FolderFor::Library => self.move_library_to(folder, false),
         }
     }
 

@@ -12,6 +12,8 @@
 #   m3          as ok, and is a kjk whose hello does not name `game_setup`
 #   ja_off      as ok, but the profile of KOTOR II has Jedi Academy off
 #   ja_missing  as ok, but kjk cannot find Jedi Academy
+#   no_library  as ok, but the library folder is missing, so a move of the
+#               library needs `without_old_files`
 #   refuse      refuses the launcher's hello
 #   crash       says hello, reads the launcher's hello and exits with 1
 #   crash_once  crashes on its first start only, then acts as ok
@@ -65,7 +67,7 @@ fi
 protocol=1
 if [ "$mode" = "newer" ]; then protocol=2; fi
 features='"touched_profiles","start_error","playing","state","folders","groups","titles","pair_warnings","issue_bodies","file_search","ignore_warnings","touched_mods","profile_export_import","play_game","check"'
-if [ "$mode" != "m3" ]; then features="$features,\"game_setup\""; fi
+if [ "$mode" != "m3" ]; then features="$features,\"game_setup\",\"library_missing\""; fi
 if [ "$mode" = "plain" ]; then features=; fi
 
 # The newest revision, the revision of the last full check, and the library
@@ -74,6 +76,8 @@ rev=3
 newest='"actor":"You","ai":false'
 checked=2
 library=/kjk/mods/library
+library_there=true
+if [ "$mode" = "no_library" ]; then library_there=false; fi
 broken=""
 # The profile that the last change was for.
 target=restored
@@ -146,7 +150,9 @@ checked_health() {
 ready='{"state":"ready","problems":0,"warnings":0,"paused":[],"install_check":"not_needed","line":"Ready"}'
 playing='{"game":"k1","profile":"restored","name":"Restored and fixed","since":1}'
 folders() {
-  echo "\"library\":\"$library\",\"default_library\":\"/kjk/mods/library\",\"downloads\":\"/kjk/mods/downloads\",\"keep_downloads\":false"
+  exists=
+  if [ "$mode" != "m3" ]; then exists="\"library_exists\":$library_there,"; fi
+  echo "\"library\":\"$library\",$exists\"default_library\":\"/kjk/mods/library\",\"downloads\":\"/kjk/mods/downloads\",\"keep_downloads\":false"
 }
 
 # The text field $2 of the request $1.
@@ -419,6 +425,20 @@ while IFS= read -r line; do
         *hk-voice*) reply "$id" "{\"kind\":\"plain_files\",\"id\":\"hk-voice\",\"game\":\"k1\",\"files\":3,\"bytes\":2048,\"untrusted_metadata\":$(theirs '"name":"HK Voice","version":"1.0"')}" ;;
         *tsl*) reply "$id" "{\"kind\":\"plain_files\",\"id\":\"tsl-mod\",\"game\":\"tsl\",\"files\":3,\"bytes\":2048,\"untrusted_metadata\":$(theirs '"name":"TSL Mod","version":"1.0"')}" ;;
         *) reply "$id" "{\"kind\":\"tsl_patch\",\"id\":\"new-mod\",\"game\":\"k1\",\"files\":20,\"bytes\":4096,\"untrusted_metadata\":$(theirs '"name":"New Mod","version":"2.1","options":[{"name":"Full install","description":"Adds 2 areas"},{"name":"Original music"}]')}" ;;
+      esac ;;
+    no_library:folders)
+      case "$line" in
+        *'"without_old_files":true'*)
+          rest=${line#*\"library\":\"}
+          to=${rest%%\"*}
+          moved=",\"moved\":{\"from\":\"$library\",\"to\":\"$to\",\"files\":0,\"bytes\":0,\"profiles\":[\"restored\"],\"left_behind\":0}"
+          library=$to
+          library_there=true
+          reply "$id" "{$(folders)$moved}" ;;
+        *'"library":'*)
+          refuse "$id" LIBRARY_MISSING "kjk cannot find the library folder $library, and the profile restored uses mods from it. The library stays where it is." ;;
+        *)
+          reply "$id" "{$(folders)}" ;;
       esac ;;
     *:folders)
       moved=

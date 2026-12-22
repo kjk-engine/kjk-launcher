@@ -910,6 +910,9 @@ pub struct Connected {
 #[serde(default)]
 pub struct Folders {
     pub library: PathBuf,
+    /// Whether the library folder is there. kjk makes the folder when the
+    /// player adds the first mod. An older kjk does not say it.
+    pub library_exists: Option<bool>,
     pub default_library: PathBuf,
     pub downloads: PathBuf,
     /// Whether kjk keeps a copy of each archive that the player adds.

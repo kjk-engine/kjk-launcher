@@ -25,8 +25,8 @@
 //!   the wheel there.
 //! - `size <width>x<height>` changes the window's size.
 //! - `wait <seconds>` lets the launcher run that long.
-//! - `see <words>` and `gone <words>` fail unless a label has, or no label
-//!   has, those words.
+//! - `see <words>` and `gone <words>` wait until a label has, or no label
+//!   has, those words. They fail after 30 seconds.
 //! - `sh <command>` runs a shell command and waits for it to end.
 //! - `reopen <command>` closes the launcher, runs a shell command, and opens
 //!   the launcher again.
@@ -44,6 +44,10 @@ use std::time::Instant;
 /// service and a fade are done.
 const SETTLE: Duration = Duration::from_millis(700);
 const FRAME: Duration = Duration::from_millis(16);
+
+/// How long a step waits for the words that it names. On a busy computer
+/// the mod service needs seconds to answer.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A file or a folder that a script drops on the window.
 #[derive(Debug)]
@@ -98,6 +102,14 @@ pub(super) fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, boo
 /// The place of the control a step names: a label with exactly those words,
 /// or else one that contains them. Controls that take clicks come first.
 pub(super) fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
+    search(harness, target).unwrap_or_else(|| {
+        let all = labels(harness);
+        let seen: Vec<&str> = all.iter().map(|(label, ..)| label.as_str()).collect();
+        panic!("nothing on screen is labelled {target:?}. On screen: {seen:#?}")
+    })
+}
+
+fn search(harness: &Harness<'_, App>, target: &str) -> Option<egui::Pos2> {
     let (words, nth) = match target.rsplit_once(" @") {
         Some((words, n)) if n.parse::<usize>().is_ok() => (words, n.parse().unwrap_or(1)),
         _ => (target, 1),
@@ -114,11 +126,24 @@ pub(super) fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
         let mut hits =
             (all.iter()).filter(|(label, _, clicks)| named(label) && (*clicks || !needs_click));
         if let Some((_, at, _)) = hits.nth(nth - 1) {
-            return *at;
+            return Some(*at);
         }
     }
-    let seen: Vec<&str> = all.iter().map(|(label, ..)| label.as_str()).collect();
-    panic!("nothing on screen is labelled {target:?}. On screen: {seen:#?}");
+    None
+}
+
+/// Runs the launcher until `done`, for `PATIENCE` at most.
+fn wait_until(harness: &mut Harness<'_, App>, done: impl Fn(&Harness<'_, App>) -> bool) {
+    let end = Instant::now() + PATIENCE;
+    while !done(harness) && Instant::now() < end {
+        run_for(harness, FRAME);
+    }
+}
+
+/// `find`, once the control is on screen.
+fn await_control(harness: &mut Harness<'_, App>, target: &str) -> egui::Pos2 {
+    wait_until(harness, |harness| search(harness, target).is_some());
+    find(harness, target)
 }
 
 pub(super) fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
@@ -170,11 +195,17 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
             eprintln!("saved {}", to.display());
             return;
         }
-        "click" => click(harness, find(harness, rest), Primary),
-        "rclick" => click(harness, find(harness, rest), Secondary),
+        "click" | "rclick" => {
+            let button = if step == "click" { Primary } else { Secondary };
+            let at = await_control(harness, rest);
+            click(harness, at, button);
+        }
         "at" => click(harness, pair(rest, ' ').to_pos2(), Primary),
         "rat" => click(harness, pair(rest, ' ').to_pos2(), Secondary),
-        "hover" => harness.hover_at(find(harness, rest)),
+        "hover" => {
+            let at = await_control(harness, rest);
+            harness.hover_at(at);
+        }
         "over" => harness.hover_at(pair(rest, ' ').to_pos2()),
         "leave" => harness.remove_cursor(),
         "key" => {
@@ -204,10 +235,12 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
             return;
         }
         "see" | "gone" => {
-            let there = labels(harness)
-                .iter()
-                .any(|(label, ..)| label.contains(rest));
-            assert_eq!(there, step == "see", "{line}: {:#?}", labels(harness));
+            let done = |harness: &Harness<'_, App>| {
+                let mut all = labels(harness).into_iter();
+                all.any(|(label, ..)| label.contains(rest)) == (step == "see")
+            };
+            wait_until(harness, done);
+            assert!(done(harness), "{line}: {:#?}", labels(harness));
             return;
         }
         "sh" => run_shell(rest),

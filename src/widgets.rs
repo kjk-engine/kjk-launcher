@@ -655,6 +655,7 @@ pub fn status(ui: &mut egui::Ui, status: Status, word: &str) {
             dot(ui);
         } else {
             dot(ui);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             words(ui);
         }
     });

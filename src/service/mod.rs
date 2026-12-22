@@ -219,6 +219,12 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// Whether kjk refused to move the library, because the files of the
+    /// profiles' mods are not in the old folder.
+    pub fn library_missing(&self) -> bool {
+        self.code == "LIBRARY_MISSING"
+    }
+
     pub(crate) fn new(code: &str, message: &str) -> Refusal {
         Refusal {
             code: code.into(),

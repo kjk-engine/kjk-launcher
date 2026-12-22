@@ -222,11 +222,18 @@ impl Ready {
             widgets::muted(ui, "The launcher cannot find the kjk folder.");
             return;
         };
-        let moving = self.mods.folders.asked == Some(FolderChange::Move);
+        let moving = matches!(self.mods.folders.asked, Some(FolderChange::Move(_)));
         let changing = self.mods.folders.changing();
         let running = self.game_running();
         let key = (library.clone(), self.visit);
         let there = *(self.looked.library).get(key, |(library, _)| library.is_dir());
+        let there = (folders.as_ref())
+            .and_then(|folders| folders.library_exists)
+            .unwrap_or(there);
+        let missing = (folders.as_ref()).and_then(|folders| {
+            let profiles = &self.service.view().profiles;
+            missing_words(folders, profiles.iter().any(|profile| profile.mods > 0))
+        });
         let (mut open, mut change) = (false, false);
         widgets::row(
             ui,
@@ -270,6 +277,8 @@ impl Ready {
             widgets::progress(ui, progress.done as f32 / progress.total.max(1) as f32);
         } else if moving {
             widgets::muted(ui, "kjk is moving the library.");
+        } else if let Some(words) = missing {
+            widgets::status(ui, Status::Error, words);
         }
         if let Some((status, words)) = &self.mods.folders.result {
             widgets::status(ui, *status, words);
@@ -338,24 +347,34 @@ impl Ready {
     /// Asks for a new library folder, and asks kjk to move the library
     /// there.
     fn move_library(&mut self) {
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Choose the new library folder")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.mods.folders.asked = Some(FolderChange::Move);
+        if let Some(folder) = self.ask_folder(FolderFor::Library) {
+            self.move_library_to(folder, false);
+        }
+    }
+
+    /// Asks kjk to move the library to `folder`. `without_files` moves it
+    /// although the files of the profiles' mods are missing.
+    pub(super) fn move_library_to(&mut self, folder: PathBuf, without_files: bool) {
+        let mut request = json!({ "op": "folders", "library": folder });
+        if without_files {
+            request["without_old_files"] = json!(true);
+        }
+        self.mods.folders.asked = Some(FolderChange::Move(folder));
         self.mods.folders.result = None;
-        let request = json!({ "op": "folders", "library": folder });
         self.service.query(Query::Folders, request);
     }
 
-    /// Reads the service's answer about the mods folders.
+    /// Reads the service's answer about the mods folders. When kjk did not
+    /// move the library because its files are missing, a question asks
+    /// whether to go on without them.
     pub(super) fn folders_answer(&mut self) {
         let Some(answer) = self.service.take_answer(Query::Folders) else {
             return;
         };
-        self.mods.folders.answered(answer);
+        if let Some(to) = self.mods.folders.answered(answer) {
+            let from = self.mod_folders().unwrap_or_default().library;
+            self.confirm = Some(Confirm::MoveMissingLibrary { from, to });
+        }
     }
 
     /// The save editor, the backups, and whether to back up before a new
@@ -663,34 +682,57 @@ impl FoldersPage {
         !matches!(self.asked, None | Some(FolderChange::Read))
     }
 
-    /// Takes the service's answer to what the page asked.
-    fn answered(&mut self, answer: Answer) {
+    /// Takes the service's answer to what the page asked. Answers the new
+    /// library folder when kjk refused the move because the files of the
+    /// mods are missing.
+    fn answered(&mut self, answer: Answer) -> Option<PathBuf> {
         let asked = self.asked.take();
-        match answer {
-            Ok(value) => {
+        match (answer, asked) {
+            (Err(refusal), Some(FolderChange::Move(to))) if refusal.library_missing() => {
+                return Some(to);
+            }
+            (Ok(value), asked) => {
                 self.read = serde_json::from_value(value.clone()).ok();
                 self.unknown = self.read.is_none();
-                if asked == Some(FolderChange::Move) {
+                if matches!(asked, Some(FolderChange::Move(_))) {
                     self.result = Some((Status::Ok, moved_words(&value)));
                 }
             }
             // The page asks again once the service runs again.
-            Err(refusal) if refusal.stopped() && asked == Some(FolderChange::Read) => {}
-            Err(refusal) => {
+            (Err(refusal), Some(FolderChange::Read)) if refusal.stopped() => {}
+            (Err(refusal), asked) => {
                 self.unknown |= asked == Some(FolderChange::Read);
                 self.result = Some((Status::Error, refusal.sentence()));
             }
         }
+        None
     }
 }
 
 /// A `folders` request of the Settings page.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum FolderChange {
     Read,
-    Move,
+    /// Moves the library to this folder.
+    Move(PathBuf),
     /// Turns Keep downloads on or off.
     Keep(bool),
+}
+
+/// What the page says while kjk cannot find the library folder. `mods` is
+/// whether a profile has mods. A player without mods who never moved the
+/// library has no library folder yet, and then nothing is missing.
+fn missing_words(folders: &mod_view::Folders, mods: bool) -> Option<&'static str> {
+    if folders.library_exists != Some(false) {
+        return None;
+    }
+    if mods {
+        Some("kjk cannot find this folder, so the mods in your profiles miss their files. If the folder is on another disk, connect the disk.")
+    } else if folders.library != folders.default_library {
+        Some("kjk cannot find this folder. If the folder is on another disk, connect the disk.")
+    } else {
+        None
+    }
 }
 
 /// The sentences about a finished library move, from the `moved` field of
@@ -701,6 +743,9 @@ fn moved_words(answer: &Value) -> String {
         return "The library is already in that folder.".into();
     }
     let files = moved["files"].as_u64().unwrap_or(0);
+    if files == 0 {
+        return "kjk uses the new folder now. There were no files to move.".into();
+    }
     let bytes = moved["bytes"].as_u64().unwrap_or(0);
     let mut words = format!(
         "kjk moved {} ({}) to the new folder.",
@@ -720,8 +765,8 @@ fn moved_words(answer: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{moved_words, FolderChange, FoldersPage};
-    use crate::service::{Refusal, STOPPED};
+    use super::{missing_words, moved_words, FolderChange, FoldersPage};
+    use crate::service::{view::Folders, Refusal, STOPPED};
     use serde_json::json;
 
     #[test]
@@ -754,16 +799,66 @@ mod tests {
     fn a_folder_change_is_out_only_until_its_answer() {
         for (asked, changing) in [
             (FolderChange::Read, false),
-            (FolderChange::Move, true),
+            (FolderChange::Move("/new".into()), true),
             (FolderChange::Keep(true), true),
         ] {
+            let case = format!("{asked:?}");
             let mut page = FoldersPage {
                 asked: Some(asked),
                 ..FoldersPage::default()
             };
-            assert_eq!(page.changing(), changing, "{asked:?}");
+            assert_eq!(page.changing(), changing, "{case}");
             page.answered(Err(Refusal::new("BUSY", "kjk runs now")));
-            assert!(!page.changing(), "{asked:?}");
+            assert!(!page.changing(), "{case}");
+        }
+    }
+
+    #[test]
+    fn only_a_move_without_its_files_asks_to_go_on() {
+        let to = || FolderChange::Move("/new".into());
+        for (asked, code, asks) in [
+            (to(), "LIBRARY_MISSING", true),
+            (to(), "BUSY", false),
+            (FolderChange::Keep(true), "LIBRARY_MISSING", false),
+        ] {
+            let case = format!("{asked:?} {code}");
+            let mut page = FoldersPage {
+                asked: Some(asked),
+                ..FoldersPage::default()
+            };
+            let folder = page.answered(Err(Refusal::new(code, "kjk did not do it")));
+            assert_eq!(folder, asks.then(|| "/new".into()), "{case}");
+            // The question says it, or the line below the folder does.
+            assert_eq!(page.result.is_none(), asks, "{case}");
+        }
+    }
+
+    #[test]
+    fn the_page_says_when_the_library_folder_is_missing() {
+        let mods = "kjk cannot find this folder, so the mods in your profiles miss their files. If the folder is on another disk, connect the disk.";
+        let folder =
+            "kjk cannot find this folder. If the folder is on another disk, connect the disk.";
+        for (library, exists, has_mods, expected) in [
+            ("/disk", Some(false), true, Some(mods)),
+            ("/kjk", Some(false), true, Some(mods)),
+            ("/disk", Some(false), false, Some(folder)),
+            // A player who never added a mod.
+            ("/kjk", Some(false), false, None),
+            ("/disk", Some(true), true, None),
+            // An older kjk does not say it.
+            ("/disk", None, true, None),
+        ] {
+            let folders = Folders {
+                library: library.into(),
+                library_exists: exists,
+                default_library: "/kjk".into(),
+                ..Folders::default()
+            };
+            assert_eq!(
+                missing_words(&folders, has_mods),
+                expected,
+                "{library} {exists:?} {has_mods}"
+            );
         }
     }
 
@@ -777,6 +872,10 @@ mod tests {
             (
                 json!({ "files": 1, "bytes": 2_000, "left_behind": 1, "from": "/old" }),
                 "kjk moved 1 file (2 KB) to the new folder. kjk could not delete 1 old file in /old. You can delete what is left there yourself.",
+            ),
+            (
+                json!({ "files": 0, "bytes": 0, "left_behind": 0, "from": "/old" }),
+                "kjk uses the new folder now. There were no files to move.",
             ),
             (json!(null), "The library is already in that folder."),
         ];

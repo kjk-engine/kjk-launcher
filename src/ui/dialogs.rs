@@ -129,6 +129,19 @@ impl Ready {
                 "Use this folder",
                 None,
             ),
+            Confirm::MoveMissingLibrary { from, to } => (
+                "The library is missing",
+                vec![
+                    say("kjk cannot find the files of your mods in the library folder, so the library did not move. If the folder is on another disk, choose Cancel, connect the disk and move the library again."),
+                    Line::Label("Library folder"),
+                    path(from),
+                    Line::Label("New folder"),
+                    path(to),
+                    say("If you go on without the files, kjk uses the new folder. The mods in your profiles then miss their files, and kjk pauses them until you add them again."),
+                ],
+                "Go on without the files",
+                None,
+            ),
         }
     }
 
@@ -222,6 +235,7 @@ impl Ready {
             // Started above.
             Confirm::MoveKjk(_) => {}
             Confirm::UseKjk(to) => self.use_kjk_folder(to),
+            Confirm::MoveMissingLibrary { to, .. } => self.move_library_to(to, true),
             Confirm::ChangeFolder(dir) => {
                 if yes {
                     self.start_move(ctx, dir);

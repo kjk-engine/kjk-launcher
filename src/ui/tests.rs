@@ -220,6 +220,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
     program
 }
 
+mod library;
 mod override_card;
 mod setup;
 mod waiting;
