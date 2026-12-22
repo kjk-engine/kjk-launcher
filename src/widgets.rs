@@ -1,6 +1,7 @@
 //! The design system's controls, drawn with the `theme` tokens: buttons,
 //! status words, hairlines and section labels.
 
+use crate::service::view::{joined, Meaning, Part};
 use crate::theme::{self, Text};
 use eframe::egui::{self, CornerRadius, RichText, Stroke};
 
@@ -33,7 +34,8 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let button = egui::Button::new(text(label, Text::Body, theme::ON_INK))
         .fill(theme::INK)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD));
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .wrap_mode(egui::TextWrapMode::Extend);
     add(ui, button)
 }
 
@@ -47,17 +49,28 @@ fn outlined(label: &str, style: Text) -> egui::Button<'static> {
         .fill(egui::Color32::TRANSPARENT)
         .stroke(Stroke::new(theme::HAIRLINE, theme::CONTROL_BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .wrap_mode(egui::TextWrapMode::Extend)
 }
 
 /// A compact secondary button for the end of a row or the side of a line
 /// of text: label-size words, `COMPACT` high, `SPACE_3` at each side.
 pub fn compact_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let button = outlined(label, Text::Label).min_size(egui::vec2(0.0, theme::COMPACT));
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
-        add(ui, button)
-    })
-    .inner
+    compact(ui, outlined(label, Text::Label))
+}
+
+/// Adds `button` as a compact one, whose words stay on one line. It uses no
+/// child `Ui`, because a row that wraps cannot move a child `Ui` to its next
+/// line.
+fn compact(ui: &mut egui::Ui, button: egui::Button) -> egui::Response {
+    let button = button
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .min_size(egui::vec2(0.0, theme::COMPACT))
+        .wrap_mode(egui::TextWrapMode::Extend);
+    let compact = egui::vec2(theme::SPACE_3, 0.0);
+    let padding = std::mem::replace(&mut ui.spacing_mut().button_padding, compact);
+    let response = add(ui, button);
+    ui.spacing_mut().button_padding = padding;
+    response
 }
 
 /// A compact primary button: an `INK` fill with label-size `ON_INK` words,
@@ -65,14 +78,8 @@ pub fn compact_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 pub fn compact_primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let button = egui::Button::new(text(label, Text::Label, theme::ON_INK))
         .fill(theme::INK)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .min_size(egui::vec2(0.0, theme::COMPACT));
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
-        add(ui, button)
-    })
-    .inner
+        .stroke(Stroke::NONE);
+    compact(ui, button)
 }
 
 /// A compact primary button that opens a menu: `compact_primary` with a
@@ -150,14 +157,8 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) 
 pub fn ai_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let button = egui::Button::new(text(label, Text::Label, theme::AI))
         .fill(theme::over_ground(theme::AI, 120))
-        .stroke(Stroke::new(theme::HAIRLINE, theme::AI))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .min_size(egui::vec2(0.0, theme::COMPACT));
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_3, 0.0);
-        add(ui, button)
-    })
-    .inner
+        .stroke(Stroke::new(theme::HAIRLINE, theme::AI));
+    compact(ui, button)
 }
 
 /// A compact number field, `COMPACT` high, that takes whole numbers in
@@ -348,7 +349,9 @@ pub fn state_word(ui: &mut egui::Ui, word: &str, color: egui::Color32) {
 
 /// A button that is only its words, such as "Show details".
 pub fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let button = egui::Button::new(text(label, Text::Label, theme::INK)).frame(false);
+    let button = egui::Button::new(text(label, Text::Label, theme::INK))
+        .frame(false)
+        .wrap_mode(egui::TextWrapMode::Extend);
     add(ui, button)
 }
 
@@ -679,11 +682,19 @@ pub fn pill(
     dot: Option<egui::Color32>,
     menu: bool,
 ) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(
-        words.to_string(),
-        theme::font(Text::Body),
-        theme::INK_BRIGHT,
-    );
+    let format = egui::TextFormat::simple(theme::font(Text::Body), theme::INK_BRIGHT);
+    let job = egui::text::LayoutJob::single_section(words.to_string(), format);
+    pill_of(ui, job, words, dot, menu)
+}
+
+fn pill_of(
+    ui: &mut egui::Ui,
+    job: egui::text::LayoutJob,
+    words: &str,
+    dot: Option<egui::Color32>,
+    menu: bool,
+) -> egui::Response {
+    let galley = ui.painter().layout_job(job);
     let gap = theme::SPACE_2 + theme::DOT;
     let room = [dot.is_some(), menu].iter().filter(|on| **on).count() as f32 * gap;
     let size = egui::vec2(galley.size().x + room + 2.0 * theme::PILL_PAD, theme::PILL);
@@ -722,35 +733,59 @@ pub fn pill(
     response
 }
 
-/// A health line, such as "Ready · 2 warnings": a dot, then the words in
-/// the label style. Whatever follows the first " · " is in `WARN` when
-/// `issues` is true, and so is a line of counts alone, such as "2
-/// warnings". With `Status::Error` the dot and all the words are in
-/// `ERROR`.
-pub fn health(ui: &mut egui::Ui, status: Status, line: &str, issues: bool) {
+/// The color of the words of a part of a health line.
+pub fn meaning_color(meaning: Meaning) -> egui::Color32 {
+    match meaning {
+        Meaning::Ready => theme::INK,
+        Meaning::Warnings => theme::WARN,
+        Meaning::CantStart | Meaning::Problems | Meaning::Paused => theme::ERROR,
+    }
+}
+
+/// The parts of a health line on one line, each in its color, with " · "
+/// between them.
+fn health_words(parts: &[Part], style: Text) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |words: &str, color: egui::Color32| {
+        let format = egui::TextFormat::simple(theme::font(style), color);
+        job.append(words, 0.0, format);
+    };
+    for (n, (meaning, words)) in parts.iter().enumerate() {
+        if n > 0 {
+            add(" · ", theme::INK_FAINT);
+        }
+        add(words, meaning_color(*meaning));
+    }
+    job
+}
+
+/// The dot before a health line: `OK` for a profile that is ready, and
+/// else the color of the line's first part.
+fn health_dot(parts: &[Part]) -> egui::Color32 {
+    match parts.first() {
+        Some((Meaning::Ready, _)) | None => theme::OK,
+        Some((meaning, _)) => meaning_color(*meaning),
+    }
+}
+
+/// A health line, such as "Ready · 2 warnings": a dot, then the parts in
+/// the label style, each in the color of its meaning.
+pub fn health(ui: &mut egui::Ui, parts: &[Part]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
         let size = egui::vec2(theme::DOT, theme::DOT);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         ui.painter()
-            .circle_filled(rect.center(), theme::DOT / 2.0, status.color());
-        let font = theme::font(Text::Label);
-        let mut job = egui::text::LayoutJob::default();
-        let mut part = |words: &str, color: egui::Color32| {
-            job.append(words, 0.0, egui::TextFormat::simple(font.clone(), color));
-        };
-        match line.split_once(" · ") {
-            _ if status == Status::Error => part(line, theme::ERROR),
-            Some((first, rest)) if issues => {
-                part(first, theme::INK);
-                part(" · ", theme::INK);
-                part(rest, theme::WARN);
-            }
-            None if issues => part(line, theme::WARN),
-            _ => part(line, theme::INK),
-        }
-        ui.label(job);
+            .circle_filled(rect.center(), theme::DOT / 2.0, health_dot(parts));
+        ui.add(egui::Label::new(health_words(parts, Text::Label)).extend());
     });
+}
+
+/// A pill with the parts of a health line, such as "1 problem · 2
+/// warnings", in the same words and colors as that line.
+pub fn health_pill(ui: &mut egui::Ui, parts: &[Part]) -> egui::Response {
+    let words = health_words(parts, Text::Body);
+    pill_of(ui, words, &joined(parts), Some(health_dot(parts)), false)
 }
 
 /// A dot in `color`, `DOT` wide, centred on the middle of a line of text
@@ -798,6 +833,11 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
 pub fn page_title(ui: &mut egui::Ui, words: &str) {
     ui.label(text(words, Text::Title, theme::INK));
     ui.add_space(theme::SPACE_4);
+}
+
+/// A sentence that continues on a new line when the room ends.
+pub fn wrapped(ui: &mut egui::Ui, words: impl Into<String>, style: Text, color: egui::Color32) {
+    ui.add(egui::Label::new(text(words, style, color)).wrap());
 }
 
 /// A sentence in the body style, in `INK_MUTED`.

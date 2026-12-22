@@ -401,17 +401,21 @@ pub(super) fn dialog(
     title: &str,
     add: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
-    dialog_sized(ctx, title, theme::DIALOG_WIDTH, add)
+    dialog_sized(ctx, title, title, theme::DIALOG_WIDTH, add)
 }
 
-/// A dialog `width` wide, such as the 560-pixel add sheet.
+/// A dialog `width` wide, such as the 560-pixel add sheet. `kind` names the
+/// dialog for egui, so that a dialog that opens over another one, or in its
+/// place, puts the focus on its own main control. It stays the same while
+/// the dialog is open, also when the title changes.
 pub(super) fn dialog_sized(
     ctx: &egui::Context,
+    kind: &str,
     title: &str,
     width: f32,
     add: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
-    let id = egui::Id::unique("dialog");
+    let id = egui::Id::unique("dialog").with(kind);
     let shown_at = id.with("shown at");
     let now = ctx.cumulative_pass_nr();
     let first = ctx.data_mut(|data| {

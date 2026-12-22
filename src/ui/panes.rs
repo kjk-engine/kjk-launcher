@@ -3,10 +3,14 @@
 //! 52-pixel header that starts with `← Mod list`. Escape also returns to
 //! the list.
 
-use super::inspector::pad;
+use super::ask::Held;
+use super::inspector::{back_button, pad};
 use super::*;
+use crate::activity;
 use crate::adding::game_name;
-use crate::service::view::{count, HistoryLine, LibraryEntry, Listing};
+use crate::mod_list::Layout;
+use crate::service::names::quoted;
+use crate::service::view::{actor_name, count, HistoryLine, LibraryEntry, View};
 use crate::service::{Edit, Query};
 use serde_json::json;
 
@@ -25,6 +29,47 @@ pub(super) enum Pane {
 pub(super) struct LibraryView {
     pub(super) unused: bool,
     pub(super) search: String,
+    shown: LibraryRows,
+}
+
+/// The library mods that the filter keeps. The launcher works them out again
+/// only when the library, the filter or the search changes, because a
+/// library can have thousands of mods.
+#[derive(Default)]
+struct LibraryRows {
+    library: Arc<Vec<LibraryEntry>>,
+    unused: bool,
+    search: String,
+    /// The places of the kept mods in `library`.
+    rows: Vec<usize>,
+    /// The size of the whole library.
+    bytes: u64,
+}
+
+impl LibraryRows {
+    fn new(library: Arc<Vec<LibraryEntry>>, unused: bool, search: &str) -> LibraryRows {
+        let words = search.trim().to_lowercase();
+        let kept = |entry: &LibraryEntry| {
+            (!unused || entry.used_by.is_empty())
+                && (words.is_empty()
+                    || entry.name().to_lowercase().contains(&words)
+                    || entry.id.contains(&words))
+        };
+        LibraryRows {
+            rows: (library.iter().enumerate())
+                .filter(|(_, entry)| kept(entry))
+                .map(|(at, _)| at)
+                .collect(),
+            bytes: library.iter().map(|entry| entry.bytes).sum(),
+            unused,
+            search: search.to_string(),
+            library,
+        }
+    }
+
+    fn fits(&self, library: &Arc<Vec<LibraryEntry>>, unused: bool, search: &str) -> bool {
+        Arc::ptr_eq(&self.library, library) && self.unused == unused && self.search == search
+    }
 }
 
 /// What a Library row offers.
@@ -35,15 +80,24 @@ enum RowAction {
     AddToOther(String),
 }
 
-/// The action of a library mod for the profile `listing`.
-fn row_action(entry: &LibraryEntry, listing: &Listing) -> RowAction {
-    let in_profile =
-        (listing.mods.iter()).any(|row| row.library.as_deref() == Some(entry.key().as_str()));
+/// The action of a library mod for the profile that `layout` shows.
+fn row_action(entry: &LibraryEntry, layout: &Layout) -> RowAction {
     match entry.game.as_deref() {
-        _ if in_profile => RowAction::InProfile,
-        Some(game) if game != listing.game => RowAction::AddToOther(game.to_string()),
+        _ if layout.library.contains(&entry.key()) => RowAction::InProfile,
+        Some(game) if game != layout.listing.game => RowAction::AddToOther(game.to_string()),
         _ => RowAction::Add,
     }
+}
+
+/// The names of the profiles that use a library mod.
+fn profile_names(entry: &LibraryEntry, view: &View) -> String {
+    if entry.used_by.is_empty() {
+        return "Unused".into();
+    }
+    let names: Vec<&str> = (entry.used_by.iter())
+        .map(|slug| view.profile_name(slug).unwrap_or(slug))
+        .collect();
+    names.join(", ")
 }
 
 impl Ready {
@@ -53,17 +107,24 @@ impl Ready {
     }
 
     /// The open full-pane view.
-    pub(super) fn full_pane(&mut self, ui: &mut egui::Ui, pane: Pane, listing: &Listing) {
+    pub(super) fn full_pane(&mut self, ui: &mut egui::Ui, pane: Pane, layout: &Layout) {
         match pane {
-            Pane::Library => self.library_pane(ui, listing),
-            Pane::History => self.history_pane(ui, listing),
+            Pane::Library => self.library_pane(ui, layout),
+            Pane::History => self.history_pane(ui, layout),
         }
     }
 
-    fn library_pane(&mut self, ui: &mut egui::Ui, listing: &Listing) {
+    fn library_pane(&mut self, ui: &mut egui::Ui, layout: &Layout) {
         let library = self.service.view().library.clone();
-        let bytes: u64 = library.iter().map(|e| e.bytes).sum();
-        let meta = format!("{} · {}", count(library.len(), "mod"), size(bytes));
+        let mods = &mut self.mods.library;
+        if !(mods.shown).fits(&library, mods.unused, &mods.search) {
+            mods.shown = LibraryRows::new(library.clone(), mods.unused, &mods.search);
+        }
+        let meta = format!(
+            "{} · {}",
+            count(library.len(), "mod"),
+            size(mods.shown.bytes)
+        );
         let mut back = false;
         pane_header(ui, "Library", &meta, &mut back, |ui| {
             let search = egui::TextEdit::singleline(&mut self.mods.library.search)
@@ -88,112 +149,76 @@ impl Ready {
             self.mods.pane = None;
             return;
         }
-        let words = self.mods.library.search.to_lowercase();
-        let rows: Vec<&LibraryEntry> = (library.iter())
-            .filter(|e| !self.mods.library.unused || e.used_by.is_empty())
-            .filter(|e| {
-                words.is_empty()
-                    || e.name().to_lowercase().contains(&words)
-                    || e.id.contains(&words)
-            })
-            .collect();
+        // A second press before the service answered would add the mod twice.
+        let idle = !self.service.editing() && !self.service.asking(Query::Add);
         let view = self.service.view();
-        let profile_names = |entry: &LibraryEntry| -> String {
-            if entry.used_by.is_empty() {
-                return "Unused".into();
-            }
-            (entry.used_by.iter())
-                .map(|slug| view.profile_name(slug).unwrap_or(slug).to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let mut picked: Option<(LibraryEntry, RowAction)> = None;
+        let rows = &self.mods.library.shown.rows;
+        let mut picked: Option<(String, RowAction)> = None;
         let mut delete: Option<LibraryEntry> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("library")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                pad(ui, |ui| {
-                    if rows.is_empty() {
-                        let words = if library.is_empty() {
-                            "The library is empty. Mods that you add are kept here."
-                        } else {
-                            "No mod in the library matches."
-                        };
-                        widgets::muted(ui, words);
-                        return;
+        pad(ui, |ui| {
+            if rows.is_empty() {
+                let words = if library.is_empty() {
+                    "The library is empty. Mods that you add are kept here."
+                } else {
+                    "No mod in the library matches."
+                };
+                widgets::muted(ui, words);
+                return;
+            }
+            let widths = [0.0, 80.0, 70.0, 150.0];
+            table_row(ui, true, |ui| {
+                for (words, width) in ["Mod", "Game", "Size", "Profiles"].iter().zip(widths) {
+                    cell(ui, words, Text::Label, theme::INK_FAINT, width);
+                }
+            });
+            table_rows(ui, "library", rows.len(), |ui, at| {
+                let entry = &library[rows[at]];
+                cell(ui, entry.name(), Text::Body, theme::INK, widths[0]);
+                let facts = [
+                    entry
+                        .game
+                        .as_deref()
+                        .map(game_name)
+                        .unwrap_or_default()
+                        .to_string(),
+                    size(entry.bytes),
+                    profile_names(entry, view),
+                ];
+                for (words, width) in facts.iter().zip(&widths[1..]) {
+                    cell(ui, words, Text::Label, theme::INK_FAINT, *width);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    if entry.used_by.is_empty()
+                        && widgets::text_button(ui, "Delete from disk").clicked()
+                    {
+                        delete = Some(entry.clone());
                     }
-                    let widths = [0.0, 80.0, 70.0, 150.0];
-                    table_row(ui, true, |ui| {
-                        for (words, width) in ["Mod", "Game", "Size", "Profiles"].iter().zip(widths)
-                        {
-                            cell(ui, words, Text::Label, theme::INK_FAINT, width);
+                    let action = row_action(entry, layout);
+                    let words = match &action {
+                        RowAction::InProfile => {
+                            let words = widgets::text("In profile", Text::Label, theme::INK_FAINT);
+                            ui.label(words);
+                            return;
                         }
-                    });
-                    for entry in rows {
-                        let action = row_action(entry, listing);
-                        table_row(ui, false, |ui| {
-                            cell(ui, entry.name(), Text::Body, theme::INK, widths[0]);
-                            let game = entry.game.as_deref().map_or("Both", game_name);
-                            cell(ui, game, Text::Label, theme::INK_FAINT, widths[1]);
-                            cell(
-                                ui,
-                                &size(entry.bytes),
-                                Text::Label,
-                                theme::INK_FAINT,
-                                widths[2],
-                            );
-                            cell(
-                                ui,
-                                &profile_names(entry),
-                                Text::Label,
-                                theme::INK_FAINT,
-                                widths[3],
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                                    if entry.used_by.is_empty()
-                                        && widgets::text_button(ui, "Delete from disk").clicked()
-                                    {
-                                        delete = Some(entry.clone());
-                                    }
-                                    match &action {
-                                        RowAction::InProfile => {
-                                            ui.label(widgets::text(
-                                                "In profile",
-                                                Text::Label,
-                                                theme::INK_FAINT,
-                                            ));
-                                        }
-                                        RowAction::Add => {
-                                            if widgets::compact_button(ui, "Add mod").clicked() {
-                                                picked = Some((entry.clone(), action.clone()));
-                                            }
-                                        }
-                                        RowAction::AddToOther(game) => {
-                                            let words = format!("Add to {}", game_name(game));
-                                            if widgets::compact_button(ui, &words).clicked() {
-                                                picked = Some((entry.clone(), action.clone()));
-                                            }
-                                        }
-                                    }
-                                },
-                            );
-                        });
+                        RowAction::Add => "Add mod".to_string(),
+                        RowAction::AddToOther(game) => format!("Add to {}", game_name(game)),
+                    };
+                    let button = ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, &words));
+                    if button.inner.clicked() {
+                        picked = Some((entry.key(), action));
                     }
                 });
             });
-        if let Some((entry, action)) = picked {
-            let command = json!({ "cmd": "add", "path": entry.key(), "at": "suggested" });
+        });
+        if let Some((key, action)) = picked {
+            let command = json!({ "cmd": "add", "path": key, "at": "suggested" });
             match action {
                 RowAction::Add => self.edit_mods(Edit::Commands(vec![command]), Box::new(|_| {})),
                 RowAction::AddToOther(game) => {
-                    let target = json!({ "game": game });
-                    self.service
-                        .apply_query(Query::Add, target, vec![command], false);
-                    self.mods.added_elsewhere = Some(game);
+                    let active = self.service.view().active(&game).map(str::to_string);
+                    let profiles: Vec<String> = active.into_iter().collect();
+                    self.change(&profiles, Held::AddElsewhere(game, command));
                 }
                 RowAction::InProfile => {}
             }
@@ -205,7 +230,7 @@ impl Ready {
 
     /// The answer of an add to the other game's profile from the Library.
     pub(super) fn library_answers(&mut self) {
-        if self.mods.sheet.is_some() {
+        if (self.mods.sheet.as_ref()).is_some_and(add_sheet::Sheet::adding) {
             return;
         }
         let Some(game) = self.mods.added_elsewhere.clone() else {
@@ -215,18 +240,15 @@ impl Ready {
             return;
         };
         self.mods.added_elsewhere = None;
-        let name = (self
-            .service
-            .view()
-            .game(&game)
-            .and_then(|line| line.name.clone()))
-        .unwrap_or_else(|| game_name(&game).to_string());
+        let line = self.service.view().game(&game);
+        let name = (line.and_then(|line| line.name.as_deref())).unwrap_or(game_name(&game));
         self.notice = Some(match answer {
             Ok(_) => Notice::Info(format!(
-                "Added the mod to {name}, the {} profile.",
+                "Added the mod to {}, the active profile of {}.",
+                quoted(name),
                 game_name(&game)
             )),
-            Err(refusal) => Notice::Error(refusal.message),
+            Err(refusal) => Notice::Error(refusal.sentence()),
         });
     }
 
@@ -236,20 +258,23 @@ impl Ready {
             return;
         };
         let (mut yes, mut cancel) = (false, false);
-        let title = format!("Delete {} from disk?", entry.name());
+        let name = quoted(entry.name());
+        let title = format!("Delete {name} from disk?");
+        let which = match entry.version() {
+            Some(version) => format!("{name}, version {},", quoted(version)),
+            None => name,
+        };
         let escape = dialogs::dialog(ctx, &title, |ui, first| {
             let words = [
                 format!(
-                    "kjk deletes the files of {} {} from the library. That frees {}.",
-                    entry.name(),
-                    entry.version,
+                    "kjk deletes the files of {which} from the library. That frees {}.",
                     size(entry.bytes)
                 ),
                 "No profile uses this mod now. An older revision of a profile that used it cannot load it after the delete.".into(),
                 "Undo cannot bring deleted files back.".into(),
             ];
             for line in words {
-                ui.add(egui::Label::new(widgets::text(line, Text::Body, theme::INK)).wrap());
+                widgets::wrapped(ui, line, Text::Body, theme::INK);
             }
             ui.add_space(theme::SPACE_3);
             ui.horizontal(|ui| {
@@ -267,59 +292,65 @@ impl Ready {
         }
     }
 
-    fn history_pane(&mut self, ui: &mut egui::Ui, listing: &Listing) {
+    fn history_pane(&mut self, ui: &mut egui::Ui, layout: &Layout) {
+        let listing = &layout.listing;
         let mut back = false;
         pane_header(ui, "History", &listing.name, &mut back, |_| {});
         if back {
             self.mods.pane = None;
             return;
         }
-        let lines: Vec<HistoryLine> = (self.service.view().history.iter())
+        let can_undo = self.service.can_undo();
+        let view = self.service.view();
+        let lines: Vec<&HistoryLine> = (view.history.iter())
             .filter(|line| line.touches(&listing.profile))
-            .cloned()
             .collect();
-        let newest = self.service.view().rev;
         let mut restore = None;
-        egui::ScrollArea::vertical()
-            .id_salt("history")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                pad(ui, |ui| {
-                    if lines.is_empty() {
-                        widgets::muted(ui, "Nobody changed this profile yet.");
-                        return;
+        pad(ui, |ui| {
+            if lines.is_empty() {
+                widgets::muted(ui, "Nobody changed this profile yet.");
+                return;
+            }
+            table_rows(ui, "history", lines.len(), |ui, at| {
+                let line = lines[at];
+                cell(
+                    ui,
+                    &line.rev.to_string(),
+                    Text::Mono,
+                    theme::INK_FAINT,
+                    36.0,
+                );
+                let when = chrono::DateTime::from_timestamp(line.time as i64, 0)
+                    .map(|at| at.with_timezone(&chrono::Local))
+                    .map(|at| at.format("%-d %b %H:%M").to_string())
+                    .unwrap_or_default();
+                cell(ui, &when, Text::Label, theme::INK_FAINT, 96.0);
+                let color = if line.ai { theme::AI } else { theme::INK_MUTED };
+                cell(ui, actor_name(&line.actor), Text::Label, color, 110.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if line.rev < view.rev {
+                        let button = ui
+                            .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, "Restore"))
+                            .inner
+                            .on_hover_text(format!(
+                                "Puts the profiles of both games back as they were at revision {}. Undo takes the restore back.",
+                                line.rev
+                            ));
+                        if button.clicked() {
+                            restore = Some(line.rev);
+                        }
                     }
-                    for line in &lines {
-                        table_row(ui, false, |ui| {
-                            cell(ui, &line.rev.to_string(), Text::Mono, theme::INK_FAINT, 36.0);
-                            let when = chrono::DateTime::from_timestamp(line.time as i64, 0)
-                                .map(|at| at.with_timezone(&chrono::Local).format("%-d %b %H:%M").to_string())
-                                .unwrap_or_default();
-                            cell(ui, &when, Text::Label, theme::INK_FAINT, 96.0);
-                            let color = if line.ai { theme::AI } else { theme::INK_MUTED };
-                            cell(ui, crate::activity::actor_words(line), Text::Label, color, 110.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if line.rev < newest
-                                    && widgets::compact_button(ui, "Restore")
-                                        .on_hover_text(format!(
-                                            "Puts the profiles back as they were after revision {}. Undo takes the restore back.",
-                                            line.rev
-                                        ))
-                                        .clicked()
-                                {
-                                    restore = Some(line.rev);
-                                }
-                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(egui::Label::new(widgets::text(line.summary(), Text::Body, theme::INK)).truncate());
-                                });
-                            });
-                        });
-                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let words = widgets::text(line.summary(), Text::Body, theme::INK);
+                        ui.add(egui::Label::new(words).truncate());
+                    });
                 });
             });
+        });
         if let Some(rev) = restore {
-            let command = json!({ "cmd": "restore", "rev": rev });
-            self.edit_mods(Edit::Commands(vec![command]), Box::new(|_| {}));
+            let plan = activity::restore_plan(&view.history, rev, &listing.profile);
+            let title = format!("Restore revision {rev}?");
+            self.restore(plan, &title, "Restore".into(), Vec::new());
         }
     }
 }
@@ -335,11 +366,30 @@ fn pane_header(
 ) {
     mods_list::strip(ui, PANE_HEADER, |ui, _| {
         ui.spacing_mut().item_spacing.x = theme::SPACE_3;
-        *back = widgets::ghost_button(ui, "← Mod list", None).clicked();
+        *back = back_button(ui);
         ui.label(widgets::text(title, Text::Heading, theme::INK));
         ui.label(widgets::text(meta, Text::Label, theme::INK_FAINT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
+}
+
+/// The rows of a table in the room that is left. It draws only the rows in
+/// view. `add` draws the row at a place.
+fn table_rows(
+    ui: &mut egui::Ui,
+    id: &str,
+    total: usize,
+    mut add: impl FnMut(&mut egui::Ui, usize),
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show_rows(ui, theme::ROW, total, |ui, range| {
+            for at in range {
+                table_row(ui, false, |ui| add(ui, at));
+            }
+        });
 }
 
 /// A table row, `ROW` high, with a hairline below it.
@@ -377,4 +427,83 @@ fn cell(ui: &mut egui::Ui, words: &str, style: Text, color: egui::Color32, width
         ui.set_width(width);
         ui.add(egui::Label::new(widgets::text(words, style, color)).truncate());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mod_list::Filter;
+    use crate::service::view::{Listing, ModRow};
+    use std::collections::BTreeSet;
+
+    fn entry(id: &str, game: Option<&str>, used: bool) -> LibraryEntry {
+        LibraryEntry {
+            id: id.into(),
+            version: "1.0".into(),
+            game: game.map(str::to_string),
+            bytes: 10,
+            used_by: (used.then(|| "restored".to_string())).into_iter().collect(),
+            untrusted_metadata: json!({ "name": format!("{id} Mod") }),
+            ..LibraryEntry::default()
+        }
+    }
+
+    #[test]
+    fn the_library_shows_what_the_filter_and_the_search_keep() {
+        let library = Arc::new(vec![
+            entry("robes", None, true),
+            entry("music", None, false),
+            entry("textures", None, false),
+        ]);
+        let cases: [(bool, &str, &[usize]); 5] = [
+            (false, "", &[0, 1, 2]),
+            (true, "", &[1, 2]),
+            (false, " ROBES mod ", &[0]),
+            (true, "robes", &[]),
+            (true, "music", &[1]),
+        ];
+        for (unused, search, rows) in cases {
+            let shown = LibraryRows::new(library.clone(), unused, search);
+            assert_eq!(shown.rows, rows, "{unused} {search:?}");
+            assert_eq!(shown.bytes, 30);
+        }
+    }
+
+    #[test]
+    fn the_library_rows_stay_until_the_library_or_the_filter_changes() {
+        let library = Arc::new(vec![entry("robes", None, true)]);
+        let shown = LibraryRows::new(library.clone(), false, "rob");
+        assert!(shown.fits(&library, false, "rob"));
+        assert!(!shown.fits(&library, true, "rob"));
+        assert!(!shown.fits(&library, false, "robe"));
+        assert!(!shown.fits(&Arc::new(library.to_vec()), false, "rob"));
+    }
+
+    #[test]
+    fn a_library_mod_goes_to_the_profile_of_its_own_game() {
+        let row = ModRow {
+            name: "robes".into(),
+            library: Some("robes@1.0".into()),
+            ..ModRow::default()
+        };
+        let listing = Listing {
+            game: "k1".into(),
+            mods: vec![row],
+            ..Listing::default()
+        };
+        let none = BTreeSet::new();
+        let layout = Layout::new(Arc::new(listing), &Filter::default(), &none, false);
+        let cases = [
+            (entry("robes", Some("k1"), true), RowAction::InProfile),
+            (entry("music", Some("k1"), false), RowAction::Add),
+            (entry("music", None, false), RowAction::Add),
+            (
+                entry("tslrcm", Some("tsl"), false),
+                RowAction::AddToOther("tsl".into()),
+            ),
+        ];
+        for (entry, expected) in cases {
+            assert_eq!(row_action(&entry, &layout), expected, "{}", entry.id);
+        }
+    }
 }

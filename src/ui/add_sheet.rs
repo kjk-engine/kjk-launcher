@@ -1,15 +1,18 @@
 //! Adding mods (section 6.4 of the plan): the `Add ▾` menu, the overlay
 //! while files drag over the window, and the add sheet. The sheet shows
 //! what kjk found in each file before anything changes. It steps through
-//! several files one at a time and adds every accepted file as one
-//! revision at the end.
+//! several files one at a time. At the end it adds the accepted files as
+//! one revision for each game.
 
+use super::ask::Held;
 use super::inspector::{body, radio, section_label};
 use super::*;
 use crate::adding::{self, Failure, Remedy};
-use crate::service::view::{Inspection, Listing};
-use crate::service::Query;
+use crate::service::names::quoted;
+use crate::service::view::{and_list, count, Inspection};
+use crate::service::{Answer, Progress, Query};
 use serde_json::{json, Value};
+use std::path::Path;
 
 /// How wide the add sheet is.
 const SHEET_WIDTH: f32 = 560.0;
@@ -20,6 +23,8 @@ const KINDS: [&str; 4] = ["zip", "7z", "rar", "kjkmod"];
 /// One file of the sheet and what kjk found in it.
 pub(super) struct Item {
     file: PathBuf,
+    /// The key of the game whose active profile gets the mod.
+    game: String,
     state: Found,
     /// The install option the player picked.
     option: Option<String>,
@@ -35,40 +40,258 @@ enum Found {
     Failed(Failure),
 }
 
+impl Item {
+    fn new(file: PathBuf, game: &str) -> Item {
+        Item {
+            file,
+            game: game.to_string(),
+            state: Found::Reading,
+            option: None,
+            warnings: None,
+            accepted: false,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        matches!(self.state, Found::Ready(_))
+    }
+
+    /// Takes kjk's answer about the file. A mod for the other game is not
+    /// added until the player says so.
+    fn read(&mut self, answer: Answer) {
+        self.state = match answer {
+            Err(refusal) => Found::Failed(adding::classify(&refusal, &self.file)),
+            Ok(value) => {
+                let found: Inspection = serde_json::from_value(value).unwrap_or_default();
+                match adding::wrong_game(&found, &self.game) {
+                    Some(other) => Found::Failed(Failure::WrongGame(other)),
+                    None => {
+                        self.option = found.options().first().map(|o| o.name.clone());
+                        Found::Ready(Box::new(found))
+                    }
+                }
+            }
+        };
+    }
+
+    fn command(&self) -> Value {
+        adding::add_command(&self.file, self.option.as_deref())
+    }
+}
+
 /// The open add sheet.
 pub(super) struct Sheet {
     items: Vec<Item>,
     /// The file the sheet shows.
     at: usize,
-    /// Where the mods go: `{"profile": slug}`, or `{"game": key}` for the
-    /// active profile of the other game.
-    target: Value,
-    /// The game key and the profile's name, for the words.
-    game: String,
-    profile_name: String,
-    /// Whether the add of the accepted files is out.
-    adding: bool,
+    /// The profile that Mods showed when the sheet opened. The sheet closes
+    /// when Mods shows another one.
+    profile: Option<String>,
+    /// The key of the game whose mods kjk is adding now.
+    adding: Option<String>,
+    /// How many mods the sheet added so far, for each game's key.
+    added: Vec<(String, usize)>,
     /// Why kjk refused the add.
     problem: Option<String>,
-}
-
-impl Sheet {
-    fn current(&self) -> Option<&Item> {
-        self.items.get(self.at)
-    }
-
-    fn accepted(&self) -> usize {
-        self.items.iter().filter(|item| item.accepted).count()
-    }
+    /// Whether the service went away before it answered. The sheet asks
+    /// again about the current file once the service runs.
+    ask_again: bool,
 }
 
 /// What the player did in the sheet.
+#[derive(Clone, Debug, PartialEq)]
 enum Act {
     Cancel,
     Accept,
     Skip,
     Option(String),
     Remedy(Remedy),
+}
+
+/// The question about the current file that the sheet asks once more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Again {
+    Inspect,
+    DryRun,
+}
+
+/// The sheet's main button and its Skip button.
+#[derive(Debug, PartialEq)]
+struct Buttons {
+    main: String,
+    /// What the main button does, or `None` while it cannot be pressed.
+    act: Option<Act>,
+    skip: Option<String>,
+}
+
+impl Sheet {
+    fn new(files: Vec<PathBuf>, game: &str, profile: Option<String>) -> Sheet {
+        Sheet {
+            items: files
+                .into_iter()
+                .map(|file| Item::new(file, game))
+                .collect(),
+            at: 0,
+            profile,
+            adding: None,
+            added: Vec::new(),
+            problem: None,
+            ask_again: false,
+        }
+    }
+
+    /// Whether kjk is adding the sheet's mods now.
+    pub(super) fn adding(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    /// Whether the sheet stays open while Mods shows `profile`. While kjk is
+    /// adding, it stays, so that the player reads how the add went.
+    pub(super) fn stays_for(&self, profile: Option<&str>) -> bool {
+        self.adding() || (profile.is_some() && self.profile.as_deref() == profile)
+    }
+
+    fn current(&self) -> Option<&Item> {
+        self.items.get(self.at)
+    }
+
+    fn current_mut(&mut self) -> Option<&mut Item> {
+        self.items.get_mut(self.at)
+    }
+
+    /// Takes an answer about the current file. When the service went away
+    /// before it answered, there is no answer, and the sheet remembers to
+    /// ask again.
+    fn answer(&mut self, answer: Answer) -> Option<Answer> {
+        let stopped = matches!(&answer, Err(refusal) if refusal.stopped());
+        self.ask_again |= stopped;
+        (!stopped).then_some(answer)
+    }
+
+    /// What the sheet asks once more, now that the service is `ready`.
+    fn again(&mut self, ready: bool) -> Option<Again> {
+        if !ready || !std::mem::take(&mut self.ask_again) {
+            return None;
+        }
+        Some(if self.current().is_some_and(Item::ready) {
+            Again::DryRun
+        } else {
+            Again::Inspect
+        })
+    }
+
+    /// Reads the current file again from the start, after the player picked
+    /// another folder or another game for it.
+    fn read_again(&mut self, change: impl FnOnce(&mut Item)) {
+        self.problem = None;
+        if let Some(item) = self.current_mut() {
+            change(item);
+            *item = Item::new(std::mem::take(&mut item.file), &item.game);
+        }
+    }
+
+    /// The sheet's buttons. `update` says whether the current mod updates one
+    /// in the profile.
+    fn buttons(&self, update: bool) -> Buttons {
+        let current = self.current();
+        let ready = current.is_some_and(Item::ready) && !self.adding();
+        let failed = current.is_some_and(|item| matches!(item.state, Found::Failed(_)));
+        let last = self.at + 1 >= self.items.len();
+        let others = (self.items.iter().enumerate())
+            .filter(|(at, item)| *at != self.at && item.accepted)
+            .count();
+        let add = |n: usize| format!("Add {}", count(n, "mod"));
+        // After a last file that kjk cannot add, the main button adds the
+        // files that the player accepted before.
+        let rest = last && failed && others > 0;
+        let (main, act) = match (last, others) {
+            (false, _) => ("Add and go on".to_string(), Act::Accept),
+            (true, n) if rest => (add(n), Act::Skip),
+            (true, 0) if update => ("Update mod".to_string(), Act::Accept),
+            (true, 0) => ("Add mod".to_string(), Act::Accept),
+            (true, n) => (add(n + 1), Act::Accept),
+        };
+        let skip = match (last, others) {
+            _ if self.items.len() < 2 || self.adding() || rest => None,
+            (true, n) if n > 0 => Some(format!("Skip and add {}", count(n, "mod"))),
+            _ => Some("Skip".to_string()),
+        };
+        Buttons {
+            main,
+            act: (ready || (rest && !self.adding())).then_some(act),
+            skip,
+        }
+    }
+
+    /// Leaves out the files that the player skipped, once the last file is
+    /// decided. Returns the game whose mods are added next, or `None` when
+    /// no accepted mod is left.
+    fn next_game(&mut self) -> Option<String> {
+        self.items.retain(|item| item.accepted);
+        self.at = self.items.len().saturating_sub(1);
+        self.items.first().map(|item| item.game.clone())
+    }
+
+    /// The commands that add the mods of the game `game`.
+    fn commands(&self, game: &str) -> Vec<Value> {
+        (self.items.iter())
+            .filter(|item| item.game == game)
+            .map(Item::command)
+            .collect()
+    }
+
+    /// Takes the answer of the add of one game's mods. The mods that are
+    /// added leave the sheet. The mods that kjk refused stay, and the player
+    /// must accept them again.
+    fn answered(&mut self, refused: Option<String>) {
+        let Some(game) = self.adding.take() else {
+            return;
+        };
+        if refused.is_none() {
+            let before = self.items.len();
+            self.items.retain(|item| item.game != game);
+            self.added.push((game, before - self.items.len()));
+            self.at = 0;
+            return;
+        }
+        for item in self.items.iter_mut().filter(|item| item.game == game) {
+            item.accepted = false;
+        }
+        self.at = (self.items.iter())
+            .position(|item| item.game == game)
+            .unwrap_or(0);
+        self.problem = refused;
+    }
+}
+
+/// What the launcher does once the sheet closes: the game that Mods opens,
+/// and the notice about mods that went to a profile which Mods did not show.
+/// `added` is the number of mods for each game's key, `shown` is the game of
+/// the Mods tab, and `profile_of` names a game's active profile.
+fn after_add(
+    added: &[(String, usize)],
+    shown: &str,
+    profile_of: impl Fn(&str) -> String,
+) -> (Option<Game>, Option<String>) {
+    let elsewhere = added.iter().find(|(game, _)| game != shown);
+    let Some((other, _)) = elsewhere else {
+        return (None, None);
+    };
+    let all_there = added.iter().all(|(game, _)| game == other);
+    let places: Vec<String> = (added.iter())
+        .map(|(game, n)| {
+            format!(
+                "{} to the {} profile {}",
+                count(*n, "mod"),
+                adding::game_name(game),
+                quoted(&profile_of(game))
+            )
+        })
+        .collect();
+    (
+        Game::from_key(other).filter(|_| all_there),
+        Some(format!("Added {}.", and_list(&places))),
+    )
 }
 
 impl Ready {
@@ -109,7 +332,7 @@ impl Ready {
             .add_filter("Mod archives", &KINDS)
             .pick_files()
             .unwrap_or_default();
-        self.open_sheet(files);
+        self.add_files(files);
     }
 
     /// Opens the system's folder picker, and the sheet with the folder.
@@ -118,48 +341,44 @@ impl Ready {
             .set_title("Choose a mod folder")
             .pick_folder()
         {
-            self.open_sheet(vec![folder]);
+            self.add_files(vec![folder]);
         }
     }
 
-    /// Opens the add sheet for `files`, into the profile that Mods shows.
-    pub(super) fn open_sheet(&mut self, files: Vec<PathBuf>) {
+    /// Opens Mods and the add sheet for `files`, or adds them to the end of
+    /// the open sheet.
+    pub(super) fn add_files(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
-        let game = self.mods_game().key().to_string();
-        let view = self.service.view();
-        let (target, profile_name) = match &view.listing {
-            Some(listing) => (json!({ "profile": listing.profile }), listing.name.clone()),
-            None => (
-                json!({ "game": game }),
-                (view.game(&game).and_then(|line| line.name.clone())).unwrap_or_default(),
-            ),
-        };
-        let items = files
-            .into_iter()
-            .map(|file| Item {
-                file,
-                state: Found::Reading,
-                option: None,
-                warnings: None,
-                accepted: false,
-            })
-            .collect();
-        self.mods.sheet = Some(Sheet {
-            items,
-            at: 0,
-            target,
-            game,
-            profile_name,
-            adding: false,
-            problem: None,
-        });
+        let game = self.mods_game().key();
         self.tab = Tab::Mods;
+        if let Some(sheet) = &mut self.mods.sheet {
+            let more = files.into_iter().map(|file| Item::new(file, game));
+            sheet.items.extend(more);
+            return;
+        }
+        let profile = self.service.view().active(game).map(str::to_string);
+        self.mods.sheet = Some(Sheet::new(files, game, profile));
         self.inspect_current();
     }
 
-    /// Asks kjk what the sheet's current file holds.
+    /// The target of a request about the active profile of `game`.
+    fn active_target(&self, game: &str) -> Value {
+        match self.service.view().active(game) {
+            Some(slug) => json!({ "profile": slug }),
+            None => json!({ "game": game }),
+        }
+    }
+
+    /// The name of the active profile of `game`.
+    fn active_name(&self, game: &str) -> String {
+        (self.service.view().game(game))
+            .and_then(|line| line.name.clone())
+            .unwrap_or_else(|| adding::game_name(game).to_string())
+    }
+
+    /// Asks kjk what the sheet's current file has in it.
     fn inspect_current(&mut self) {
         let Some(item) = self.mods.sheet.as_ref().and_then(Sheet::current) else {
             return;
@@ -171,82 +390,116 @@ impl Ready {
 
     /// Asks kjk what adding the current file would change.
     fn dry_run_current(&mut self) {
-        let Some(sheet) = &self.mods.sheet else {
+        let Some(item) = self.mods.sheet.as_ref().and_then(Sheet::current) else {
             return;
         };
-        let Some(item) = sheet.current() else {
-            return;
-        };
-        let command = adding::add_command(&item.file, item.option.as_deref());
-        self.service
-            .apply_query(Query::DryRun, sheet.target.clone(), vec![command], true);
+        let (target, command) = (self.active_target(&item.game), item.command());
+        (self.service).apply_query(Query::DryRun, target, vec![command]);
     }
 
-    /// Takes the service's answers for the open sheet.
+    /// Takes the service's answers for the open sheet. When the service went
+    /// away before it answered, the sheet asks again once the service runs.
     fn sheet_answers(&mut self) {
-        if let Some(answer) = self.service.take_answer(Query::Inspect) {
-            let Some(sheet) = self.mods.sheet.as_mut() else {
-                return;
-            };
-            let game = sheet.game.clone();
-            let at = sheet.at;
-            let Some(item) = sheet.items.get_mut(at) else {
-                return;
-            };
-            item.state = match answer {
-                Ok(value) => {
-                    let found: Inspection = serde_json::from_value(value).unwrap_or_default();
-                    match adding::wrong_game(&found, &game) {
-                        Some(other) => Found::Failed(Failure::WrongGame(other)),
-                        None => {
-                            item.option = found.options().first().map(|o| o.name.clone());
-                            Found::Ready(Box::new(found))
-                        }
+        let inspected = self.service.take_answer(Query::Inspect);
+        let dry_run = self.service.take_answer(Query::DryRun);
+        let ready = self.service.is_ready();
+        let Some(sheet) = &mut self.mods.sheet else {
+            return;
+        };
+        if let Some(answer) = inspected.and_then(|answer| sheet.answer(answer)) {
+            if let Some(item) = sheet.current_mut() {
+                item.read(answer);
+                if item.ready() {
+                    self.dry_run_current();
+                }
+            }
+        } else if let Some(answer) = dry_run.and_then(|answer| sheet.answer(answer)) {
+            if let Some(item) = sheet.current_mut() {
+                let about = match &item.state {
+                    Found::Ready(found) => (found.id.as_str(), found.name()),
+                    _ => ("", ""),
+                };
+                let words = match &answer {
+                    Ok(reply) => {
+                        adding::new_warnings(&self.service.issues_in(reply, "issues_added", about))
                     }
-                }
-                Err(refusal) => Found::Failed(adding::classify(&refusal)),
-            };
-            if matches!(item.state, Found::Ready(_)) {
-                self.dry_run_current();
+                    Err(refusal) => refusal.sentence(),
+                };
+                item.warnings = Some(words);
+            }
+        } else {
+            match sheet.again(ready) {
+                Some(Again::Inspect) => self.inspect_current(),
+                Some(Again::DryRun) => self.dry_run_current(),
+                None => {}
             }
         }
-        if let Some(answer) = self.service.take_answer(Query::DryRun) {
-            if let Some(item) = (self.mods.sheet.as_mut()).and_then(|s| s.items.get_mut(s.at)) {
-                item.warnings = Some(match answer {
-                    Ok(reply) => adding::new_warnings(&adding::issues_added(&reply)),
-                    Err(refusal) => refusal.message,
-                });
-            }
+        self.add_answered();
+    }
+
+    /// Takes the answer of an add, and adds the mods of the next game.
+    fn add_answered(&mut self) {
+        let Some(sheet) = self.mods.sheet.as_mut().filter(|sheet| sheet.adding()) else {
+            return;
+        };
+        let Some(answer) = self.service.take_answer(Query::Add) else {
+            return;
+        };
+        let refused = answer.err().map(|refusal| refusal.sentence());
+        let go_on = refused.is_none();
+        sheet.answered(refused);
+        if go_on {
+            self.add_accepted();
         }
-        let adding = self.mods.sheet.as_ref().is_some_and(|sheet| sheet.adding);
-        let Some(answer) = adding
-            .then(|| self.service.take_answer(Query::Add))
-            .flatten()
-        else {
+    }
+
+    /// Adds the accepted files, one request for each game, or closes the
+    /// sheet when no accepted file is left.
+    fn add_accepted(&mut self) {
+        let Some(sheet) = &mut self.mods.sheet else {
             return;
         };
-        let Some(sheet) = self.mods.sheet.as_mut() else {
+        sheet.problem = None;
+        match sheet.next_game() {
+            Some(game) => {
+                let profile = self.service.view().active(&game).map(str::to_string);
+                let profiles: Vec<String> = profile.into_iter().collect();
+                self.change(&profiles, Held::Add);
+            }
+            None => self.close_sheet(),
+        }
+    }
+
+    /// Sends the add of the next game's mods, once the player agreed to
+    /// every question about it.
+    pub(super) fn add_next(&mut self) {
+        let Some(game) = self.mods.sheet.as_mut().and_then(Sheet::next_game) else {
             return;
         };
-        match answer {
-            Ok(_) => {
-                let other = sheet.target.get("game").is_some();
-                let words = format!(
-                    "Added {} to {}.",
-                    crate::service::view::count(sheet.accepted(), "mod"),
-                    sheet.profile_name
-                );
-                self.mods.sheet = None;
-                // The list shows an add to the profile it lists. An add to
-                // the other game's profile says where it went.
-                if other {
-                    self.notice = Some(Notice::Info(words));
-                }
-            }
-            Err(refusal) => {
-                sheet.adding = false;
-                sheet.problem = Some(refusal.message);
-            }
+        let target = self.active_target(&game);
+        if let Some(sheet) = &mut self.mods.sheet {
+            let commands = sheet.commands(&game);
+            sheet.adding = Some(game);
+            self.service.apply_query(Query::Add, target, commands);
+        }
+    }
+
+    /// Closes the sheet. Mods opens the other game when every mod that the
+    /// sheet added went there.
+    fn close_sheet(&mut self) {
+        for query in [Query::Inspect, Query::DryRun] {
+            self.service.cancel(query);
+        }
+        let Some(sheet) = self.mods.sheet.take() else {
+            return;
+        };
+        let shown = self.mods_game().key();
+        let (game, words) = after_add(&sheet.added, shown, |game| self.active_name(game));
+        if let Some(game) = game {
+            self.show_mods_of(game);
+        }
+        if let Some(words) = words {
+            self.notice = Some(Notice::Info(words));
         }
     }
 
@@ -256,132 +509,112 @@ impl Ready {
         let Some(sheet) = &self.mods.sheet else {
             return;
         };
-        let listing = self.service.view().listing.clone();
-        let shown_profile = listing.as_ref().map(|l| l.profile.clone());
-        let to_shown =
-            sheet.target.get("profile").and_then(Value::as_str) == shown_profile.as_deref();
-        let inspecting = self.service.progress_of(Query::Inspect).cloned();
-        let adding_progress = self.service.progress_of(Query::Add).cloned();
-        let checking = self.service.asking(Query::DryRun);
+        let Some(item) = sheet.current() else {
+            return;
+        };
+        let service = &self.service;
+        let listing = (service.view().listing.as_deref()).filter(|l| l.game == item.game);
+        let update = match (&item.state, listing) {
+            (Found::Ready(found), Some(listing)) => adding::updates(found, listing),
+            _ => None,
+        };
+        let title = match &item.state {
+            Found::Ready(found) => adding::title(found, update),
+            _ => format!("Add {}", quoted(&file_name(&item.file))),
+        };
+        // An add from the Library must be answered before the sheet adds.
+        let busy = !sheet.adding() && service.asking(Query::Add);
+        let buttons = sheet.buttons(update.is_some());
         let mut acts = Vec::new();
-        let title = sheet_title(sheet, listing.as_ref().filter(|_| to_shown));
-        let escape = dialogs::dialog_sized(ctx, &title, SHEET_WIDTH, |ui, first| {
-            let Some(item) = sheet.current() else {
-                return;
-            };
+        let escape = dialogs::dialog_sized(ctx, "add sheet", &title, SHEET_WIDTH, |ui, first| {
             if sheet.items.len() > 1 {
                 ui.label(widgets::text(
-                    format!("Adding {} of {}", sheet.at + 1, sheet.items.len()),
+                    format!("File {} of {}", sheet.at + 1, sheet.items.len()),
                     Text::Label,
                     theme::INK_MUTED,
                 ));
             }
             match &item.state {
-                Found::Reading => {
-                    let words = match &inspecting {
-                        Some(p) if p.total > 0 => format!(
-                            "kjk is unpacking {} · {}%",
-                            file_name(&item.file),
-                            p.done * 100 / p.total
-                        ),
-                        _ => format!("kjk is reading {}…", file_name(&item.file)),
-                    };
-                    widgets::muted(ui, words);
-                    let fraction = inspecting
-                        .as_ref()
-                        .filter(|p| p.total > 0)
-                        .map_or(0.0, |p| p.done as f32 / p.total as f32);
-                    widgets::progress(ui, fraction);
-                }
+                Found::Reading => reading(ui, service, &item.file),
                 Found::Failed(failure) => failure_card(ui, failure, &mut acts),
                 Found::Ready(found) => {
-                    let update = listing
-                        .as_ref()
-                        .filter(|_| to_shown)
-                        .and_then(|l| adding::updates(found, l));
-                    ui.label(widgets::text(
-                        adding::subtitle(found, &item.file),
-                        Text::Label,
-                        theme::INK_FAINT,
-                    ));
+                    let subtitle = adding::subtitle(found, &item.file);
+                    widgets::wrapped(ui, subtitle, Text::Label, theme::INK_FAINT);
                     let options = found.options();
                     if options.len() >= 2 {
                         sheet_section(ui, "Install option");
                         for (i, option) in options.iter().enumerate() {
                             let on = item.option.as_deref() == Some(option.name.as_str());
-                            if radio(ui, &option.name, option.description.as_deref(), on, i == 0)
-                                .clicked()
-                                && !on
-                            {
+                            let about = option.description.as_deref();
+                            if radio(ui, i, &option.name, about, on, i == 0).clicked() && !on {
                                 acts.push(Act::Option(option.name.clone()));
                             }
                         }
                     }
-                    match update {
-                        Some(row) => {
-                            sheet_section(ui, "Update");
-                            body(
-                                ui,
-                                format!(
-                                    "{} keeps its place in the list, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.",
-                                    row.title()
-                                ),
-                            );
+                    let warnings = match &item.warnings {
+                        Some(words) => words.as_str(),
+                        None if service.asking(Query::DryRun) => {
+                            "kjk is checking what the mod changes…"
                         }
-                        None => {
-                            sheet_section(ui, &format!("Load position in {}", sheet.profile_name));
-                            let words = match (&item.warnings, checking) {
-                                (Some(words), _) => words.clone(),
-                                (None, true) => "kjk is checking what the mod changes…".into(),
-                                (None, false) => String::new(),
-                            };
-                            radio(ui, "End of list", Some(&words), true, false);
-                        }
+                        None => "",
+                    };
+                    if let Some(row) = update {
+                        sheet_section(ui, "Update");
+                        body(
+                            ui,
+                            format!(
+                                "{} keeps its place in the list, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.",
+                                quoted(row.title())
+                            ),
+                        );
+                        widgets::wrapped(ui, warnings, Text::Label, theme::INK_FAINT);
+                    } else {
+                        let name = quoted(&self.active_name(&item.game));
+                        sheet_section(ui, &format!("Load position in {name}"));
+                        radio(ui, "place", "End of list", Some(warnings), true, false);
                     }
                 }
             }
             if let Some(problem) = &sheet.problem {
                 ui.add_space(theme::SPACE_2);
-                ui.add(egui::Label::new(widgets::text(problem, Text::Body, theme::ERROR)).wrap());
+                widgets::wrapped(ui, problem, Text::Body, theme::ERROR);
             }
-            if let (true, Some(p)) = (sheet.adding, &adding_progress) {
-                if p.total > 0 {
-                    widgets::progress(ui, p.done as f32 / p.total as f32);
-                }
+            if sheet.adding() {
+                ui.add_space(theme::SPACE_3);
+                widgets::muted(ui, "kjk is adding the mods…");
+                let progress = service.progress_of(Query::Add);
+                widgets::progress(ui, progress.map_or(0.0, fraction));
             }
             ui.add_space(theme::SPACE_6);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                let last = sheet.at + 1 >= sheet.items.len();
-                let ready = matches!(item.state, Found::Ready(_)) && !sheet.adding;
-                let update = matches!(&item.state, Found::Ready(found)
-                    if listing.as_ref().filter(|_| to_shown).and_then(|l| adding::updates(found, l)).is_some());
-                let total = sheet.accepted() + 1;
-                let main = match (last, update, total) {
-                    (false, _, _) => "Add and go on".to_string(),
-                    (true, true, 1) => "Update mod".to_string(),
-                    (true, _, 1) => "Add mod".to_string(),
-                    (true, _, n) => format!("Add {n} mods"),
-                };
-                let pressed = ui
-                    .add_enabled_ui(ready, |ui| dialogs::main_button(ui, &main, first && ready))
-                    .inner
-                    .clicked();
-                if pressed {
-                    acts.push(Act::Accept);
-                }
-                if sheet.items.len() > 1 && !sheet.adding && widgets::secondary_button(ui, "Skip").clicked() {
-                    acts.push(Act::Skip);
-                }
-                let cancel = ui
-                    .add_enabled_ui(!sheet.adding, |ui| widgets::ghost_button(ui, "Cancel", None))
-                    .inner;
-                if cancel.clicked() {
-                    acts.push(Act::Cancel);
-                }
+            // The row of a dialog is as high as its buttons. A layout from
+            // the right alone takes all the height that is left.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    let act = buttons.act.filter(|_| !busy);
+                    let main = ui.add_enabled_ui(act.is_some(), |ui| {
+                        dialogs::main_button(ui, &buttons.main, first && act.is_some())
+                    });
+                    if main.inner.clicked() {
+                        acts.extend(act);
+                    }
+                    if let Some(words) = &buttons.skip {
+                        let skip =
+                            ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, words));
+                        if skip.inner.clicked() {
+                            acts.push(Act::Skip);
+                        }
+                    }
+                    let cancel = ui.add_enabled_ui(!sheet.adding(), |ui| {
+                        widgets::ghost_button(ui, "Cancel", None)
+                    });
+                    if cancel.inner.clicked() {
+                        acts.push(Act::Cancel);
+                    }
+                });
             });
         });
-        if escape && !sheet.adding {
+        if escape && !sheet.adding() {
             acts.push(Act::Cancel);
         }
         for act in acts {
@@ -390,26 +623,22 @@ impl Ready {
     }
 
     fn sheet_act(&mut self, act: Act) {
-        let Some(sheet) = self.mods.sheet.as_mut() else {
+        let Some(sheet) = &mut self.mods.sheet else {
             return;
         };
         match act {
-            Act::Cancel => {
-                for query in [Query::Inspect, Query::DryRun] {
-                    self.service.cancel(query);
-                }
-                self.mods.sheet = None;
-            }
+            Act::Cancel => self.close_sheet(),
             Act::Option(name) => {
-                if let Some(item) = sheet.items.get_mut(sheet.at) {
+                if let Some(item) = sheet.current_mut() {
                     item.option = Some(name);
                     item.warnings = None;
                 }
                 self.dry_run_current();
             }
             Act::Accept | Act::Skip => {
-                if let Some(item) = sheet.items.get_mut(sheet.at) {
-                    item.accepted = matches!(act, Act::Accept);
+                sheet.problem = None;
+                if let Some(item) = sheet.current_mut() {
+                    item.accepted = act == Act::Accept;
                 }
                 if sheet.at + 1 < sheet.items.len() {
                     sheet.at += 1;
@@ -422,54 +651,29 @@ impl Ready {
                 let folder = rfd::FileDialog::new()
                     .set_title("Choose the unpacked mod folder")
                     .pick_folder();
-                if let (Some(folder), Some(sheet)) = (folder, self.mods.sheet.as_mut()) {
-                    if let Some(item) = sheet.items.get_mut(sheet.at) {
-                        item.file = folder;
-                        item.state = Found::Reading;
-                    }
+                if let Some(folder) = folder {
+                    sheet.read_again(|item| item.file = folder);
                     self.inspect_current();
                 }
             }
             Act::Remedy(Remedy::OtherGame) => {
-                let other = adding::other_game(&sheet.game).to_string();
-                let view = self.service.view();
-                sheet.profile_name =
-                    (view.game(&other).and_then(|line| line.name.clone())).unwrap_or_default();
-                sheet.target = json!({ "game": other });
-                sheet.game = other.clone();
-                if let Some(item) = sheet.items.get_mut(sheet.at) {
-                    item.state = Found::Reading;
-                }
-                self.config.mods_game = Some(other);
-                self.save();
+                sheet.read_again(|item| item.game = adding::other_game(&item.game).to_string());
                 self.inspect_current();
             }
         }
     }
 
-    /// Adds every accepted file as one revision, or closes the sheet when
-    /// the player skipped them all.
-    fn add_accepted(&mut self) {
-        let Some(sheet) = self.mods.sheet.as_mut() else {
-            return;
-        };
-        let commands: Vec<Value> = (sheet.items.iter())
-            .filter(|item| item.accepted)
-            .map(|item| adding::add_command(&item.file, item.option.as_deref()))
-            .collect();
-        if commands.is_empty() {
-            self.mods.sheet = None;
-            return;
+    /// Whether files that the player drops on the window are added. The add
+    /// sheet takes more files while it is open. Any other dialog takes none.
+    fn takes_drops(&self) -> bool {
+        match &self.mods.sheet {
+            Some(sheet) => !sheet.adding() && self.mods.locked.is_none(),
+            None => !self.dialog_over(),
         }
-        sheet.adding = true;
-        sheet.problem = None;
-        let target = sheet.target.clone();
-        self.service
-            .apply_query(Query::Add, target, commands, false);
     }
 
-    /// The overlay while files drag over the window, and the sheet when
-    /// they drop. A drop on another tab opens Mods first.
+    /// The overlay while files drag over the window, on every tab, and the
+    /// add sheet when they drop.
     pub(super) fn drop_files(&mut self, ctx: &egui::Context) {
         let (hovered, dropped) = ctx.input(|i| {
             (
@@ -479,33 +683,31 @@ impl Ready {
                     .collect::<Vec<_>>(),
             )
         });
-        if !dropped.is_empty() && self.service.is_ready() && self.mods.sheet.is_none() {
-            self.open_sheet(dropped);
+        if (hovered == 0 && dropped.is_empty()) || !self.takes_drops() {
             return;
         }
-        if hovered == 0 || !self.service.is_ready() {
+        if !self.service.is_ready() {
+            // Mods says why no mod can be added now.
+            if !dropped.is_empty() {
+                self.tab = Tab::Mods;
+            }
             return;
         }
-        let game = self.mods_game();
-        let name = (self.service.view().game(game.key()))
-            .and_then(|line| line.name.clone())
-            .unwrap_or_else(|| game.name().to_string());
-        let files = crate::service::view::count(hovered, "file");
-        let (title, line) = if hovered == 1 {
-            (
-                format!("Drop 1 file to add to {name}"),
-                "kjk checks the file before changing your profile.".to_string(),
-            )
-        } else {
-            (
-                format!("Drop {files} to add to {name}"),
-                if hovered == 2 {
-                    "kjk checks both files before changing your profile.".to_string()
-                } else {
-                    format!("kjk checks all {hovered} files before changing your profile.")
-                },
-            )
+        if !dropped.is_empty() {
+            self.add_files(dropped);
+            return;
+        }
+        let title = format!(
+            "Drop {} to add to {}",
+            count(hovered, "file"),
+            quoted(&self.active_name(self.mods_game().key()))
+        );
+        let files = match hovered {
+            1 => "the file".to_string(),
+            2 => "both files".to_string(),
+            n => format!("all {n} files"),
         };
+        let line = format!("kjk checks {files} before changing your profile.");
         let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -547,19 +749,33 @@ impl Ready {
     }
 }
 
-/// The sheet's title: what kjk found in the current file, or its name
-/// while kjk reads it.
-fn sheet_title(sheet: &Sheet, listing: Option<&Listing>) -> String {
-    match sheet.current().map(|item| (&item.state, &item.file)) {
-        Some((Found::Ready(found), _)) => {
-            adding::title(found, listing.and_then(|l| adding::updates(found, l)))
-        }
-        Some((_, file)) => format!("Add {}", file_name(file)),
-        None => "Add mod".into(),
+/// How much of a step is done, from 0 to 1.
+fn fraction(progress: &Progress) -> f32 {
+    if progress.total == 0 {
+        return 0.0;
     }
+    progress.done as f32 / progress.total as f32
 }
 
-fn file_name(path: &std::path::Path) -> String {
+/// The line and the bar while kjk reads `file`.
+fn reading(ui: &mut egui::Ui, service: &Client, file: &Path) {
+    let file = quoted(&file_name(file));
+    let progress = service.progress_of(Query::Inspect);
+    let words = match progress.filter(|progress| progress.total > 0) {
+        _ if !service.is_ready() => {
+            format!("The mod service is not running. kjk reads {file} once the service runs.")
+        }
+        Some(progress) => format!(
+            "kjk is unpacking {file} · {:.0}%",
+            fraction(progress) * 100.0
+        ),
+        None => format!("kjk is reading {file}…"),
+    };
+    widgets::wrapped(ui, words, Text::Body, theme::INK_MUTED);
+    widgets::progress(ui, progress.map_or(0.0, fraction));
+}
+
+fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
@@ -586,9 +802,9 @@ fn failure_card(ui: &mut egui::Ui, failure: &Failure, acts: &mut Vec<Act>) {
             ui.spacing_mut().item_spacing.y = theme::SPACE_1;
             ui.horizontal(|ui| {
                 widgets::dot(ui, theme::ERROR);
-                ui.add(egui::Label::new(widgets::text(what, Text::Body, theme::INK_BRIGHT)).wrap());
+                widgets::wrapped(ui, what, Text::Body, theme::INK_BRIGHT);
             });
-            ui.add(egui::Label::new(widgets::text(then, Text::Label, theme::INK_MUTED)).wrap());
+            widgets::wrapped(ui, then, Text::Label, theme::INK_MUTED);
             if let Some((remedy, words)) = failure.remedy() {
                 ui.add_space(theme::SPACE_1);
                 if widgets::compact_button(ui, &words).clicked() {
@@ -596,4 +812,220 @@ fn failure_card(ui: &mut egui::Ui, failure: &Failure, acts: &mut Vec<Act>) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::Refusal;
+
+    /// What a file of the sheet is in a test.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Is {
+        /// The player accepted it.
+        Accepted,
+        /// kjk read it, and the player did not decide yet.
+        Ready,
+        Reading,
+        Failed,
+    }
+    use Is::*;
+
+    /// A sheet with one file for each of `items`, a game and a state. It
+    /// shows the last file.
+    fn sheet(items: &[(&str, Is)]) -> Sheet {
+        let mut sheet = Sheet::new(Vec::new(), "k1", Some("restored".into()));
+        for (at, (game, is)) in items.iter().enumerate() {
+            let mut item = Item::new(PathBuf::from(format!("/mods/{at}.zip")), game);
+            item.accepted = *is == Accepted;
+            item.state = match is {
+                Accepted | Ready => Found::Ready(Box::default()),
+                Reading => Found::Reading,
+                Failed => Found::Failed(Failure::Damaged),
+            };
+            sheet.items.push(item);
+        }
+        sheet.at = items.len().saturating_sub(1);
+        sheet
+    }
+
+    /// The names of the sheet's files, and whether the player accepted them.
+    fn files(sheet: &Sheet) -> Vec<(String, bool)> {
+        (sheet.items.iter())
+            .map(|item| (file_name(&item.file), item.accepted))
+            .collect()
+    }
+
+    #[test]
+    fn the_buttons_say_how_many_mods_they_add() {
+        // The states of the files, of which the last one is on screen, then
+        // the main button, what it does, and the Skip button.
+        type Case<'a> = (&'a [Is], &'a str, Option<Act>, Option<&'a str>);
+        let cases: [Case; 9] = [
+            (&[Ready], "Add mod", Some(Act::Accept), None),
+            // The add of an accepted mod failed, and the player presses the
+            // button again.
+            (&[Accepted], "Add mod", Some(Act::Accept), None),
+            (&[Reading], "Add mod", None, None),
+            (&[Failed], "Add mod", None, None),
+            (
+                &[Accepted, Ready],
+                "Add 2 mods",
+                Some(Act::Accept),
+                Some("Skip and add 1 mod"),
+            ),
+            (
+                &[Accepted, Accepted, Accepted],
+                "Add 3 mods",
+                Some(Act::Accept),
+                Some("Skip and add 2 mods"),
+            ),
+            (&[Accepted, Failed], "Add 1 mod", Some(Act::Skip), None),
+            (&[Failed, Ready], "Add mod", Some(Act::Accept), Some("Skip")),
+            (&[Failed, Failed], "Add mod", None, Some("Skip")),
+        ];
+        for (states, main, act, skip) in cases {
+            let items: Vec<(&str, Is)> = states.iter().map(|is| ("k1", *is)).collect();
+            let mut sheet = sheet(&items);
+            let expected = Buttons {
+                main: main.into(),
+                act,
+                skip: skip.map(str::to_string),
+            };
+            assert_eq!(sheet.buttons(false), expected, "{states:?}");
+            sheet.adding = Some("k1".into());
+            let adding = sheet.buttons(false);
+            assert_eq!((adding.act, adding.skip), (None, None), "{states:?}");
+        }
+        let mut two = sheet(&[("k1", Ready), ("k1", Reading)]);
+        assert_eq!(two.buttons(false).act, None);
+        two.at = 0;
+        assert_eq!(two.buttons(false).main, "Add and go on");
+        assert_eq!(sheet(&[("k1", Ready)]).buttons(true).main, "Update mod");
+    }
+
+    #[test]
+    fn each_mod_goes_to_its_own_game_one_request_after_the_other() {
+        let mut sheet = sheet(&[
+            ("k1", Accepted),
+            ("tsl", Accepted),
+            ("k1", Failed),
+            ("k1", Accepted),
+        ]);
+        let mut requests = Vec::new();
+        while let Some(game) = sheet.next_game() {
+            let paths: Vec<Value> = (sheet.commands(&game).iter())
+                .map(|command| command["path"].clone())
+                .collect();
+            requests.push((game.clone(), paths));
+            sheet.adding = Some(game);
+            sheet.answered(None);
+        }
+        assert_eq!(
+            requests,
+            [
+                (
+                    "k1".to_string(),
+                    vec![json!("/mods/0.zip"), json!("/mods/3.zip")]
+                ),
+                ("tsl".to_string(), vec![json!("/mods/1.zip")]),
+            ]
+        );
+        assert_eq!(sheet.added, [("k1".into(), 2), ("tsl".into(), 1)]);
+    }
+
+    #[test]
+    fn a_refused_add_keeps_the_mods_that_are_not_added() {
+        let mut sheet = sheet(&[("k1", Accepted), ("tsl", Accepted), ("tsl", Accepted)]);
+        for refused in [None, Some("The disk is full.".to_string())] {
+            sheet.adding = sheet.next_game();
+            sheet.answered(refused);
+        }
+        assert!(!sheet.adding());
+        assert_eq!(sheet.problem.as_deref(), Some("The disk is full."));
+        assert_eq!(
+            files(&sheet),
+            [("1.zip".into(), false), ("2.zip".into(), false)]
+        );
+        assert_eq!(sheet.at, 0);
+        assert_eq!(sheet.added, [("k1".into(), 1)]);
+        // The player goes through the two files again.
+        assert_eq!(sheet.buttons(false).main, "Add and go on");
+    }
+
+    #[test]
+    fn mods_opens_the_other_game_only_when_every_added_mod_went_there() {
+        type Case<'a> = (&'a [(&'a str, usize)], Option<Game>, Option<&'a str>);
+        let cases: [Case; 4] = [
+            (&[], None, None),
+            (&[("k1", 2)], None, None),
+            (
+                &[("tsl", 1)],
+                Some(Game::Tsl),
+                Some("Added 1 mod to the KOTOR II profile \"tsl's own\"."),
+            ),
+            (
+                &[("k1", 2), ("tsl", 1)],
+                None,
+                Some("Added 2 mods to the KOTOR profile \"k1's own\" and 1 mod to the KOTOR II profile \"tsl's own\"."),
+            ),
+        ];
+        for (added, game, words) in cases {
+            let added: Vec<(String, usize)> = (added.iter())
+                .map(|(game, n)| (game.to_string(), *n))
+                .collect();
+            let after = after_add(&added, "k1", |game| format!("{game}'s own"));
+            assert_eq!(after, (game, words.map(str::to_string)), "{added:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_read_again_keeps_nothing_of_the_first_time() {
+        let mut sheet = sheet(&[("k1", Failed)]);
+        sheet.problem = Some("The disk is full.".into());
+        let item = sheet.current_mut().unwrap();
+        item.option = Some("Full install".into());
+        item.warnings = Some("1 new warning.".into());
+        item.accepted = true;
+        sheet.read_again(|item| item.game = "tsl".into());
+        let item = sheet.current().unwrap();
+        assert!(matches!(item.state, Found::Reading));
+        assert_eq!((&item.option, &item.warnings), (&None, &None));
+        assert!(!item.accepted);
+        assert_eq!(item.game, "tsl");
+        assert_eq!(file_name(&item.file), "0.zip");
+        assert_eq!(sheet.problem, None);
+    }
+
+    #[test]
+    fn a_file_waits_for_a_service_that_starts_again() {
+        let stopped = || Err(Refusal::new(crate::service::STOPPED, "It stopped."));
+        for (is, asks) in [(Reading, Again::Inspect), (Ready, Again::DryRun)] {
+            let mut sheet = sheet(&[("k1", is)]);
+            assert_eq!(sheet.again(true), None, "{is:?}");
+            assert_eq!(sheet.answer(stopped()), None);
+            assert_eq!(sheet.again(false), None, "the service does not run yet");
+            assert_eq!(sheet.again(true), Some(asks));
+            assert_eq!(sheet.again(true), None, "the sheet asks once");
+            assert!(sheet.answer(Ok(json!({}))).is_some());
+            assert_eq!(sheet.again(true), None);
+        }
+    }
+
+    #[test]
+    fn the_sheet_belongs_to_the_profile_it_was_opened_for() {
+        let mut sheet = sheet(&[("k1", Ready)]);
+        let cases = [
+            (Some("restored"), true),
+            (Some("other"), false),
+            (None, false),
+        ];
+        for (profile, stays) in cases {
+            assert_eq!(sheet.stays_for(profile), stays, "{profile:?}");
+        }
+        sheet.adding = Some("k1".into());
+        for (profile, _) in cases {
+            assert!(sheet.stays_for(profile), "{profile:?}");
+        }
+    }
 }

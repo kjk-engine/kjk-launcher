@@ -84,9 +84,11 @@ impl Ready {
             ui,
             "Every setup runs kjk through this command. The launcher points it at the version of kjk you select for Play.",
         );
-        let skill = self
-            .current()
-            .and_then(|current| crate::shim::skill(&current.dir));
+        let dir = self.current().map(|current| current.dir.clone());
+        let skill = dir.and_then(|dir| {
+            let look = |(dir, _): &(PathBuf, u64)| crate::shim::skill(dir);
+            self.looked.skill.get((dir, self.visit), look).clone()
+        });
         let mut copied = None;
         copy_row(ui, &shim.display().to_string(), &mut copied);
         ui.add_space(theme::SPACE_4);
@@ -119,15 +121,20 @@ impl Ready {
             "Chat AIs without tools",
             "Paste the instructions into the chat, so the AI can tell you which commands to run.",
         );
-        let instructions = skill.and_then(|skill| std::fs::read_to_string(skill).ok());
         let copy = ui
-            .add_enabled_ui(instructions.is_some(), |ui| {
+            .add_enabled_ui(skill.is_some(), |ui| {
                 widgets::compact_button(ui, "Copy instructions")
             })
             .inner
             .clicked();
-        if copy {
-            copied = instructions;
+        if let Some(skill) = skill.filter(|_| copy) {
+            match std::fs::read_to_string(&skill) {
+                Ok(instructions) => copied = Some(instructions),
+                Err(_) => {
+                    let words = format!("The launcher could not read {}.", skill.display());
+                    self.notice = Some(Notice::Error(words));
+                }
+            }
         }
         ui.add_space(theme::SPACE_4);
         widgets::muted(

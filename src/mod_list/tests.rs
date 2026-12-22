@@ -70,14 +70,7 @@ fn shown(
     folded: &BTreeSet<String>,
     setup_open: bool,
 ) -> String {
-    let marks = marks(listing);
-    let shape = Shape {
-        filter,
-        folded,
-        setup_open,
-        marks: &marks,
-    };
-    let lines = lines(listing, shape);
+    let lines = Layout::new(Arc::new(listing.clone()), filter, folded, setup_open).lines;
     (lines.lines.iter())
         .map(|line| match line {
             Line::Setup => "setup".to_string(),
@@ -93,6 +86,11 @@ fn shown(
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The lines of `listing` with `filter` and nothing folded.
+fn filtered(listing: &Listing, filter: &Filter) -> Lines {
+    Layout::new(Arc::new(listing.clone()), filter, &BTreeSet::new(), false).lines
 }
 
 /// Plays `commands` on `order` the way kjk's service does: `top` puts a
@@ -251,14 +249,7 @@ fn groups_head_each_run_and_fold() {
 fn a_group_header_names_the_mods_of_its_run() {
     let mut list = listing("abcdef");
     list.groups = Some(vec![group("Fixes", "bc"), group("Looks", "e")]);
-    let marks = marks(&list);
-    let shape = Shape {
-        filter: &Filter::default(),
-        folded: &BTreeSet::new(),
-        setup_open: false,
-        marks: &marks,
-    };
-    let lines = lines(&list, shape);
+    let lines = filtered(&list, &Filter::default());
     let headers: Vec<String> = (lines.lines.iter())
         .filter(|line| matches!(line, Line::Group { .. }))
         .map(|line| word(&group_mods(&list, line)))
@@ -291,14 +282,7 @@ fn the_filter_keeps_issues_off_mods_my_mods_and_search_matches() {
             search: search.into(),
             ..Filter::default()
         };
-        let marks = marks(&list);
-        let shape = Shape {
-            filter: &filter,
-            folded: &BTreeSet::new(),
-            setup_open: false,
-            marks: &marks,
-        };
-        let lines = lines(&list, shape);
+        let lines = filtered(&list, &filter);
         assert_eq!(lines.names(&list).concat(), expected, "{filter:?}");
         assert_eq!(lines.shown, expected.len());
         assert_eq!(lines.total, 5);
@@ -546,23 +530,98 @@ fn chips_name_missing_files_and_other_pauses() {
 #[test]
 fn file_search_matches_keep_rows_whose_names_do_not_match() {
     let list = listing("abc");
-    let marks = marks(&list);
     let filter = Filter {
         search: "vandar.dlg".into(),
         file_matches: BTreeSet::from(["b".to_string()]),
         ..Filter::default()
     };
-    let lines = lines(
-        &list,
-        Shape {
-            filter: &filter,
-            folded: &BTreeSet::new(),
-            setup_open: false,
-            marks: &marks,
-        },
-    );
+    let lines = filtered(&list, &filter);
     assert_eq!(lines.names(&list), ["b"]);
     assert!(filter.active());
+}
+
+/// A profile with `count` mods. Every tenth mod starts a new group, and
+/// each mod replaces files of the mod above it.
+fn big(count: usize) -> Listing {
+    let name = |at: usize| format!("mod-{at:05}");
+    let mut list = listing("");
+    list.mods
+        .extend((0..count).map(|at| row(&name(at), "mod_folder")));
+    list.groups = Some(
+        (0..count)
+            .step_by(10)
+            .map(|first| Group {
+                name: format!("Group {first}"),
+                mods: (first..count.min(first + 10)).map(name).collect(),
+            })
+            .collect(),
+    );
+    list.issues = (1..count)
+        .map(|at| Issue {
+            mods: vec![name(at - 1), name(at)],
+            ..issue("M202", "")
+        })
+        .collect();
+    list
+}
+
+/// With 40,000 mods, work that grows with the square of the number of mods
+/// takes minutes, and work that grows with the number of mods takes a
+/// fraction of a second even on a slow computer. The time limit is far from
+/// both.
+#[test]
+fn a_list_of_forty_thousand_mods_lays_out_in_time() {
+    let list = Arc::new(big(40_000));
+    let every: Vec<String> = order(&list);
+    let started = Instant::now();
+    let filter = Filter {
+        search: "mod-".into(),
+        ..Filter::default()
+    };
+    for filter in [&Filter::default(), &filter] {
+        let layout = Layout::new(list.clone(), filter, &BTreeSet::new(), false);
+        assert_eq!(layout.lines.shown, 40_000);
+        assert_eq!(layout.flagged, 40_000);
+        assert!(layout.row("mod-39999").is_some());
+    }
+    let mut selection = Selection {
+        names: every.iter().cloned().collect(),
+        ..Selection::default()
+    };
+    selection.retain(&list);
+    assert_eq!(selection.names().len(), 40_000);
+    let mut new = (*list).clone();
+    set_enabled(&mut new, &every, false);
+    assert!(turns_on(&new, &every));
+    assert_eq!(switch_commands(&new, &every, true).len(), 40_000);
+    put_in_group(&mut new, "All", &every);
+    assert_eq!(changed(&list, &new).len(), 40_000);
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_layout_stays_until_the_list_the_filter_or_a_fold_changes() {
+    let list = Arc::new(big(20));
+    let (filter, folded) = (Filter::default(), BTreeSet::new());
+    let layout = Layout::new(list.clone(), &filter, &folded, false);
+    let search = Filter {
+        search: "1".into(),
+        ..Filter::default()
+    };
+    let fold = BTreeSet::from(["Group 0".to_string()]);
+    let same_mods = Arc::new((*list).clone());
+    let cases = [
+        (&list, &filter, &folded, false, true),
+        (&same_mods, &filter, &folded, false, false),
+        (&list, &search, &folded, false, false),
+        (&list, &filter, &fold, false, false),
+        (&list, &filter, &folded, true, false),
+    ];
+    for (list, filter, folded, setup_open, expected) in cases {
+        assert_eq!(layout.fits(list, filter, folded, setup_open), expected);
+    }
+    assert_eq!(layout.title("mod-00003"), "mod-00003");
+    assert_eq!(layout.row("gone"), None);
 }
 
 #[test]
@@ -615,4 +674,48 @@ fn flashed_mods_prefers_touched_mods_and_falls_back_to_diff() {
         flashed_mods(&without_mods, "restored", 3, 4, &old, &new),
         names("b")
     );
+}
+
+#[test]
+fn a_file_can_be_preferred_only_where_kjk_can_hide_the_other_mods_file() {
+    // Each case is an issue's code, the kinds of the mods a and b, which
+    // load in that order, and the mods whose files the player can choose.
+    let cases = [
+        ("M202", ["mod_folder", "mod_folder"], "a"),
+        ("M208", ["mod_folder", "tsl_patch"], "a"),
+        // kjk cannot hide a file that is inside a `.kjkmod`.
+        ("M202", ["mod_folder", "kjkmod"], ""),
+        ("M202", ["kjkmod", "mod_folder"], "a"),
+        // These warnings are not about whole files.
+        ("M201", ["mod_folder", "mod_folder"], ""),
+        ("M207", ["mod_folder", "mod_folder"], ""),
+        ("M109", ["mod_folder", "mod_folder"], ""),
+    ];
+    for (code, kinds, expected) in cases {
+        let mut listing = listing("ab");
+        for (row, kind) in listing.mods.iter_mut().skip(2).zip(kinds) {
+            row.kind = kind.into();
+        }
+        // The issue can name the mods in any order.
+        let issue = issue(code, "ba");
+        let layout = Layout::new(Arc::new(listing), &Filter::default(), &set(""), false);
+        assert_eq!(layout.winner(&issue), Some("b"));
+        let offered: Vec<String> = (names("ab").into_iter())
+            .filter(|name| layout.can_prefer(&issue, name))
+            .collect();
+        assert_eq!(word(&offered), expected, "{code} {kinds:?}");
+    }
+}
+
+#[test]
+fn escape_closes_one_thing_at_a_time() {
+    let cases = [
+        ((true, true), Topmost::AlertCard),
+        ((true, false), Topmost::AlertCard),
+        ((false, true), Topmost::Side),
+        ((false, false), Topmost::Selection),
+    ];
+    for ((alert_card, side), expected) in cases {
+        assert_eq!(escape_closes(alert_card, side), expected);
+    }
 }

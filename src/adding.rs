@@ -3,6 +3,7 @@
 //! the add would bring, and why an archive cannot be added (section 6.4 of
 //! `docs/mod-manager-plan.md` in kjk).
 
+use crate::service::names::quoted;
 use crate::service::view::{count, Inspection, Issue, Listing, ModRow};
 use crate::service::Refusal;
 use serde_json::{json, Value};
@@ -21,6 +22,8 @@ pub enum Failure {
     Rar(String),
     /// kjk cannot read the archive.
     Damaged,
+    /// The file is no archive that kjk can add.
+    NotAMod,
     /// The mod is for the other game, by its key (`k1` or `tsl`).
     WrongGame(String),
     /// Any other refusal, with kjk's sentence.
@@ -36,21 +39,53 @@ pub enum Remedy {
     OtherGame,
 }
 
-/// Reads a refusal of `inspect` or `add`.
-pub fn classify(refusal: &Refusal) -> Failure {
+/// Reads a refusal of `inspect` or `add` for the file or folder `file`.
+///
+/// kjk gives most of these refusals the same code, so the launcher tells
+/// them apart by kjk's own words. A message can also name the archive, such
+/// as `/downloads/password-door.zip: invalid zip`, so the launcher looks
+/// for the words of the error only after that name.
+pub fn classify(refusal: &Refusal, file: &Path) -> Failure {
     let message = refusal.message.trim();
-    let lower = message.to_lowercase();
     match refusal.code.as_str() {
-        "PATH_DENIED" => Failure::Refused,
-        "ARCHIVE_INVALID" if lower.contains("the archive or folder has") => {
-            Failure::TooBig(sentence(message))
-        }
-        "ARCHIVE_INVALID" if lower.contains("password") || lower.contains("encrypted") => {
-            Failure::Password
-        }
-        "ARCHIVE_INVALID" if lower.contains("rar") => Failure::Rar(sentence(message)),
-        "ARCHIVE_INVALID" => Failure::Damaged,
-        _ => Failure::Other(sentence(message)),
+        "PATH_DENIED" => return Failure::Refused,
+        "ARCHIVE_INVALID" => {}
+        _ => return Failure::Other(refusal.sentence()),
+    }
+    if message.starts_with("kjk cannot read RAR archives") {
+        return Failure::Rar(sentence(message));
+    }
+    if message.starts_with("the archive or folder has") {
+        return Failure::TooBig(sentence(message));
+    }
+    if message.starts_with("mod.toml:") {
+        return Failure::Other(
+            "The mod's own file mod.toml has a mistake. Only the mod's author can correct it."
+                .into(),
+        );
+    }
+    if message.starts_with("the mod's ID") {
+        return Failure::Other(
+            "The mod's ID cannot be the name of a folder. Only the mod's author can correct it."
+                .into(),
+        );
+    }
+    let name = (file.file_name()).map(|name| name.to_string_lossy().into_owned());
+    let after_name = (name.filter(|name| !name.is_empty()))
+        .and_then(|name| message.rfind(&name).map(|at| at + name.len()));
+    let error = match after_name {
+        Some(at) => &message[at..],
+        None => message.rsplit(": ").next().unwrap_or(message),
+    };
+    let error = error.to_lowercase();
+    if error.contains("turned into a link") {
+        Failure::Refused
+    } else if error.contains("is not a .zip") {
+        Failure::NotAMod
+    } else if error.contains("password") || error.contains("encrypted") {
+        Failure::Password
+    } else {
+        Failure::Damaged
     }
 }
 
@@ -99,10 +134,14 @@ impl Failure {
                 "This archive is damaged.",
                 "Download it again from the author's page.",
             ),
+            Failure::NotAMod => (
+                "This is not a mod that kjk can add.",
+                "You can add a .zip, .7z or .kjkmod file, or a folder.",
+            ),
             Failure::WrongGame(game) => {
                 return (
-                    format!("This mod targets {}.", game_name(game)),
-                    format!("You can add it to a {} profile instead.", game_name(game)),
+                    format!("This mod is for {}.", game_name(game)),
+                    format!("You can add it to your {} profile.", game_name(game)),
                 )
             }
             Failure::Other(why) => return ("kjk cannot add this mod.".into(), why.clone()),
@@ -153,13 +192,13 @@ pub fn updates<'a>(found: &Inspection, listing: &'a Listing) -> Option<&'a ModRo
     listing.mods().find(|row| row.name == found.id)
 }
 
-/// The sheet's title, such as "Add New Mod" or "Update K1 Community Patch
-/// to 1.10.0".
+/// The sheet's title, such as `Add "New Mod"` or `Update "K1 Community
+/// Patch" to 1.10.0`.
 pub fn title(found: &Inspection, update: Option<&ModRow>) -> String {
     match (update, found.version()) {
-        (Some(row), Some(version)) => format!("Update {} to {version}", row.title()),
-        (Some(row), None) => format!("Update {}", row.title()),
-        (None, _) => format!("Add {}", found.name()),
+        (Some(row), Some(version)) => format!("Update {} to {version}", quoted(row.title())),
+        (Some(row), None) => format!("Update {}", quoted(row.title())),
+        (None, _) => format!("Add {}", quoted(found.name())),
     }
 }
 
@@ -207,13 +246,6 @@ pub fn new_warnings(added: &[Issue]) -> String {
     }
 }
 
-/// The issues that a dry run's reply adds.
-pub fn issues_added(reply: &Value) -> Vec<Issue> {
-    (reply.get("issues_added").cloned())
-        .and_then(|issues| serde_json::from_value(issues).ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +261,9 @@ mod tests {
     #[test]
     fn refusals_read_as_failure_cards() {
         let rar = "kjk cannot read RAR archives yet. Unpack the archive with another program, and then add the folder.";
+        let author =
+            |what: &str| Failure::Other(format!("{what} Only the mod's author can correct it."));
+        let file = Path::new("/d/password-rar.zip");
         let cases = [
             (refusal("PATH_DENIED", "x escapes"), Failure::Refused, None),
             (
@@ -240,9 +275,50 @@ mod tests {
                 None,
             ),
             (
-                refusal("ARCHIVE_INVALID", "the archive needs a password"),
+                refusal("ARCHIVE_INVALID", "/d/password-rar.zip: this archive needs a password"),
                 Failure::Password,
                 Some(Remedy::ChooseFolder),
+            ),
+            // A refusal that does not name the file as the launcher does.
+            (
+                refusal("ARCHIVE_INVALID", "/private/x.7z: the file is encrypted"),
+                Failure::Password,
+                Some(Remedy::ChooseFolder),
+            ),
+            // The words are only in the file's own name.
+            (
+                refusal("ARCHIVE_INVALID", "/d/password-rar.zip: invalid Zip archive"),
+                Failure::Damaged,
+                None,
+            ),
+            (
+                refusal(
+                    "ARCHIVE_INVALID",
+                    "/d/password-rar.zip turned into a link after kjk checked it, so kjk did not read it",
+                ),
+                Failure::Refused,
+                None,
+            ),
+            (
+                refusal(
+                    "ARCHIVE_INVALID",
+                    "/d/password-rar.zip is not a .zip, .7z or .kjkmod file or a folder",
+                ),
+                Failure::NotAMod,
+                None,
+            ),
+            (
+                refusal("ARCHIVE_INVALID", "mod.toml: expected `=` at line 3"),
+                author("The mod's own file mod.toml has a mistake."),
+                None,
+            ),
+            (
+                refusal(
+                    "ARCHIVE_INVALID",
+                    "the mod's ID \"a:b\" cannot name a folder on every system, so kjk cannot add it",
+                ),
+                author("The mod's ID cannot be the name of a folder."),
+                None,
             ),
             (
                 refusal("ARCHIVE_INVALID", rar),
@@ -255,20 +331,20 @@ mod tests {
                 None,
             ),
             (
-                refusal("IO", "disk full"),
-                Failure::Other("Disk full.".into()),
+                refusal("IO", "/d/a: No space left on device (os error 28)"),
+                Failure::Other("The disk is full.".into()),
                 None,
             ),
         ];
         for (refusal, failure, remedy) in cases {
-            let found = classify(&refusal);
+            let found = classify(&refusal, file);
             assert_eq!(found, failure, "{refusal:?}");
             assert_eq!(found.remedy().map(|(r, _)| r), remedy, "{refusal:?}");
             let (what, then) = found.lines();
             assert!(what.ends_with('.') && then.ends_with('.'), "{what} {then}");
         }
         let wrong = Failure::WrongGame("tsl".into());
-        assert_eq!(wrong.lines().0, "This mod targets KOTOR II.");
+        assert_eq!(wrong.lines().0, "This mod is for KOTOR II.");
         assert_eq!(wrong.remedy().unwrap().1, "Add to KOTOR II");
     }
 
@@ -303,22 +379,22 @@ mod tests {
             (
                 found("enclave", None, Some("2.1")),
                 Some("enclave"),
-                "Update enclave to 2.1",
+                "Update \"enclave\" to 2.1",
             ),
             (
                 found("enclave", None, None),
                 Some("enclave"),
-                "Update enclave",
+                "Update \"enclave\"",
             ),
             (
                 found("install", None, None),
                 None,
-                "Add Dantooine Enclave Expansion",
+                "Add \"Dantooine Enclave Expansion\"",
             ),
             (
                 found("other", None, Some("1")),
                 None,
-                "Add Dantooine Enclave Expansion",
+                "Add \"Dantooine Enclave Expansion\"",
             ),
         ];
         for (found, update, sheet_title) in cases {
@@ -371,8 +447,6 @@ mod tests {
         for (added, words) in cases {
             assert_eq!(new_warnings(&added), words);
         }
-        let reply = json!({ "issues_added": [{ "code": "M202" }] });
-        assert_eq!(issues_added(&reply)[0].code, "M202");
         let command = add_command(Path::new("/d/a.zip"), Some("Full install"));
         assert_eq!(command["option"], "Full install");
         assert_eq!(add_command(Path::new("/d/a.zip"), None).get("option"), None);

@@ -14,8 +14,10 @@
 //! service that exits is started again, up to three times within one
 //! minute. After that the client stops and waits for the player.
 
+pub mod names;
 pub mod view;
 
+use names::Names;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -23,8 +25,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use view::{Access, Change, GameLine, HistoryLine, Listing, Mode, Playing, Profile, View};
+use view::{Access, Change, GameLine, HistoryLine, Issue, Listing, Mode, Playing, Profile, View};
 
 /// The protocol versions this launcher knows.
 pub const PROTOCOLS: [u32; 1] = [1];
@@ -33,6 +36,10 @@ pub const PROTOCOLS: [u32; 1] = [1];
 /// with `REV_CONFLICT`.
 pub const CONFLICT: &str =
     "Another program changed the mods first, so the launcher did not make your change and loaded the new list.";
+
+/// The code of a refusal that the launcher makes itself, when the service
+/// stopped before it answered a query.
+pub const STOPPED: &str = "SERVICE_STOPPED";
 
 /// The first release of kjk with the mod service, once there is one. While
 /// it is `None`, the Mods tab says that no release has the mod manager yet.
@@ -187,6 +194,14 @@ pub enum Query {
     ProfileImport,
 }
 
+impl Query {
+    /// Whether the request makes a revision. Such a request goes in the
+    /// same line as the player's edits, one at a time.
+    fn makes_revision(self) -> bool {
+        matches!(self, Query::Add | Query::Decide | Query::ProfileImport)
+    }
+}
+
 /// The service's answer to a query: its result, or its refusal.
 pub type Answer = Result<Value, Refusal>;
 
@@ -198,6 +213,65 @@ pub struct Refusal {
     /// The service's sentence.
     pub message: String,
     pub hint: Option<String>,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: &str, message: &str) -> Refusal {
+        Refusal {
+            code: code.into(),
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    /// The refusal in the message `reply`. A `REV_CONFLICT` gets the
+    /// launcher's own sentence.
+    fn read(reply: &Value) -> Refusal {
+        let text = |key: &str| reply.get(key).and_then(Value::as_str).map(str::to_string);
+        let mut refusal = Refusal {
+            code: text("error_code").unwrap_or_default(),
+            message: text("message")
+                .unwrap_or_else(|| "The mod service refused the request.".into()),
+            hint: text("hint"),
+        };
+        if refusal.conflict() {
+            refusal.message = CONFLICT.into();
+        }
+        refusal
+    }
+
+    /// The sentence for the player. An error of the computer's file system
+    /// says nothing to a player, so the launcher says what happened instead.
+    /// The report has the message. Any other refusal is about something that
+    /// the player chose, such as a folder, so kjk's own words stay.
+    pub fn sentence(&self) -> String {
+        let message = self.message.trim();
+        if self.code != "IO" && !message.contains("(os error") {
+            return crate::adding::sentence(message);
+        }
+        let error = |numbers: [u32; 2]| {
+            (numbers.iter()).any(|number| message.contains(&format!("(os error {number})")))
+        };
+        // The first number is the error on macOS and Linux, and the second
+        // one is the error on Windows.
+        if error([28, 112]) {
+            "The disk is full.".into()
+        } else if error([13, 5]) {
+            "This computer did not allow kjk to read or change one of its files.".into()
+        } else {
+            "kjk could not read or write one of its files.".into()
+        }
+    }
+
+    /// Whether another program changed the mods first.
+    pub fn conflict(&self) -> bool {
+        self.code == "REV_CONFLICT"
+    }
+
+    /// Whether the service stopped before it answered.
+    pub fn stopped(&self) -> bool {
+        self.code == STOPPED
+    }
 }
 
 /// How far a long request has come, from the service's `progress` messages.
@@ -218,6 +292,30 @@ pub enum Edit {
     /// Text commands, such as the commands of an issue's fix. They go
     /// between `begin` and `end`.
     Lines(Vec<String>),
+}
+
+/// A request that makes a revision, while it waits for the requests before
+/// it. It goes with the revision that the answer to the last one named.
+struct Waiting {
+    /// The request. For an edit, it holds only the profile to change, which
+    /// is the profile that the list showed when the player made the edit.
+    request: Value,
+    what: Making,
+}
+
+enum Making {
+    Edit(Edit),
+    Query(Query),
+}
+
+impl Waiting {
+    fn is_edit(&self) -> bool {
+        matches!(self.what, Making::Edit(_))
+    }
+
+    fn is_query(&self, query: Query) -> bool {
+        matches!(self.what, Making::Query(waiting) if waiting == query)
+    }
 }
 
 /// What the reading threads tell the client.
@@ -264,10 +362,11 @@ pub struct Client {
     conflict: bool,
     /// The game whose active profile the Mods tab lists, `k1` or `tsl`.
     list_game: Option<String>,
-    /// The edits that wait to be sent. Each one goes when the service has
-    /// answered the one before it, with the revision that answer named.
-    outbox: VecDeque<Edit>,
-    /// Whether an edit is out and not answered yet.
+    /// The edits and the other requests that make a revision, while they
+    /// wait to be sent. Each one goes when the service has answered the one
+    /// before it, with the revision that answer named.
+    outbox: VecDeque<Waiting>,
+    /// Whether one of them is out and not answered yet.
     sending: bool,
     /// Why a request of the open batch failed.
     batch_error: Option<String>,
@@ -277,6 +376,8 @@ pub struct Client {
     log: Arc<Mutex<VecDeque<String>>>,
     /// How the last run ended.
     last_end: Option<String>,
+    /// The newest revision that a request of this launcher made.
+    made: Option<u64>,
     /// How many runs the client started, for the tests.
     starts: usize,
     /// The newest request of each query, and the answers that came in.
@@ -284,6 +385,10 @@ pub struct Client {
     answers: HashMap<Query, Answer>,
     /// The newest `progress` message of each request that is out.
     progress: HashMap<u64, Progress>,
+    /// The threads that wait for a stopped service to end.
+    ending: Vec<JoinHandle<()>>,
+    /// The library folder that the service named last.
+    library: Option<PathBuf>,
 }
 
 impl Client {
@@ -311,10 +416,13 @@ impl Client {
             applies_on_next_start: false,
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
+            made: None,
             starts: 0,
             queries: HashMap::new(),
             answers: HashMap::new(),
             progress: HashMap::new(),
+            ending: Vec::new(),
+            library: None,
         }
     }
 
@@ -393,9 +501,10 @@ impl Client {
             // The end of its input stops the service by itself. One that
             // does not stop in time is killed.
             drop(stdin);
-            std::thread::spawn(move || {
+            self.ending.retain(|ending| !ending.is_finished());
+            self.ending.push(std::thread::spawn(move || {
                 reap(&child);
-            });
+            }));
         }
         self.state = State::Idle;
         self.forget();
@@ -409,32 +518,41 @@ impl Client {
         self.refresh_again = false;
         self.hello = None;
         self.view = View::default();
-        self.outbox.clear();
         self.sending = false;
         self.batch_error = None;
-        // A query that was out when the service stopped fails, so that the
+        // A query that waited when the service stopped fails, so that the
         // part of the window that waits for it stops waiting.
+        let stopped = Refusal::new(STOPPED, "The mod service stopped before it answered.");
+        self.fail_waiting(&stopped);
         for (query, _) in self.queries.drain() {
-            self.answers.insert(
-                query,
-                Err(Refusal {
-                    code: "IO".into(),
-                    message: "The mod service stopped before it answered.".into(),
-                    hint: None,
-                }),
-            );
+            self.answers.insert(query, Err(stopped.clone()));
         }
         self.progress.clear();
+        self.library = None;
     }
 
-    /// Stops the service and waits until it ended, for an action that moves
-    /// or removes its files. A running program cannot be moved or removed
-    /// on Windows.
+    /// Drops everything in the outbox. The queries in it fail with `why`.
+    fn fail_waiting(&mut self, why: &Refusal) {
+        for waiting in self.outbox.drain(..) {
+            if let Making::Query(query) = waiting.what {
+                self.answers.insert(query, Err(why.clone()));
+            }
+        }
+    }
+
+    /// Stops the service and waits until it ended. The launcher does so
+    /// before it exits, so that no service stays behind, and before an
+    /// action that moves or removes the service's files, because Windows
+    /// cannot move or remove a running program.
     pub fn shut_down(&mut self) {
-        let child = self.run.as_ref().map(|run| run.child.clone());
         self.want(None);
-        if let Some(child) = child {
-            reap(&child);
+        self.wait_for_the_end();
+    }
+
+    /// Waits for each service that the client stopped.
+    fn wait_for_the_end(&mut self) {
+        for ending in self.ending.drain(..) {
+            let _ = ending.join();
         }
     }
 
@@ -567,8 +685,22 @@ impl Client {
         self.view.playing = live.playing.clone();
         self.view.access = Some(live.access);
         let plans_changed = waiting_before.as_ref() != Some(&live.waiting);
+        self.library_is(&live.folders.library);
         self.view.live = Some(live);
         if plans_changed {
+            self.refresh();
+        }
+    }
+
+    /// The service named the library folder `library`. When that is another
+    /// folder than before, the library moved, also when another program
+    /// moved it. The list loads again then.
+    fn library_is(&mut self, library: &Path) {
+        if library.as_os_str().is_empty() {
+            return;
+        }
+        let before = self.library.replace(library.to_path_buf());
+        if before.is_some_and(|before| before != library) {
             self.refresh();
         }
     }
@@ -610,15 +742,11 @@ impl Client {
             return;
         }
         if !ok {
-            let sentence = (message.get("message").and_then(Value::as_str))
-                .unwrap_or("The mod service refused the request.")
-                .to_string();
-            let conflict =
-                message.get("error_code").and_then(Value::as_str) == Some("REV_CONFLICT");
+            let refusal = self.refused(message);
             match ask {
                 Ask::Hello => {
                     self.stop();
-                    self.state = State::Refused(sentence);
+                    self.state = State::Refused(refusal.sentence());
                     return;
                 }
                 // A game without an active profile has no list. The Mods
@@ -626,10 +754,10 @@ impl Client {
                 Ask::List => self.view.listing = None,
                 // The batch's `end` fails too, and says why then.
                 Ask::Batch => {
-                    self.batch_error.get_or_insert(sentence);
+                    self.batch_error.get_or_insert(refusal.sentence());
                 }
-                Ask::Apply => self.edit_refused(sentence, conflict),
-                _ => self.errors.push(sentence),
+                Ask::Apply => self.edit_refused(refusal),
+                _ => self.errors.push(refusal.sentence()),
             }
         } else {
             match ask {
@@ -653,15 +781,31 @@ impl Client {
                 Ask::Access | Ask::AccessChange => {
                     self.view.access = Some(read::<Access>(Some(&result)));
                 }
-                Ask::History => self.view.history = read::<Vec<HistoryLine>>(Some(&result)),
+                Ask::History => {
+                    let mut history = read::<Vec<HistoryLine>>(Some(&result));
+                    for line in &mut history {
+                        line.name_mods(&self.view.names);
+                    }
+                    self.view.history = history;
+                }
                 // A list that does not read is left out, so that the window
                 // never shows an empty list in its place.
                 Ask::List => match serde_json::from_value::<Listing>(result) {
                     Ok(listing) => self.listed(listing),
                     Err(why) => push_log(&self.log, &format!("The list did not read: {why}")),
                 },
-                Ask::Library => self.view.library = read(Some(&result)),
-                Ask::Pending => self.view.plans = read(Some(&result)),
+                Ask::Library => {
+                    self.view.library = Arc::new(read(Some(&result)));
+                    self.name_mods();
+                }
+                Ask::Pending => {
+                    let mut plans = read::<Vec<view::Plan>>(Some(&result));
+                    for plan in &mut plans {
+                        self.view.name_issues(&mut plan.predicted.issues_added);
+                        self.view.name_issues(&mut plan.predicted.issues_solved);
+                    }
+                    self.view.plans = plans;
+                }
                 Ask::Batch | Ask::Query(_) => {}
                 Ask::Apply => self.edit_applied(&result),
             }
@@ -676,29 +820,51 @@ impl Client {
 
     /// The answer to a query. Only the newest request of each kind counts.
     /// An add that the service applied counts as an edit, so the list shows
-    /// its revision and loads again.
+    /// its revision and loads again. After a conflict everything loads
+    /// again, so that the player can press the same button once more.
     fn answered(&mut self, query: Query, message: &Value, ok: bool, result: Value) {
         let id = message.get("id").and_then(Value::as_u64);
         self.progress.retain(|out, _| Some(*out) != id);
+        let answer = if ok {
+            Ok(result)
+        } else {
+            Err(self.refused(message))
+        };
+        if query.makes_revision() {
+            self.sending = false;
+            match &answer {
+                Ok(result) => self.made_revision(result),
+                Err(refusal) => self.after_refusal(refusal),
+            }
+        } else if let (Query::Folders, Ok(result)) = (query, &answer) {
+            let folders = read::<view::Folders>(Some(result));
+            self.library_is(&folders.library);
+        }
         if self.queries.get(&query).copied() != id {
             return;
         }
         self.queries.remove(&query);
-        let answer = if ok {
-            if matches!(query, Query::Add | Query::Decide | Query::ProfileImport) {
-                self.made_revision(&result);
-            }
-            Ok(result)
-        } else {
-            let text = |key: &str| message.get(key).and_then(Value::as_str).map(str::to_string);
-            Err(Refusal {
-                code: text("error_code").unwrap_or_default(),
-                message: text("message")
-                    .unwrap_or_else(|| "The mod service refused the request.".into()),
-                hint: text("hint"),
-            })
-        };
         self.answers.insert(query, answer);
+    }
+
+    /// Reads a refusal, and writes it to the log for the report.
+    fn refused(&self, message: &Value) -> Refusal {
+        let refusal = Refusal::read(message);
+        let line = format!("Refused with {}: {}", refusal.code, refusal.message);
+        push_log(&self.log, &line);
+        refusal
+    }
+
+    /// What happens to the requests that wait behind a refused one. After a
+    /// conflict they are dropped, because they were made on an old list,
+    /// and everything loads again. After another refusal the next one goes.
+    fn after_refusal(&mut self, refusal: &Refusal) {
+        if refusal.conflict() {
+            self.fail_waiting(refusal);
+            self.refresh();
+        } else {
+            self.send_next();
+        }
     }
 
     /// Sends one request and remembers what it asked. Returns its ID, or
@@ -717,39 +883,56 @@ impl Client {
     }
 
     /// Sends `request` as the newest query of its kind. The answer of an
-    /// older one of the same kind is dropped.
+    /// older one of the same kind is dropped. A query that makes a revision
+    /// waits for the player's edits, and a second one is left out while the
+    /// first has no answer, so that a double-click adds a mod only once.
     pub fn query(&mut self, query: Query, request: Value) {
-        self.answers.remove(&query);
-        if !self.is_ready() {
-            self.answers.insert(
-                query,
-                Err(Refusal {
-                    code: "IO".into(),
-                    message: "The mod service is not running.".into(),
-                    hint: None,
-                }),
-            );
+        if query.makes_revision() && self.asking(query) {
             return;
         }
+        self.answers.remove(&query);
+        if !self.is_ready() {
+            let refusal = Refusal::new(STOPPED, "The mod service is not running.");
+            self.answers.insert(query, Err(refusal));
+            return;
+        }
+        if query.makes_revision() {
+            self.outbox.push_back(Waiting {
+                request,
+                what: Making::Query(query),
+            });
+            self.send_next();
+            return;
+        }
+        self.send_query(query, request);
+    }
+
+    fn send_query(&mut self, query: Query, request: Value) {
         match self.ask(Ask::Query(query), request) {
             Some(id) => {
                 self.queries.insert(query, id);
             }
-            None => self.cancel(query),
+            // The service went away, which the next poll reads.
+            None => {
+                let refusal = Refusal::new(STOPPED, "The mod service is not running.");
+                self.answers.insert(query, Err(refusal));
+            }
         }
     }
 
     /// Forgets the query, so that its answer is dropped when it comes.
     pub fn cancel(&mut self, query: Query) {
+        self.outbox.retain(|waiting| !waiting.is_query(query));
         if let Some(id) = self.queries.remove(&query) {
             self.progress.remove(&id);
         }
         self.answers.remove(&query);
     }
 
-    /// Whether a query of this kind is out.
+    /// Whether a query of this kind has no answer yet.
     pub fn asking(&self, query: Query) -> bool {
         self.queries.contains_key(&query)
+            || self.outbox.iter().any(|waiting| waiting.is_query(query))
     }
 
     /// The answer of the query, once it came. The window takes it once.
@@ -763,26 +946,39 @@ impl Client {
     }
 
     /// Sends the `apply` of `commands` to `target` (`{"profile": slug}` or
-    /// `{"game": key}`) as a query. `dry_run` asks only what it would do.
-    pub fn apply_query(
-        &mut self,
-        query: Query,
-        target: Value,
-        commands: Vec<Value>,
-        dry_run: bool,
-    ) {
+    /// `{"game": key}`) as a query. [`Query::DryRun`] asks only what the
+    /// commands would do.
+    pub fn apply_query(&mut self, query: Query, target: Value, commands: Vec<Value>) {
         let mut request = target;
         request["op"] = json!("apply");
         request["commands"] = json!(commands);
-        request["expect_rev"] = json!(self.view.rev.max(self.view.shown));
-        if dry_run {
+        if query == Query::DryRun {
             request["dry_run"] = json!(true);
         }
         self.query(query, request);
     }
 
+    /// The issues in the field `key` of the answer to a dry run, with the
+    /// mods' names in place of their ids. `adding` is the id and the name of
+    /// the mod that the player adds, which no list has yet.
+    pub fn issues_in(&self, answer: &Value, key: &str, adding: (&str, &str)) -> Vec<Issue> {
+        let mut issues = read::<Vec<Issue>>(answer.get(key));
+        let names = self.view.names.with(adding);
+        for issue in &mut issues {
+            issue.name_mods(&names);
+        }
+        issues
+    }
+
+    /// Reads the names of the mods again, after a new list or a new library.
+    fn name_mods(&mut self) {
+        self.view.names = Names::new(&self.view.library, self.view.listing.as_deref());
+    }
+
     /// Asks again for the games, the profiles, the access mode and the
-    /// history. A refresh that runs already is followed by one more.
+    /// history. A refresh that runs already is followed by one more. The
+    /// library and the list come before the history and the plans, whose
+    /// texts name mods.
     pub fn refresh(&mut self) {
         if !self.is_ready() {
             return;
@@ -795,13 +991,15 @@ impl Client {
             (Ask::Status, json!({ "op": "status" })),
             (Ask::Profiles, json!({ "op": "profiles" })),
             (Ask::Access, json!({ "op": "access" })),
-            (Ask::History, json!({ "op": "history", "count": HISTORY })),
             (Ask::Library, json!({ "op": "library" })),
-            (Ask::Pending, json!({ "op": "pending" })),
         ];
         if let Some(game) = &self.list_game {
             asks.push((Ask::List, json!({ "op": "list", "game": game })));
         }
+        asks.extend([
+            (Ask::History, json!({ "op": "history", "count": HISTORY })),
+            (Ask::Pending, json!({ "op": "pending" })),
+        ]);
         for (ask, request) in asks {
             self.refreshing += 1;
             self.ask(ask, request);
@@ -820,12 +1018,14 @@ impl Client {
         self.refresh();
     }
 
-    /// A new list from the service. While the player's edits are out, the
-    /// list stays as the window shows it, and the refresh after the last
-    /// answer brings the service's list. A list older than the one shown is
-    /// a refresh that started before an edit, and it is left out too.
-    fn listed(&mut self, listing: Listing) {
-        if self.editing() {
+    /// A new list from the service. A list of another game than the one
+    /// that Mods shows now was asked for before the player switched the
+    /// game, so it is left out. While the player's edits are out, the list
+    /// stays as the window shows it, and the refresh after the last answer
+    /// brings the service's list. A list older than the one shown is a
+    /// refresh that started before an edit, and it is left out too.
+    fn listed(&mut self, mut listing: Listing) {
+        if self.editing() || self.list_game.as_deref() != Some(listing.game.as_str()) {
             return;
         }
         let same_profile =
@@ -834,10 +1034,13 @@ impl Client {
             return;
         }
         self.view.shown = listing.rev;
-        self.view.listing = Some(listing);
+        self.view.names = Names::new(&self.view.library, Some(&listing));
+        self.view.name_issues(&mut listing.issues);
+        self.view.listing = Some(Arc::new(listing));
     }
 
-    /// Whether an edit of the player waits for the service's answer.
+    /// Whether an edit of the player, or another request that makes a
+    /// revision, waits for the service's answer.
     pub fn editing(&self) -> bool {
         self.sending || !self.outbox.is_empty()
     }
@@ -868,23 +1071,52 @@ impl Client {
             return;
         }
         if let Some(listing) = self.view.listing.as_mut() {
-            local(listing);
+            local(Arc::make_mut(listing));
         }
-        self.outbox.push_back(edit);
+        self.outbox.push_back(Waiting {
+            request: self.edit_target(),
+            what: Making::Edit(edit),
+        });
         self.send_next();
     }
 
-    /// Sends the next waiting edit, unless one is out.
+    /// The revision that this launcher made last, while no other program
+    /// made a newer one. An undo then takes back exactly that change.
+    pub fn newest_is_mine(&self) -> Option<u64> {
+        self.made.filter(|made| *made >= self.view.rev)
+    }
+
+    /// Whether an undo or a restore can go now. It cannot while another
+    /// change is on its way, or while the history lacks the newest change,
+    /// because it would then take back a change that the player did not
+    /// mean.
+    pub fn can_undo(&self) -> bool {
+        self.is_ready() && !self.editing() && self.view.history_current()
+    }
+
+    /// Sends the next waiting request that makes a revision, unless one is
+    /// out.
     fn send_next(&mut self) {
         if self.sending {
             return;
         }
-        let Some(edit) = self.outbox.pop_front() else {
+        let Some(Waiting { mut request, what }) = self.outbox.pop_front() else {
             return;
         };
-        let mut request = self.edit_target();
-        request["expect_rev"] = json!(self.expect_rev());
+        let expect_rev = match &what {
+            Making::Edit(_) => self.expect_rev(),
+            Making::Query(_) => self.view.rev.max(self.view.shown),
+        };
+        request["expect_rev"] = json!(expect_rev);
         self.sending = true;
+        let edit = match what {
+            Making::Edit(edit) => edit,
+            Making::Query(query) => {
+                self.send_query(query, request);
+                self.sending = self.queries.contains_key(&query);
+                return;
+            }
+        };
         match edit {
             Edit::Commands(commands) => {
                 request["op"] = json!("apply");
@@ -935,6 +1167,7 @@ impl Client {
         if let Some(rev) = result.get("rev").and_then(Value::as_u64) {
             self.view.shown = self.view.shown.max(rev);
             self.view.rev = self.view.rev.max(rev);
+            self.made = Some(rev);
         }
         self.send_next();
         if !self.editing() {
@@ -944,16 +1177,17 @@ impl Client {
 
     /// The service refused an edit. The edits after it were made on a list
     /// that did not happen, so they are dropped, and the list loads again.
-    fn edit_refused(&mut self, sentence: String, conflict: bool) {
+    fn edit_refused(&mut self, refusal: Refusal) {
         self.sending = false;
-        self.outbox.clear();
-        if conflict {
+        let why_batch = self.batch_error.take();
+        self.outbox.retain(|waiting| !waiting.is_edit());
+        self.after_refusal(&refusal);
+        if refusal.conflict() {
             self.conflict = true;
         } else {
             self.errors
-                .push(self.batch_error.take().unwrap_or(sentence));
+                .push(why_batch.unwrap_or_else(|| refusal.sentence()));
         }
-        self.batch_error = None;
         self.refresh();
     }
 
@@ -1011,8 +1245,8 @@ impl Client {
             text.push_str(&format!("Program: {}\n", target.program.display()));
         }
         text.push_str(&format!(
-            "The launcher started the service {} times.\n",
-            self.starts
+            "The launcher started the service {}.\n",
+            view::count(self.starts, "time")
         ));
         if let Some(end) = &self.last_end {
             text.push_str(&format!("The last run ended like this: {end}\n"));
@@ -1034,7 +1268,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.stop();
+        self.shut_down();
     }
 }
 

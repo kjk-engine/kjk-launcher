@@ -5,13 +5,16 @@
 //! and health, the pill of problems and warnings beside Play, the line
 //! about kjk running, and the changes made while the launcher was closed.
 
+use super::ask::Held;
 use super::mods_list::{self, menu_item, menu_line};
 use super::*;
 use crate::mod_list;
-use crate::service::view::{count, Profile};
-use crate::service::{Edit, State, Unsupported};
+use crate::service::names::quoted;
+use crate::service::view::{count, joined, Part, Profile};
+use crate::service::{Edit, Query, State, Unsupported};
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Instant;
 
 /// How wide the profile menu of a game line is.
@@ -49,6 +52,15 @@ pub(super) enum NameDialog {
         name: String,
     },
 }
+
+/// The most characters that kjk keeps of the name of a profile or a group.
+const NAME_MAX: usize = 64;
+
+/// The ending of the file that kjk exports a profile to.
+const PROFILE_FILE: &str = "kjkprofile";
+
+/// The hover text of a menu item that needs an active profile.
+const NO_PROFILE: &str = "Choose a profile first.";
 
 /// What the player picked in the profile menu.
 enum ProfileAction {
@@ -95,10 +107,9 @@ impl Ready {
 
     /// The Mods header, `MODS_HEADER` high: the game switch, a divider, the
     /// profile menu and the health status on the left, and Activity, Play
-    /// KOTOR and the Add menu on the right. Below `MODS_NARROW` the health
-    /// status shows only its dot and its counts.
+    /// KOTOR and the Add menu on the right. The profile menu is always
+    /// there, because a game without an active profile needs it most.
     pub(super) fn mods_header(&mut self, ui: &mut egui::Ui) {
-        let narrow = ui.ctx().content_rect().width() < theme::MODS_NARROW;
         let game = self.mods_game();
         let view = self.service.view();
         let line = view.game(game.key()).cloned().unwrap_or_default();
@@ -115,27 +126,27 @@ impl Ready {
                 &[(Game::K1, Game::K1.name()), (Game::Tsl, Game::Tsl.name())],
             );
             divider(ui);
-            if let Some(name) = &line.name {
-                let button = profile_button(ui, name, locked);
-                let open = std::mem::take(&mut self.mods.profile_menu);
-                let command = if button.clicked() {
-                    Some(egui::SetOpenCommand::Toggle)
-                } else {
-                    open.then_some(egui::SetOpenCommand::Bool(true))
-                };
-                let can_export_import = self.service.has("profile_export_import");
-                egui::Popup::from_response(&button)
-                    .open_memory(command)
-                    .frame(widgets::raised_frame())
-                    .width(PROFILE_MENU)
-                    .align(egui::RectAlign::BOTTOM_START)
-                    .show(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        action = profile_menu(ui, &profiles, locked, can_export_import);
-                    });
-            }
+            let name = line.name.as_deref().unwrap_or("No profile");
+            let button = profile_button(ui, name, locked);
+            let open = std::mem::take(&mut self.mods.profile_menu);
+            let command = if button.clicked() {
+                Some(egui::SetOpenCommand::Toggle)
+            } else {
+                open.then_some(egui::SetOpenCommand::Bool(true))
+            };
+            let can_export_import = self.service.has("profile_export_import");
+            egui::Popup::from_response(&button)
+                .open_memory(command)
+                .frame(widgets::raised_frame())
+                .width(PROFILE_MENU)
+                .align(egui::RectAlign::BOTTOM_START)
+                .show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let active = line.active.is_some();
+                    action = profile_menu(ui, &profiles, active, locked, can_export_import);
+                });
             if let Some(health) = &health {
-                alert = health_status(ui, health, narrow).clicked();
+                alert = health_status(ui, &health.parts()).clicked();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.add_menu(ui);
@@ -147,10 +158,7 @@ impl Ready {
             self.play_from_mods(ui.ctx());
         }
         if let Some(game) = chosen {
-            self.config.mods_game = Some(game.key().to_string());
-            self.mods.selection.clear();
-            self.mods.alert_open = false;
-            self.save();
+            self.show_mods_of(game);
         }
         if alert {
             self.mods.alert_open = !self.mods.alert_open;
@@ -161,7 +169,7 @@ impl Ready {
             Some(ProfileAction::Use(slug)) => self.service.use_profile(&slug),
             Some(ProfileAction::New) => self.mods.dialog = Some(NameDialog::New(String::new())),
             Some(ProfileAction::Copy) => {
-                let name = format!("{name} copy");
+                let name = copy_name(&name);
                 self.mods.dialog = Some(NameDialog::Copy { from: active, name });
             }
             Some(ProfileAction::Rename) => {
@@ -182,13 +190,18 @@ impl Ready {
         }
     }
 
-    /// The open profile dialog, and the question before an edit of a
-    /// locked profile.
+    /// The open dialog of the Mods tab.
     pub(super) fn mods_dialogs(&mut self, ctx: &egui::Context) {
-        self.locked_dialog(ctx);
-        self.undo_dialog(ctx);
         self.delete_dialog(ctx);
         self.sheet_window(ctx);
+        self.name_dialog(ctx);
+        self.undo_dialog(ctx);
+        self.locked_dialog(ctx);
+    }
+
+    /// The dialog that asks for a name or a yes, about a profile or a
+    /// group.
+    fn name_dialog(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &mut self.mods.dialog else {
             return;
         };
@@ -217,11 +230,10 @@ impl Ready {
             let ready = match dialog {
                 NameDialog::Delete { name, .. } => {
                     let words = format!(
-                        "Delete the profile {name}? Its mods stay in the library, and Undo brings the profile back."
+                        "Delete the profile {}? Its mods stay in the library, and Undo brings the profile back.",
+                        quoted(name)
                     );
-                    ui.add(
-                        egui::Label::new(widgets::text(words, Text::Body, theme::INK_MUTED)).wrap(),
-                    );
+                    widgets::wrapped(ui, words, Text::Body, theme::INK_MUTED);
                     true
                 }
                 NameDialog::New(name)
@@ -229,7 +241,9 @@ impl Ready {
                 | NameDialog::Rename { name, .. }
                 | NameDialog::NewGroup { name, .. }
                 | NameDialog::RenameGroup { name, .. } => {
-                    let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
+                    let field = egui::TextEdit::singleline(name)
+                        .char_limit(NAME_MAX)
+                        .desired_width(f32::INFINITY);
                     let field = widgets::add(ui, field);
                     if first {
                         field.request_focus();
@@ -271,9 +285,7 @@ impl Ready {
         let view = self.service.view();
         let before: BTreeSet<String> = view.profiles.iter().map(|p| p.slug.clone()).collect();
         let active = view.game(game.key()).and_then(|line| line.active.clone());
-        let mut made = false;
-        let mut undo = None;
-        let commands = match dialog {
+        let command = match dialog {
             NameDialog::NewGroup { mods, name } => {
                 let name = name.trim().to_string();
                 let commands = vec![
@@ -292,15 +304,16 @@ impl Ready {
                 return;
             }
             NameDialog::New(name) => {
-                made = true;
-                vec![json!({ "cmd": "profile_new", "name": name.trim(), "game": game.key() })]
+                json!({ "cmd": "profile_new", "name": name.trim(), "game": game.key() })
             }
             NameDialog::Copy { from, name } => {
-                made = true;
-                vec![json!({ "cmd": "profile_copy", "from": from, "name": name.trim() })]
+                json!({ "cmd": "profile_copy", "from": from, "name": name.trim() })
             }
             NameDialog::Rename { slug, name } => {
-                vec![json!({ "cmd": "profile_rename", "slug": slug, "name": name.trim() })]
+                let command = json!({ "cmd": "profile_rename", "slug": slug, "name": name.trim() });
+                let edit = Edit::Commands(vec![command]);
+                self.change(&[slug], Held::Edit(edit, Box::new(|_| {})));
+                return;
             }
             NameDialog::Delete { slug, name } => {
                 // kjk does not delete the active profile, so another one of
@@ -315,17 +328,13 @@ impl Ready {
                     }
                 }
                 commands.push(json!({ "cmd": "profile_delete", "slug": slug }));
-                undo = Some(format!("Deleted the profile {name}."));
-                commands
+                let done = format!("Deleted the profile {}.", quoted(&name));
+                self.change(&[slug], Held::DeleteProfile(commands, done));
+                return;
             }
         };
-        self.service.edit(Edit::Commands(commands), |_| {});
-        if made {
-            self.mods.activate = Some((game.key().to_string(), before, Instant::now()));
-        }
-        if let Some(words) = undo {
-            self.notice = Some(Notice::Undo(words));
-        }
+        self.service.edit(Edit::Commands(vec![command]), |_| {});
+        self.mods.activate = Some((game.key().to_string(), before, Instant::now()));
     }
 
     /// The `Play KOTOR` (or `Play KOTOR II`) button in the Mods header. It
@@ -351,7 +360,7 @@ impl Ready {
         let hover = if running {
             "kjk is already running.".to_string()
         } else if cant_start {
-            "Fix the problems in this profile before starting kjk.".to_string()
+            "kjk cannot find the game files for this game.".to_string()
         } else if blocked {
             "Choose the missing game folder on Play first.".to_string()
         } else if self.current().is_none() {
@@ -369,59 +378,55 @@ impl Ready {
     /// Exports the active profile to a `.kjkprofile` file chosen by the
     /// player.
     fn export_profile(&mut self, slug: &str) {
-        let Some(mut path) = rfd::FileDialog::new()
+        let Some(chosen) = rfd::FileDialog::new()
             .set_title("Export profile")
-            .add_filter("kjk profile", &["kjkprofile"])
-            .set_file_name(format!("{slug}.kjkprofile"))
+            .add_filter("kjk profile", &[PROFILE_FILE])
+            .set_file_name(format!("{slug}.{PROFILE_FILE}"))
             .save_file()
         else {
             return;
         };
-        if path.extension().is_none() {
-            path.set_extension("kjkprofile");
+        match export_path(chosen) {
+            Ok(path) => self.service.query(
+                Query::ProfileExport,
+                json!({ "op": "profile_export", "profile": slug, "path": path }),
+            ),
+            Err(why) => self.notice = Some(Notice::Error(why)),
         }
-        self.service.query(
-            crate::service::Query::ProfileExport,
-            json!({ "op": "profile_export", "profile": slug, "path": path }),
-        );
     }
 
     /// Imports a `.kjkprofile` file as a new profile for `game`.
     fn import_profile(&mut self, game: Game) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Import profile")
-            .add_filter("kjk profile", &["kjkprofile"])
+            .add_filter("kjk profile", &[PROFILE_FILE])
             .pick_file()
         else {
             return;
         };
         self.service.apply_query(
-            crate::service::Query::ProfileImport,
+            Query::ProfileImport,
             json!({ "game": game.key() }),
             vec![json!({ "cmd": "profile_import", "path": path })],
-            false,
         );
     }
 
     /// Reads the answers of profile export and import requests.
     pub(super) fn profile_transfer_answers(&mut self) {
-        if let Some(answer) = self
-            .service
-            .take_answer(crate::service::Query::ProfileExport)
-        {
-            self.notice = Some(match answer {
-                Ok(value) => Notice::Info(profile_export_notice(&value)),
-                Err(refusal) => Notice::Error(refusal.message),
-            });
-        }
-        if let Some(answer) = self
-            .service
-            .take_answer(crate::service::Query::ProfileImport)
-        {
-            self.notice = Some(match answer {
-                Ok(value) => Notice::Info(profile_import_notice(&value)),
-                Err(refusal) => Notice::Error(refusal.message),
-            });
+        let notices = [
+            (
+                Query::ProfileExport,
+                profile_export_notice as fn(&serde_json::Value) -> String,
+            ),
+            (Query::ProfileImport, profile_import_notice),
+        ];
+        for (query, words) in notices {
+            if let Some(answer) = self.service.take_answer(query) {
+                self.notice = Some(match answer {
+                    Ok(value) => Notice::Info(words(&value)),
+                    Err(refusal) => Notice::Error(refusal.sentence()),
+                });
+            }
         }
     }
 
@@ -430,6 +435,25 @@ impl Ready {
         match launch::play(&self.paths, &mut self.config, &self.args) {
             Ok(started) => self.watch_game(ctx, started.child),
             Err(e) => self.notice = Some(Notice::Error(e)),
+        }
+    }
+
+    /// Offers Undo for a deleted profile, once the service deleted it and
+    /// while no other change is newer.
+    pub(super) fn offer_undo(&mut self) {
+        if let Some(Notice::Undo { made, .. }) = &self.notice {
+            if self.service.view().rev > *made {
+                self.notice = None;
+            }
+        }
+        if self.service.editing() {
+            return;
+        }
+        if let Some((words, before)) = self.mods.deleted.take() {
+            let made = (self.service.newest_is_mine()).filter(|made| *made > before);
+            if let Some(made) = made {
+                self.notice = Some(Notice::Undo { words, made });
+            }
         }
     }
 
@@ -452,37 +476,6 @@ impl Ready {
         if let Some(slug) = made {
             self.mods.activate = None;
             self.service.use_profile(&slug);
-        }
-    }
-
-    /// Asks before an edit of a locked profile. Once the player agrees, the
-    /// launcher does not ask again for that profile until it restarts.
-    fn locked_dialog(&mut self, ctx: &egui::Context) {
-        if self.mods.locked_edit.is_none() {
-            return;
-        }
-        let listing = self.service.view().listing.as_ref();
-        let name = listing.map(|l| l.name.clone()).unwrap_or_default();
-        let slug = listing.map(|l| l.profile.clone()).unwrap_or_default();
-        let (mut change, mut cancel) = (false, false);
-        let escape = dialogs::dialog(ctx, "Change a locked profile?", |ui, first| {
-            let words = format!(
-                "{name} is locked for a playthrough. Changing its mods can change how the saves of that playthrough load."
-            );
-            ui.add(egui::Label::new(widgets::text(words, Text::Body, theme::INK_MUTED)).wrap());
-            ui.add_space(theme::SPACE_3);
-            ui.horizontal(|ui| {
-                change = dialogs::main_button(ui, "Change it", first).clicked();
-                cancel = widgets::secondary_button(ui, "Cancel").clicked();
-            });
-        });
-        if cancel || escape {
-            self.mods.locked_edit = None;
-        } else if change {
-            if let Some((edit, local)) = self.mods.locked_edit.take() {
-                self.mods.unlocked = Some(slug);
-                self.edit_mods(edit, local);
-            }
         }
     }
 
@@ -687,6 +680,7 @@ impl Ready {
         }
         let sentence = mod_view::catch_up_sentence(&self.catch_up);
         let undo = format!("Undo {}", count(self.catch_up.len(), "change"));
+        let can_undo = self.service.can_undo();
         let (mut review, mut take_back) = (false, false);
         egui::Frame::new()
             .fill(theme::AI_WASH)
@@ -701,16 +695,19 @@ impl Ready {
                     widgets::dot(ui, theme::AI);
                     ui.label(widgets::text(&sentence, Text::Label, theme::INK_BRIGHT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        take_back = widgets::compact_button(ui, &undo).clicked();
+                        take_back = ui
+                            .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, &undo))
+                            .inner
+                            .clicked();
                         review = widgets::compact_button(ui, "Review changes").clicked();
                     });
                 });
             });
         ui.add_space(theme::SPACE_4);
         if review {
-            self.review_in_activity();
+            self.review_from_play();
         } else if take_back {
-            self.undo_catch_up();
+            self.undo_catch_up(self.service.view().active_slugs());
         }
     }
 
@@ -754,12 +751,14 @@ impl Ready {
 
     /// One game's line, `GAME_LINE` high: its name, its profile as a pill
     /// that opens the profile menu when the game has two profiles or more,
-    /// and its health.
+    /// and its health. The menu checks the active profile, and ends with an
+    /// item that opens Mods.
     fn game_line(&mut self, ui: &mut egui::Ui, game: Game) {
         let view = self.service.view();
         let line = view.game(game.key()).cloned().unwrap_or_default();
         let profiles: Vec<mod_view::Profile> = view.profiles_of(game.key()).cloned().collect();
         let mut picked = None;
+        let mut manage = false;
         let size = egui::vec2(ui.available_width(), theme::GAME_LINE);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -777,8 +776,8 @@ impl Ready {
                 rect.center().y,
             );
             if profiles.len() >= 2 {
-                let name = line.name.clone().unwrap_or_default();
-                let pill = widgets::pill(ui, &name, None, true);
+                let name = line.name.as_deref().unwrap_or("No profile");
+                let pill = widgets::pill(ui, name, None, true);
                 egui::Popup::from_toggle_button_response(&pill)
                     .frame(widgets::raised_frame())
                     .width(PROFILE_MENU)
@@ -787,63 +786,59 @@ impl Ready {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         widgets::section_label(ui, &format!("{} profiles", game.name()));
                         for profile in &profiles {
-                            let state = if profile.active { "Active" } else { "" };
-                            let row = widgets::menu_row(ui, &profile.name, Text::Body, state);
+                            let row = menu_item(ui, &profile.name, "", profile.active, true);
                             if row.clicked() && !profile.active {
                                 picked = Some(profile.slug.clone());
                             }
                         }
+                        menu_line(ui);
+                        manage = menu_item(ui, "Manage mods", "", false, true).clicked();
                     });
             }
             match &line.health {
-                Some(health) => {
-                    let status = if health.cant_start() {
-                        Status::Error
-                    } else {
-                        Status::Ok
-                    };
-                    let issues = health.problems + health.warnings > 0;
-                    widgets::health(ui, status, &health.line, issues);
-                }
+                Some(health) => widgets::health(ui, &health.parts()),
                 None => widgets::status(ui, Status::Muted, "No profile"),
             }
         });
         if let Some(slug) = picked {
             self.service.use_profile(&slug);
         }
+        if manage {
+            self.show_mods_of(game);
+        }
     }
 
-    /// The words of the pill beside Play that names the problems and
-    /// warnings of the active profiles, its dot colour, and each game's
-    /// health for the tooltip. `None` when there are none.
-    pub(super) fn issues(&self) -> Option<(String, egui::Color32, String)> {
+    /// The parts of the pill beside Play that names the problems, the
+    /// warnings and the paused mods of the active profiles, in the words and
+    /// colors of the games' lines, and each game's health for the tooltip.
+    /// `None` when there are none.
+    pub(super) fn issues(&self) -> Option<(Vec<Part>, String)> {
         if !self.service.is_ready() {
             return None;
         }
         let view = self.service.view();
-        let issues = view.issues();
-        let words = issues.words()?;
-        let color = if issues.problems > 0 {
-            theme::ERROR
-        } else {
-            theme::WARN
-        };
+        let parts = view.counts().parts();
+        if parts.is_empty() {
+            return None;
+        }
         let lines: Vec<String> = [Game::K1, Game::Tsl]
             .into_iter()
             .filter_map(|game| {
                 let health = view.game(game.key())?.health.as_ref()?;
-                Some(format!("{}: {}", game.name(), health.line))
+                Some(format!("{}: {}", game.name(), health.words()))
             })
             .collect();
-        Some((words, color, lines.join("\n")))
+        Some((parts, lines.join("\n")))
     }
 }
 
 /// The profile menu: the game's profiles with their mod counts, the active
-/// one checked, then what the player can do with the active profile.
+/// one checked, then what the player can do. Without an `active` profile,
+/// the items that change one are disabled.
 fn profile_menu(
     ui: &mut egui::Ui,
     profiles: &[Profile],
+    active: bool,
     locked: bool,
     can_export_import: bool,
 ) -> Option<ProfileAction> {
@@ -860,25 +855,28 @@ fn profile_menu(
     } else {
         "Lock profile"
     };
+    let needs_one = if active { None } else { Some(NO_PROFILE) };
+    let last = match profiles {
+        [_] => Some("A game keeps at least one profile."),
+        _ => None,
+    };
     let mut items = vec![
-        ("History", ProfileAction::History, true),
-        ("New profile", ProfileAction::New, true),
-        ("Copy profile", ProfileAction::Copy, true),
-        ("Rename profile", ProfileAction::Rename, true),
+        ("History", ProfileAction::History, needs_one),
+        ("New profile", ProfileAction::New, None),
+        ("Copy profile", ProfileAction::Copy, needs_one),
+        ("Rename profile", ProfileAction::Rename, needs_one),
     ];
     if can_export_import {
-        items.push(("Export profile…", ProfileAction::Export, true));
-        items.push(("Import profile…", ProfileAction::Import, true));
+        items.push(("Export profile…", ProfileAction::Export, needs_one));
+        items.push(("Import profile…", ProfileAction::Import, None));
     }
-    items.push((lock, ProfileAction::Lock(!locked), true));
-    items.push(("Delete profile", ProfileAction::Delete, profiles.len() > 1));
-    for (words, action, enabled) in items {
-        let item = menu_item(ui, words, "", false, enabled);
-        let item = if enabled {
-            item
-        } else {
-            item.on_hover_text("A game keeps at least one profile.")
-        };
+    items.push((lock, ProfileAction::Lock(!locked), needs_one));
+    items.push(("Delete profile", ProfileAction::Delete, needs_one.or(last)));
+    for (words, action, why_not) in items {
+        let mut item = menu_item(ui, words, "", false, why_not.is_none());
+        if let Some(why) = why_not {
+            item = item.on_hover_text(why);
+        }
         if item.clicked() {
             picked = Some(action);
         }
@@ -941,28 +939,9 @@ fn profile_button(ui: &mut egui::Ui, name: &str, locked: bool) -> egui::Response
 }
 
 /// The health status of the Mods header, such as "Ready · 2 warnings". A
-/// click opens or closes the alert card. When `narrow`, only the dot and
-/// the counts show.
-fn health_status(ui: &mut egui::Ui, health: &mod_view::Health, narrow: bool) -> egui::Response {
-    let status = if health.cant_start() {
-        Status::Error
-    } else {
-        Status::Ok
-    };
-    let issues = health.problems + health.warnings > 0;
-    // A narrow window shows only the counts. A line without counts, such
-    // as "Ready", stays whole, so that the dot never stands alone.
-    let line = if narrow {
-        health
-            .line
-            .split_once(" · ")
-            .map_or(health.line.as_str(), |(_, counts)| counts)
-    } else {
-        health.line.as_str()
-    };
-    let shown = ui
-        .scope(|ui| widgets::health(ui, status, line, issues))
-        .response;
+/// click opens or closes the alert card.
+fn health_status(ui: &mut egui::Ui, parts: &[Part]) -> egui::Response {
+    let shown = ui.scope(|ui| widgets::health(ui, parts)).response;
     let response = ui
         .interact(
             shown.rect,
@@ -970,13 +949,8 @@ fn health_status(ui: &mut egui::Ui, health: &mod_view::Health, narrow: bool) -> 
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = if narrow {
-        response.on_hover_text(&health.line)
-    } else {
-        response
-    };
     widgets::focus_outline(ui, &response);
-    widgets::name(&response, line);
+    widgets::name(&response, &joined(parts));
     response
 }
 
@@ -995,7 +969,7 @@ fn profile_export_notice(value: &serde_json::Value) -> String {
     let local = value["local_mods"].as_u64().unwrap_or(0) as usize;
     if local > 0 {
         format!(
-            "Exported the profile with {} ({} outside the library).",
+            "Exported the profile with {}. The library does not have {} of them.",
             count(mods, "mod"),
             local
         )
@@ -1011,24 +985,85 @@ fn profile_import_notice(value: &serde_json::Value) -> String {
         .get("results")
         .and_then(|results| results.get(0))
         .unwrap_or(value);
-    let name = item["name"].as_str().unwrap_or("the profile");
+    let name = (item["name"].as_str()).map_or("the profile".to_string(), quoted);
     let matched = item["matched"].as_array().map_or(0, Vec::len);
     let missing = item["missing"].as_array().map_or(0, Vec::len);
     if missing > 0 {
         format!(
-            "Imported {name} with {} matched and {} paused as missing.",
+            "Imported {name} with {}. The library does not have {}, so kjk pauses {}.",
             count(matched, "mod"),
-            missing
+            count(missing, "other mod"),
+            if missing == 1 { "it" } else { "them" }
         )
     } else {
         format!("Imported {name} with {}.", count(matched, "mod"))
     }
 }
 
+/// The file that kjk exports a profile to, when the player chose `chosen`.
+/// kjk writes only files that end in `.kjkprofile`, so a name without that
+/// ending gets it. The system's dialog did not ask about replacing that
+/// other file, so the launcher does not replace it.
+fn export_path(chosen: PathBuf) -> Result<PathBuf, String> {
+    let ends = |path: &Path| {
+        path.extension()
+            .is_some_and(|end| end.eq_ignore_ascii_case(PROFILE_FILE))
+    };
+    if ends(&chosen) {
+        return Ok(chosen);
+    }
+    let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{PROFILE_FILE}"));
+    let path = chosen.with_file_name(&name);
+    if path.exists() {
+        return Err(format!(
+            "The file {} already exists. Export the profile again and choose another name.",
+            quoted(&name.to_string_lossy())
+        ));
+    }
+    Ok(path)
+}
+
+/// The name that Copy profile suggests for a copy of the profile `name`.
+fn copy_name(name: &str) -> String {
+    const COPY: &str = " copy";
+    let kept: String = name.chars().take(NAME_MAX - COPY.len()).collect();
+    format!("{}{COPY}", kept.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{profile_export_notice, profile_import_notice};
-    use serde_json::json;
+    use super::*;
+
+    #[test]
+    fn an_exported_profile_always_gets_the_ending_of_a_profile_file() {
+        let dir = std::env::temp_dir().join(format!("kjk-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("taken.kjkprofile"), "").unwrap();
+        let cases = [
+            ("main", Some("main.kjkprofile")),
+            ("main.kjkprofile", Some("main.kjkprofile")),
+            ("main.KJKPROFILE", Some("main.KJKPROFILE")),
+            ("main 1.2", Some("main 1.2.kjkprofile")),
+            ("main.txt", Some("main.txt.kjkprofile")),
+            // The system's dialog asked about this file.
+            ("taken.kjkprofile", Some("taken.kjkprofile")),
+            ("taken", None),
+        ];
+        for (chosen, expected) in cases {
+            let path = export_path(dir.join(chosen)).ok();
+            assert_eq!(path, expected.map(|name| dir.join(name)), "{chosen}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_name_of_a_copy_is_never_longer_than_kjk_allows() {
+        assert_eq!(copy_name("Restored"), "Restored copy");
+        let long = copy_name(&"ä".repeat(NAME_MAX));
+        assert_eq!(long.chars().count(), NAME_MAX);
+        assert!(long.ends_with("ä copy"));
+    }
 
     #[test]
     fn profile_transfer_notices_read_real_reply_shapes() {
@@ -1038,7 +1073,7 @@ mod tests {
         );
         assert_eq!(
             profile_export_notice(&json!({ "mods": 3, "local_mods": 1 })),
-            "Exported the profile with 3 mods (1 outside the library)."
+            "Exported the profile with 3 mods. The library does not have 1 of them."
         );
         let matched_only = json!({
             "rev": 4,
@@ -1051,7 +1086,7 @@ mod tests {
         });
         assert_eq!(
             profile_import_notice(&matched_only),
-            "Imported Restored with 1 mod."
+            "Imported \"Restored\" with 1 mod."
         );
         let with_missing = json!({
             "rev": 5,
@@ -1059,12 +1094,13 @@ mod tests {
             "results": [{
                 "name": "Shared",
                 "matched": [{ "layer": "a" }, { "layer": "b" }],
-                "missing": [{ "layer": "c" }]
+                "missing": [{ "layer": "c", "local": true, "id": null, "version": null, "library": null }],
+                "untrusted_metadata": { "untrusted": true, "name": "Shared" }
             }]
         });
         assert_eq!(
             profile_import_notice(&with_missing),
-            "Imported Shared with 2 mods matched and 1 paused as missing."
+            "Imported \"Shared\" with 2 mods. The library does not have 1 other mod, so kjk pauses it."
         );
     }
 }

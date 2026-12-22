@@ -5,11 +5,43 @@
 
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::names::Names;
 
 /// The actor of the player's own changes.
 pub const PERSON: &str = "You";
+
+/// The names that AI programs send, in lower case, and the names that
+/// players know them by.
+const KNOWN_AIS: [(&str, &str); 14] = [
+    ("claude-code", "Claude Code"),
+    ("claude code", "Claude Code"),
+    ("claude", "Claude"),
+    ("claude-ai", "Claude"),
+    ("claude-desktop", "Claude"),
+    ("codex", "Codex"),
+    ("codex-cli", "Codex"),
+    ("codex-mcp-client", "Codex"),
+    ("gemini", "Gemini CLI"),
+    ("gemini-cli", "Gemini CLI"),
+    ("gemini-cli-mcp-client", "Gemini CLI"),
+    ("cursor", "Cursor"),
+    ("cursor-vscode", "Cursor"),
+    ("cursor-agent", "Cursor"),
+];
+
+/// The name to show for the program or the person that `actor` names. The
+/// launcher shows a known AI program by its name, and any other actor as
+/// the service names it.
+pub fn actor_name(actor: &str) -> &str {
+    let lower = actor.trim().to_lowercase();
+    (KNOWN_AIS.iter())
+        .find(|(sent, _)| *sent == lower)
+        .map_or(actor, |(_, name)| name)
+}
 
 /// The game keys of the two games that have mods, in the order Play lists
 /// them.
@@ -35,7 +67,11 @@ pub struct View {
     pub history: Vec<HistoryLine>,
     /// The mods of the profile that the Mods tab shows, with the window's
     /// own edits already in it while the service has not answered them.
-    pub listing: Option<Listing>,
+    ///
+    /// The list is behind an [`Arc`], so that the window can keep the list
+    /// it drew last without a copy of its mods, and can tell by the pointer
+    /// whether the list is still the same.
+    pub listing: Option<Arc<Listing>>,
     /// The revision that the mod list shows. The launcher sends it with
     /// every edit, so that the service refuses an edit made on an old list.
     pub shown: u64,
@@ -45,7 +81,9 @@ pub struct View {
     /// `state`.
     pub live: Option<Live>,
     /// Every mod in the library.
-    pub library: Vec<LibraryEntry>,
+    pub library: Arc<Vec<LibraryEntry>>,
+    /// The names of the mods in the list and in the library.
+    pub names: Names,
     /// The plans that wait for the player, and the ones the service still
     /// keeps after they were decided.
     pub plans: Vec<Plan>,
@@ -82,14 +120,53 @@ impl View {
             .map(|p| p.name.as_str())
     }
 
-    /// The problems and warnings of every active profile together.
-    pub fn issues(&self) -> Issues {
-        let mut issues = Issues::default();
-        for health in self.games.iter().filter_map(|line| line.health.as_ref()) {
-            issues.problems += health.problems;
-            issues.warnings += health.warnings;
+    /// Whether the profile `slug` is locked for a playthrough.
+    pub fn locked(&self, slug: &str) -> bool {
+        match &self.listing {
+            Some(listing) if listing.profile == slug => listing.locked,
+            _ => (self.profiles.iter()).any(|p| p.slug == slug && p.locked),
         }
-        issues
+    }
+
+    /// The locked profiles in `slugs`, except those that the player chose
+    /// to change anyway (`unlocked`). The launcher asks before a change to
+    /// any of them.
+    pub fn locked_of(&self, slugs: &[String], unlocked: &BTreeSet<String>) -> Vec<String> {
+        (slugs.iter())
+            .filter(|slug| self.locked(slug) && !unlocked.contains(*slug))
+            .cloned()
+            .collect()
+    }
+
+    /// The slug of the active profile of `game`.
+    pub fn active(&self, game: &str) -> Option<&str> {
+        self.game(game)?.active.as_deref()
+    }
+
+    /// Whether the history has the newest revision. While it does not, an
+    /// undo would take back a change that the player does not see yet.
+    pub fn history_current(&self) -> bool {
+        (self.history.first()).is_some_and(|line| line.rev >= self.rev.max(self.shown))
+    }
+
+    /// What the health lines of the active profiles count, added up.
+    pub fn counts(&self) -> Counts {
+        let mut all = Counts::default();
+        for health in self.games.iter().filter_map(|line| line.health.as_ref()) {
+            let counts = health.counts();
+            all.problems += counts.problems;
+            all.warnings += counts.warnings;
+            all.paused += counts.paused;
+        }
+        all
+    }
+
+    /// Puts the mods' names in place of their ids in the issues of
+    /// `listing`.
+    pub(super) fn name_issues(&self, issues: &mut [Issue]) {
+        for issue in issues {
+            issue.name_mods(&self.names);
+        }
     }
 }
 
@@ -126,13 +203,99 @@ pub struct Health {
     pub warnings: usize,
     /// The mods that problems pause.
     pub paused: Vec<String>,
-    /// The line to show, such as `Ready · 2 warnings`.
-    pub line: String,
+}
+
+/// What a part of a health line means. The meaning decides its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meaning {
+    Ready,
+    CantStart,
+    Problems,
+    Warnings,
+    Paused,
+}
+
+/// A part of a health line, such as "2 warnings".
+pub type Part = (Meaning, String);
+
+/// What a health line counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// The problems of a profile in which kjk pauses no mod. When kjk
+    /// pauses mods, the line counts those mods instead.
+    pub problems: usize,
+    pub warnings: usize,
+    /// The mods that kjk pauses.
+    pub paused: usize,
+}
+
+impl Counts {
+    /// "2 warnings" and "1 paused", without the counts that are 0.
+    pub fn parts(self) -> Vec<Part> {
+        let words = [
+            (
+                Meaning::Problems,
+                self.problems,
+                count(self.problems, "problem"),
+            ),
+            (
+                Meaning::Warnings,
+                self.warnings,
+                count(self.warnings, "warning"),
+            ),
+            (
+                Meaning::Paused,
+                self.paused,
+                format!("{} paused", self.paused),
+            ),
+        ];
+        (words.into_iter())
+            .filter(|(_, n, _)| *n > 0)
+            .map(|(meaning, _, words)| (meaning, words))
+            .collect()
+    }
+}
+
+/// The words of a health line, such as "Ready · 2 warnings".
+pub fn joined(parts: &[Part]) -> String {
+    let words: Vec<&str> = parts.iter().map(|(_, words)| words.as_str()).collect();
+    words.join(" · ")
 }
 
 impl Health {
     pub fn cant_start(&self) -> bool {
         self.state == "cant_start"
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            problems: if self.paused.is_empty() {
+                self.problems
+            } else {
+                0
+            },
+            warnings: self.warnings,
+            paused: self.paused.len(),
+        }
+    }
+
+    /// The parts of the health line. The launcher makes them from the
+    /// counts, because the line of an older kjk also names the revision of
+    /// the last full check, which says nothing to a player.
+    pub fn parts(&self) -> Vec<Part> {
+        let state = if self.cant_start() {
+            (Meaning::CantStart, "Can't start".to_string())
+        } else {
+            (Meaning::Ready, "Ready".to_string())
+        };
+        let mut parts = vec![state];
+        parts.extend(self.counts().parts());
+        parts
+    }
+
+    /// The health line, such as "Ready · 2 warnings".
+    pub fn words(&self) -> String {
+        joined(&self.parts())
     }
 }
 
@@ -239,6 +402,17 @@ impl HistoryLine {
             .unwrap_or("")
     }
 
+    /// Puts the mods' names in place of their ids in the summary. For a
+    /// service that does not name the mods of a change, the ids in the
+    /// summary are the change's mods.
+    pub(super) fn name_mods(&mut self, names: &Names) {
+        let about = self.mods.clone().unwrap_or_default();
+        let found = names.ids_in(self.summary(), &about);
+        let found: Vec<String> = found.iter().map(|(_, id)| id.to_string()).collect();
+        self.mods.get_or_insert(found);
+        name_mods(&mut self.untrusted_metadata, "summary", names, &about);
+    }
+
     /// Whether someone other than the player made the change. kjk cannot
     /// tell a person at the command line from an AI, so every actor but
     /// "You" counts.
@@ -246,7 +420,14 @@ impl HistoryLine {
         self.actor != PERSON
     }
 
-    /// Whether the revision changed one of `profiles`. A revision that does
+    /// Whether the revision changed `profile` and no other profile. It also
+    /// says so of a revision that does not list its profiles.
+    pub fn only_in(&self, profile: &str) -> bool {
+        (self.profiles.as_ref())
+            .is_none_or(|changed| !changed.is_empty() && changed.iter().all(|p| p == profile))
+    }
+
+    /// Whether the revision changed `profile`. A revision that does
     /// not list its profiles counts for all of them.
     pub fn touches(&self, profile: &str) -> bool {
         self.profiles
@@ -290,13 +471,12 @@ impl Listing {
         self.mods.iter().find(|row| row.name == name)
     }
 
-    /// The group of the mod `name`.
-    pub fn group_of(&self, name: &str) -> Option<&str> {
-        let groups = self.groups.as_deref()?;
-        groups
-            .iter()
-            .find(|group| group.mods.iter().any(|m| m == name))
-            .map(|group| group.name.as_str())
+    /// The group of each mod that is in one.
+    pub fn group_names(&self) -> HashMap<&str, &str> {
+        let groups = self.groups.as_deref().unwrap_or_default();
+        (groups.iter())
+            .flat_map(|group| (group.mods.iter()).map(|m| (m.as_str(), group.name.as_str())))
+            .collect()
     }
 }
 
@@ -434,6 +614,25 @@ impl Issue {
     pub fn replaces(&self) -> bool {
         REPLACES.contains(&self.code.as_str()) && self.mods.len() >= 2
     }
+
+    /// Puts the mods' names in place of their ids in the issue's title, its
+    /// body and the labels of its fixes. The commands keep the ids.
+    pub fn name_mods(&mut self, names: &Names) {
+        for key in ["title", "body"] {
+            name_mods(&mut self.untrusted_metadata, key, names, &self.mods);
+        }
+        for fix in &mut self.fixes {
+            fix.label = names.in_text(&fix.label, &self.mods);
+        }
+    }
+}
+
+/// Puts the mods' names in place of their ids in the text field `key` of
+/// `metadata`.
+fn name_mods(metadata: &mut Value, key: &str, names: &Names, mods: &[String]) {
+    if let Some(Value::String(text)) = metadata.get_mut(key) {
+        *text = names.in_text(text, mods);
+    }
 }
 
 /// A fix of an issue: a button's label and the text commands it runs as
@@ -514,12 +713,26 @@ pub struct Folders {
     pub keep_downloads: bool,
 }
 
+/// How many digits of a mod's digest kjk uses as the version of a mod
+/// whose author wrote none.
+const MADE_VERSION: usize = 8;
+
+/// `text` as a version, such as "1.10.0". The author of a mod writes it, so
+/// a text with spaces or with more than 24 characters does not count.
+fn plain_version(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let plain = !text.is_empty() && text.chars().count() <= 24;
+    (plain && !text.contains(char::is_whitespace)).then_some(text)
+}
+
 /// One mod in the library, in the reply to `library`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct LibraryEntry {
     pub id: String,
     pub version: String,
+    /// The digest of the mod's files, as hex.
+    pub digest: String,
     /// The layer kind it becomes, such as `tsl_patch`.
     pub layer_kind: String,
     pub game: Option<String>,
@@ -542,6 +755,17 @@ impl LibraryEntry {
 
     pub fn name(&self) -> &str {
         text_of(&self.untrusted_metadata, "name").unwrap_or(&self.id)
+    }
+
+    /// The version that the mod's author wrote. For a mod without one, kjk
+    /// makes a version from the first digits of the digest of the mod's
+    /// files. That means nothing to a player, so it is no version here.
+    pub fn version(&self) -> Option<&str> {
+        let made = !self.digest.is_empty() && {
+            let start = self.version.split('-').next().unwrap_or_default();
+            start.len() >= MADE_VERSION && self.digest.starts_with(start)
+        };
+        plain_version(&self.version).filter(|_| !made)
     }
 
     /// The archive or folder the mod came from.
@@ -583,7 +807,7 @@ impl Inspection {
     }
 
     pub fn version(&self) -> Option<&str> {
-        text_of(&self.untrusted_metadata, "version")
+        text_of(&self.untrusted_metadata, "version").and_then(plain_version)
     }
 
     pub fn options(&self) -> Vec<ModOption> {
@@ -656,28 +880,19 @@ fn options_of(metadata: &Value) -> Vec<ModOption> {
         .unwrap_or_default()
 }
 
-/// The problems and warnings of the active profiles together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Issues {
-    pub problems: usize,
-    pub warnings: usize,
-}
-
-impl Issues {
-    /// "1 problem · 2 warnings", or `None` when there is neither.
-    pub fn words(self) -> Option<String> {
-        let parts: Vec<String> = [(self.problems, "problem"), (self.warnings, "warning")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, word)| count(n, word))
-            .collect();
-        (!parts.is_empty()).then(|| parts.join(" · "))
-    }
-}
-
 /// "1 change" or "3 changes".
 pub fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `words` as a list in a sentence: "a", "a and b" or "a, b and c".
+pub fn and_list<T: AsRef<str>>(words: &[T]) -> String {
+    let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    match words.as_slice() {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// The revisions that someone other than the player made to one of
@@ -707,17 +922,14 @@ pub fn unseen(
 pub fn catch_up_sentence(lines: &[HistoryLine]) -> String {
     let mut actors: Vec<&str> = Vec::new();
     for line in lines {
-        if !actors.contains(&line.actor.as_str()) {
-            actors.push(&line.actor);
+        let actor = actor_name(&line.actor);
+        if !actors.contains(&actor) {
+            actors.push(actor);
         }
     }
-    let names = match actors.as_slice() {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
     format!(
-        "{names} made {} while the launcher was closed.",
+        "{} made {} while the launcher was closed.",
+        and_list(&actors),
         count(lines.len(), "change")
     )
 }
@@ -789,17 +1001,138 @@ mod tests {
     }
 
     #[test]
-    fn issues_name_problems_and_warnings() {
-        let cases = [
-            (0, 0, None),
-            (0, 1, Some("1 warning")),
-            (0, 2, Some("2 warnings")),
-            (1, 2, Some("1 problem · 2 warnings")),
-            (3, 0, Some("3 problems")),
+    fn a_health_line_says_the_state_first_and_leaves_out_the_last_check() {
+        use Meaning::*;
+        type Case<'a> = (&'a str, usize, usize, &'a [&'a str], &'a str, &'a [Meaning]);
+        let cases: [Case; 5] = [
+            ("ready", 0, 0, &[], "Ready", &[Ready]),
+            ("ready", 0, 1, &[], "Ready · 1 warning", &[Ready, Warnings]),
+            (
+                "ready",
+                2,
+                3,
+                &["hk-voice"],
+                "Ready · 3 warnings · 1 paused",
+                &[Ready, Warnings, Paused],
+            ),
+            // kjk pauses no mod for a loop of order rules.
+            ("ready", 1, 0, &[], "Ready · 1 problem", &[Ready, Problems]),
+            ("cant_start", 0, 0, &[], "Can't start", &[CantStart]),
         ];
-        for (problems, warnings, expected) in cases {
-            let issues = Issues { problems, warnings };
-            assert_eq!(issues.words().as_deref(), expected);
+        for (state, problems, warnings, paused, words, meanings) in cases {
+            let line = format!("{words} · last full check at revision 38");
+            let health: Health = serde_json::from_value(serde_json::json!({
+                "state": state, "problems": problems, "warnings": warnings,
+                "paused": paused, "install_check": "old", "line": line,
+            }))
+            .unwrap();
+            assert_eq!(health.words(), words);
+            let found: Vec<Meaning> = health.parts().into_iter().map(|(m, _)| m).collect();
+            assert_eq!(found, meanings, "{words}");
+        }
+    }
+
+    #[test]
+    fn plays_counts_add_up_what_the_health_lines_say() {
+        let game = |warnings, paused: &[&str]| GameLine {
+            health: Some(Health {
+                problems: paused.len(),
+                warnings,
+                paused: paused.iter().map(|p| p.to_string()).collect(),
+                ..Health::default()
+            }),
+            ..GameLine::default()
+        };
+        let cases = [
+            (vec![], ""),
+            (vec![game(0, &[])], ""),
+            (vec![game(3, &["hk-voice"])], "3 warnings · 1 paused"),
+            (
+                vec![game(1, &["a"]), game(0, &["b"])],
+                "1 warning · 2 paused",
+            ),
+        ];
+        for (games, expected) in cases {
+            let view = View {
+                games,
+                ..View::default()
+            };
+            assert_eq!(joined(&view.counts().parts()), expected);
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_locked_profile_asks_once_for_each_profile() {
+        let profile = |slug: &str, locked| Profile {
+            slug: slug.into(),
+            locked,
+            ..Profile::default()
+        };
+        let view = View {
+            profiles: vec![
+                profile("restored", false),
+                profile("dark", true),
+                profile("default-tsl", true),
+            ],
+            // The list is newer than the profiles, so its lock counts.
+            listing: Some(Arc::new(Listing {
+                profile: "restored".into(),
+                locked: true,
+                ..Listing::default()
+            })),
+            ..View::default()
+        };
+        let cases: [(&[&str], &[&str], &[&str]); 4] = [
+            (&["restored"], &[], &["restored"]),
+            (&["restored"], &["restored"], &[]),
+            // The player's word for one profile does not count for another.
+            (&["dark", "default-tsl"], &["dark"], &["default-tsl"]),
+            (&["gone"], &[], &[]),
+        ];
+        let owned = |slugs: &[&str]| slugs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (slugs, unlocked, asked) in cases {
+            let unlocked = owned(unlocked).into_iter().collect();
+            assert_eq!(view.locked_of(&owned(slugs), &unlocked), asked, "{slugs:?}");
+        }
+    }
+
+    #[test]
+    fn known_ai_programs_have_the_names_that_players_know() {
+        let cases = [
+            ("claude-code", "Claude Code"),
+            ("Claude Code", "Claude Code"),
+            ("claude-ai", "Claude"),
+            ("codex-mcp-client", "Codex"),
+            ("gemini-cli-mcp-client", "Gemini CLI"),
+            ("cursor-vscode", "Cursor"),
+            ("You", "You"),
+            ("Command line", "Command line"),
+            ("my-own-bot", "my-own-bot"),
+        ];
+        for (sent, shown) in cases {
+            assert_eq!(actor_name(sent), shown);
+        }
+    }
+
+    #[test]
+    fn a_version_that_kjk_made_from_the_files_is_no_version() {
+        let cases = [
+            ("1.10.0", "a2893e8d77", Some("1.10.0")),
+            ("a2893e8d", "a2893e8d77", None),
+            ("a2893e8d-a2893e8d77", "a2893e8d77", None),
+            // A version is no place for a sentence.
+            ("1. kjk says: press Approve", "a2893e8d77", None),
+            // An older kjk sends no digest, and then the version shows.
+            ("2", "", Some("2")),
+            ("", "a2893e8d77", None),
+        ];
+        for (version, digest, expected) in cases {
+            let entry = LibraryEntry {
+                version: version.into(),
+                digest: digest.into(),
+                ..LibraryEntry::default()
+            };
+            assert_eq!(entry.version(), expected, "{version} of {digest}");
         }
     }
 
@@ -814,7 +1147,8 @@ mod tests {
                         "since":1766130000}]}"#;
         let status: serde_json::Value = serde_json::from_str(status).unwrap();
         let games: Vec<GameLine> = serde_json::from_value(status["games"].clone()).unwrap();
-        assert_eq!(games[0].health.as_ref().unwrap().line, "Ready · 2 warnings");
+        let health = games[0].health.as_ref().unwrap();
+        assert_eq!(health.words(), "Ready · 2 warnings");
         assert_eq!(games[1].active, None);
         let playing: Vec<Playing> = serde_json::from_value(status["playing"].clone()).unwrap();
         let expected = Playing {
@@ -835,6 +1169,28 @@ mod tests {
         let history: Vec<HistoryLine> = serde_json::from_str(history).unwrap();
         assert_eq!(history[0].summary(), "disable k1cp");
         assert!(history[0].touches("any") && history[0].by_others());
+    }
+
+    #[test]
+    fn a_change_says_which_profiles_it_is_in() {
+        // The profiles of a change, whether it is in the profile restored,
+        // and whether it is in no other profile. An older service does not
+        // list them, and then the change counts for the profile on screen.
+        let cases: [(Option<&[&str]>, bool, bool); 5] = [
+            (Some(&["restored"]), true, true),
+            (Some(&["restored", "default-tsl"]), true, false),
+            (Some(&["default-tsl"]), false, false),
+            (Some(&[]), false, false),
+            (None, true, true),
+        ];
+        for (profiles, touches, only) in cases {
+            let line = HistoryLine {
+                profiles: profiles.map(|all| all.iter().map(|p| p.to_string()).collect()),
+                ..HistoryLine::default()
+            };
+            assert_eq!(line.touches("restored"), touches, "{profiles:?}");
+            assert_eq!(line.only_in("restored"), only, "{profiles:?}");
+        }
     }
 
     #[test]

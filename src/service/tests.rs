@@ -1,6 +1,7 @@
 //! The client against `tests/stub_serve.sh`, a stand-in for `kjk mod serve`.
 
 use super::*;
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -36,6 +37,14 @@ fn received(target: &Target) -> String {
 
 fn client() -> Client {
     Client::new(Arc::new(|| {}))
+}
+
+/// How many of the requests that the stand-in service of `target` received
+/// have `part` in them.
+fn sent(target: &Target, part: &str) -> usize {
+    (received(target).lines())
+        .filter(|line| line.contains(part))
+        .count()
 }
 
 /// Reads the service until `done`, and fails after twenty seconds.
@@ -199,12 +208,11 @@ fn a_change_from_another_program_arrives_and_refreshes() {
     assert_eq!(changes[0].actor, "Claude Code");
     assert_eq!(changes[0].profiles, ["restored"]);
     // The change made the client ask for the state again.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while received(&target).matches(r#""op":"status""#).count() < 2 {
-        assert!(Instant::now() < deadline, "no second status request");
-        client.poll();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(&mut client, "a second refresh", |c| {
+        sent(&target, r#""op":"status""#) >= 2 && settled(c) && c.view().rev == 4
+    });
+    // An undo now would take back the other program's change.
+    assert_eq!(client.newest_is_mine(), None);
 }
 
 #[test]
@@ -278,19 +286,73 @@ fn settled(client: &Client) -> bool {
 
 #[test]
 fn the_list_of_the_game_that_mods_shows_loads_with_every_refresh() {
-    let (target, client) = listing("list", "ok");
-    assert!(received(&target).contains(r#""game":"k1","id""#));
-    let listing = client.view().listing.as_ref().unwrap();
-    assert_eq!(listing.profile, "restored");
-    assert_eq!(listing.mods().count(), 4, "two foundations are left out");
-    assert!(listing.find("k1cp").unwrap().pinned);
+    let (target, mut client) = listing("list", "ok");
+    let list = r#""game":"k1","id""#;
+    wait_until(&mut client, "the first refresh", settled);
+    let first = sent(&target, list);
+    let shown = client.view().listing.clone().unwrap();
+    assert_eq!(shown.profile, "restored");
+    assert_eq!(shown.mods().count(), 4, "two foundations are left out");
+    assert!(shown.find("k1cp").unwrap().pinned);
     assert_eq!(
-        listing.find("hk-voice").unwrap().paused.as_deref(),
+        shown.find("hk-voice").unwrap().paused.as_deref(),
         Some("M109")
     );
-    assert_eq!(listing.issues.len(), 2);
-    assert_eq!(listing.group_of("k1cp"), Some("Fixes"));
+    assert_eq!(shown.issues.len(), 2);
+    assert_eq!(shown.group_names().get("k1cp"), Some(&"Fixes"));
     assert_eq!(client.view().shown, 3);
+    client.refresh();
+    wait_until(&mut client, "the second refresh", |c| {
+        let again = c.view().listing.as_ref();
+        settled(c) && again.is_some_and(|again| !Arc::ptr_eq(again, &shown))
+    });
+    assert_eq!(sent(&target, list), first + 1);
+}
+
+#[test]
+fn a_list_asked_for_before_the_player_switched_the_game_is_left_out() {
+    let (_, mut client) = listing("switch-game", "ok");
+    client.refresh();
+    client.show_game(Some("tsl"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        client.poll();
+        let shown = client.view().listing.as_ref().map(|l| l.game.clone());
+        assert!(shown.is_none() || shown.as_deref() == Some("tsl"));
+        if shown.is_some() && settled(&client) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no list of KOTOR II");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn the_texts_about_mods_have_their_names_and_the_commands_their_ids() {
+    let (_, mut client) = listing("names", "ok");
+    wait_until(&mut client, "the first refresh", settled);
+    let view = client.view();
+    let issues = &view.listing.as_ref().unwrap().issues;
+    let texts = [
+        (issues[0].title(), "Files of \"HK Voice\" are missing"),
+        (
+            issues[0].body().unwrap(),
+            "kjk pauses \"HK Voice\", because its folder is gone.",
+        ),
+        (issues[0].fixes[0].label.as_str(), "Remove \"HK Voice\""),
+        (
+            issues[1].title(),
+            "\"Bigger Blasters\" replaces files of \"K1 Community Patch\"",
+        ),
+        (
+            view.history[0].summary(),
+            "Turned on \"K1 Community Patch\".",
+        ),
+    ];
+    for (text, expected) in texts {
+        assert_eq!(text, expected);
+    }
+    assert_eq!(issues[0].fixes[0].commands, ["remove hk-voice"]);
 }
 
 #[test]
@@ -321,6 +383,37 @@ fn edits_go_one_at_a_time_each_with_the_revision_the_last_answer_named() {
 }
 
 #[test]
+fn an_edit_that_waits_keeps_its_profile_when_the_player_switches_the_game() {
+    let (target, mut client) = listing("edit-switch", "ok");
+    turn_off(&mut client, "bigger-blasters");
+    turn_off(&mut client, "k1cp");
+    client.show_game(Some("tsl"));
+    wait_until(&mut client, "both edits", settled);
+    let applies = sent(&target, r#""op":"apply""#);
+    let right = sent(&target, r#""op":"apply","profile":"restored""#);
+    assert_eq!((applies, right), (2, 2), "{}", received(&target));
+}
+
+#[test]
+fn an_undo_waits_until_the_newest_change_is_in_the_history() {
+    let (_, mut client) = listing("undo", "ok");
+    wait_until(&mut client, "the first refresh", settled);
+    assert!(client.can_undo());
+    assert_eq!(client.newest_is_mine(), None);
+    turn_off(&mut client, "k1cp");
+    // A second press of Undo in the same moment must not go.
+    assert!(!client.can_undo());
+    while client.newest_is_mine().is_none() {
+        assert!(!client.can_undo(), "the history lacks the change still");
+        client.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(client.newest_is_mine(), Some(4));
+    wait_until(&mut client, "the history", |c| c.can_undo());
+    assert_eq!(client.view().history[0].rev, 4);
+}
+
+#[test]
 fn a_rev_conflict_drops_the_waiting_edits_reloads_the_list_and_tells_once() {
     let (target, mut client) = listing("conflict", "conflict");
     turn_off(&mut client, "bigger-blasters");
@@ -338,10 +431,111 @@ fn a_rev_conflict_drops_the_waiting_edits_reloads_the_list_and_tells_once() {
 }
 
 #[test]
+fn a_rev_conflict_of_an_add_or_an_import_reloads_and_the_same_button_works_again() {
+    for (query, command) in [
+        (Query::Add, r#""cmd":"add""#),
+        (Query::ProfileImport, r#""cmd":"profile_import""#),
+    ] {
+        let (target, mut client) = listing(&format!("conflict-{query:?}"), "conflict");
+        wait_until(&mut client, "the first refresh", settled);
+        let lists = sent(&target, r#""op":"list""#);
+        for press in 1..=2 {
+            let cmd = if query == Query::Add {
+                "add"
+            } else {
+                "profile_import"
+            };
+            let commands = vec![json!({ "cmd": cmd, "path": "/mods/new.zip" })];
+            client.apply_query(query, json!({ "profile": "restored" }), commands);
+            let refusal = answer(&mut client, query).unwrap_err();
+            assert!(refusal.conflict(), "{refusal:?}");
+            assert_eq!(refusal.sentence(), CONFLICT);
+            wait_until(&mut client, "the reload", |c| {
+                settled(c) && sent(&target, r#""op":"list""#) >= lists + press
+            });
+            assert_eq!(sent(&target, command), press, "{query:?}");
+        }
+    }
+}
+
+#[test]
+fn a_second_press_before_the_answer_adds_a_mod_only_once() {
+    let (target, mut client) = listing("double-add", "ok");
+    let add = || vec![json!({ "cmd": "add", "path": "/mods/new.zip" })];
+    for _ in 0..2 {
+        client.apply_query(Query::Add, json!({ "profile": "restored" }), add());
+    }
+    answer(&mut client, Query::Add).unwrap();
+    wait_until(&mut client, "the refresh", settled);
+    assert_eq!(sent(&target, r#""op":"apply""#), 1);
+    assert!(client.take_answer(Query::Add).is_none());
+}
+
+#[test]
+fn a_refusal_shows_the_words_of_kjk_but_no_file_system_error() {
+    let cases = [
+        (
+            "BAD_REQUEST",
+            "the profile has no mod robes",
+            "The profile has no mod robes.",
+        ),
+        (
+            "REV_CONFLICT",
+            "The mods changed since revision 3.",
+            CONFLICT,
+        ),
+        (
+            "IO",
+            "/Users/revan/Library/mods.lock: Permission denied (os error 13)",
+            "This computer did not allow kjk to read or change one of its files.",
+        ),
+        (
+            "IO",
+            "the copy of robes failed: No space left on device (os error 28)",
+            "The disk is full.",
+        ),
+        (
+            "BAD_REQUEST",
+            "cannot open mods.toml: The device is not ready. (os error 21)",
+            "kjk could not read or write one of its files.",
+        ),
+        (
+            "PATH_DENIED",
+            "/kjk/mods/a.kjkprofile is in a folder that only kjk writes to, so choose another folder.",
+            "/kjk/mods/a.kjkprofile is in a folder that only kjk writes to, so choose another folder.",
+        ),
+        (
+            "BAD_REQUEST",
+            "The folder D:\\Mods has files in it, so kjk cannot move the library there.",
+            "The folder D:\\Mods has files in it, so kjk cannot move the library there.",
+        ),
+        (
+            "BAD_REQUEST",
+            "kjk is moving the library already, so a second move cannot start.",
+            "kjk is moving the library already, so a second move cannot start.",
+        ),
+        (
+            "BAD_REQUEST",
+            "the profile file has 2001 mods, and kjk imports at most 2000",
+            "The profile file has 2001 mods, and kjk imports at most 2000.",
+        ),
+        (
+            "BAD_REQUEST",
+            "the profile file is for Jedi Academy, and kjk imports only profiles for KOTOR and KOTOR II",
+            "The profile file is for Jedi Academy, and kjk imports only profiles for KOTOR and KOTOR II.",
+        ),
+    ];
+    for (code, message, expected) in cases {
+        let reply = json!({ "error_code": code, "message": message });
+        assert_eq!(Refusal::read(&reply).sentence(), expected, "{message}");
+    }
+}
+
+#[test]
 fn a_fix_goes_as_one_batch_and_a_failed_batch_says_why() {
     let cases: [(&str, &[&str]); 2] = [
         ("remove hk-voice", &[]),
-        ("broken thing", &["broken is not a command."]),
+        ("broken thing", &["Broken is not a command."]),
     ];
     for (line, errors) in cases {
         let (target, mut client) = listing(&format!("batch-{}", line.len()), "ok");
@@ -367,7 +561,7 @@ fn a_state_message_updates_kjk_the_access_and_the_waiting_plans() {
     wait_until(&mut client, "the plan", |c| {
         settled(c) && !c.view().plans.is_empty()
     });
-    assert!(client.has("state") && client.has("groups"));
+    assert!(client.has("state"));
     assert!(!client.has("export"));
     let view = client.view();
     let live = view.live.as_ref().unwrap();
@@ -450,15 +644,21 @@ fn a_dry_run_changes_nothing_and_an_add_makes_a_revision() {
     let (target, mut client) = listing("adds", "ok");
     let add = json!({ "cmd": "add", "path": "/mods/new.zip", "at": "end" });
     let to = json!({ "profile": "restored" });
-    client.apply_query(Query::DryRun, to.clone(), vec![add.clone()], true);
+    client.apply_query(Query::DryRun, to.clone(), vec![add.clone()]);
     let dry = answer(&mut client, Query::DryRun).unwrap();
-    assert_eq!(dry["issues_added"].as_array().unwrap().len(), 1);
+    let issues = client.issues_in(&dry, "issues_added", ("new-mod", "New Mod"));
+    let titles: Vec<&str> = issues.iter().map(view::Issue::title).collect();
+    assert_eq!(
+        titles,
+        ["\"New Mod\" replaces a conversation of \"K1 Community Patch\""]
+    );
     assert_eq!(client.view().rev, 3);
-    client.apply_query(Query::Add, to, vec![add], false);
+    client.apply_query(Query::Add, to, vec![add]);
     answer(&mut client, Query::Add).unwrap();
     wait_until(&mut client, "the refresh", settled);
     assert_eq!(client.view().shown, 4);
-    assert!(received(&target).contains(r#""dry_run":true"#));
+    let applies = sent(&target, r#""op":"apply""#);
+    assert_eq!((applies, sent(&target, r#""dry_run":true"#)), (2, 1));
 }
 
 #[test]
@@ -468,12 +668,12 @@ fn a_library_move_reports_its_progress_and_what_moved() {
         Query::Folders,
         json!({ "op": "folders", "library": "/new/library" }),
     );
-    let mut seen = Vec::new();
+    let mut seen = BTreeSet::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     let answer = loop {
         client.poll();
         if let Some(progress) = client.progress_of(Query::Folders) {
-            seen.push(progress.done);
+            seen.insert((progress.stage.clone(), progress.done, progress.total));
         }
         if let Some(answer) = client.take_answer(Query::Folders) {
             break answer;
@@ -484,8 +684,55 @@ fn a_library_move_reports_its_progress_and_what_moved() {
     let value = answer.unwrap();
     assert_eq!(value["moved"]["files"], 2);
     assert!(client.progress_of(Query::Folders).is_none());
-    // The progress may arrive in the same poll as the reply.
-    assert!(seen.iter().all(|done| *done <= 2), "{seen:?}");
+    // The first message may come in the same poll as the second one.
+    assert!(seen.contains(&("copy".to_string(), 2, 2)), "{seen:?}");
+}
+
+#[test]
+fn a_service_that_does_not_stop_in_time_is_killed() {
+    let (target, mut client) = listing("stuck", "stuck_end");
+    let started = Instant::now();
+    client.shut_down();
+    assert!(started.elapsed() < STOP_GRACE + Duration::from_secs(3));
+    let log = received(&target);
+    let pid = log.lines().last().unwrap().strip_prefix("stuck ").unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "the process {pid} still runs");
+}
+
+#[test]
+fn no_service_stays_behind_when_the_launcher_ends() {
+    type End = fn(Client);
+    let ways: [(&str, End); 2] = [
+        ("shut-down", |mut client| {
+            client.shut_down();
+            // The launcher may be killed now, so nothing else stops it.
+            std::mem::forget(client);
+        }),
+        ("drop", drop),
+    ];
+    for (way, end) in ways {
+        let (target, client) = listing(way, "slow_end");
+        end(client);
+        assert!(received(&target).ends_with("stopped\n"), "{way}");
+    }
+}
+
+#[test]
+fn a_question_that_the_service_did_not_answer_can_be_asked_again() {
+    let (_, mut client) = listing("crash-read", "crash_read");
+    let inspect = json!({ "op": "inspect", "path": "/mods/new.zip" });
+    client.query(Query::Inspect, inspect.clone());
+    let refusal = answer(&mut client, Query::Inspect).unwrap_err();
+    assert!(refusal.stopped(), "{refusal:?}");
+    wait_until(&mut client, "the second run", loaded);
+    client.query(Query::Inspect, inspect);
+    let found = answer(&mut client, Query::Inspect).unwrap();
+    assert_eq!(found["id"], "new-mod");
 }
 
 #[test]
@@ -524,7 +771,6 @@ fn files_export_and_import_talk_to_the_service() {
         Query::ProfileImport,
         json!({ "game": "k1" }),
         vec![json!({ "cmd": "profile_import", "path": "/tmp/restored.kjkprofile" })],
-        false,
     );
     let imported = answer(&mut client, Query::ProfileImport).unwrap();
     assert_eq!(imported["results"][0]["name"], "Imported");
@@ -534,5 +780,11 @@ fn files_export_and_import_talk_to_the_service() {
     );
     wait_until(&mut client, "the import refresh", settled);
     assert_eq!(client.view().shown, 4);
-    assert!(received(&target).contains(r#""op":"profile_export""#));
+    for request in [
+        r#""op":"files","profile":"restored","query":"vandar""#,
+        r#""op":"profile_export","path":"/tmp/restored.kjkprofile","profile":"restored""#,
+        r#""commands":[{"cmd":"profile_import","path":"/tmp/restored.kjkprofile"}]"#,
+    ] {
+        assert_eq!(sent(&target, request), 1, "{request}");
+    }
 }

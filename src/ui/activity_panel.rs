@@ -5,8 +5,9 @@
 
 use super::inspector::{pad, section_label, side_header};
 use super::*;
-use crate::activity::{self, UndoPlan};
-use crate::service::view::{count, HistoryLine, Listing, Mode, Plan};
+use crate::activity;
+use crate::service::names::quoted;
+use crate::service::view::{actor_name, count, HistoryLine, Listing, Mode, Plan};
 use crate::service::Query;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -14,14 +15,15 @@ use std::collections::BTreeSet;
 /// How many changes the catch-up banner lists before "and N more".
 const LISTED: usize = 3;
 
-/// The question before an undo that takes back more than the player
-/// asked for.
-pub(super) struct UndoAsk {
-    pub(super) title: String,
-    pub(super) plan: UndoPlan,
-    /// How many changes the player asked to take back.
-    pub(super) asked: usize,
-}
+/// The keys of undo, for the text at the pointer.
+const UNDO_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+Z"
+} else {
+    "Ctrl+Z"
+};
+
+/// The room for the Undo button at the end of a row.
+const UNDO_ROOM: f32 = 40.0;
 
 /// The approval banner's state.
 #[derive(Default)]
@@ -45,31 +47,42 @@ impl Ready {
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let active = activity::ai_active(view.live.as_ref(), &view.history, &view.plans, now);
         let names = activity::ai_names(view.live.as_ref());
-        let waiting = view.plans.iter().find(|plan| plan.waiting());
-        let hover = match (waiting, names.first()) {
-            (Some(plan), _) => format!("{} waits for your approval.", plan.actor),
-            (None, Some(name)) => format!("{name} is connected."),
-            (None, None) => "Open the recent changes and the AI access.".into(),
+        let shown = view.listing.as_ref().map(|l| l.profile.as_str());
+        let elsewhere = activity::plans_elsewhere(&view.plans, shown).next();
+        let here = (view.plans.iter())
+            .find(|plan| plan.waiting() && Some(&plan.plan_id) != elsewhere.map(|p| &p.plan_id));
+        let hover = match (here, elsewhere, names.first()) {
+            (Some(plan), _, _) => {
+                format!("{} waits for your approval.", actor_name(&plan.actor))
+            }
+            (None, Some(plan), _) => {
+                let slug = plan.profile.as_deref().unwrap_or_default();
+                format!(
+                    "{} waits for your approval in the profile {}.",
+                    actor_name(&plan.actor),
+                    quoted(view.profile_name(slug).unwrap_or(slug))
+                )
+            }
+            (None, None, Some(name)) => format!("{name} is connected."),
+            (None, None, None) => "Open the recent changes and the AI access.".into(),
         };
         let dot = active.then_some(theme::AI);
         if widgets::ghost_button(ui, "Activity", dot)
             .on_hover_text(hover)
             .clicked()
         {
-            self.toggle_activity();
+            let wide = ui.ctx().content_rect().width() >= theme::MODS_NARROW;
+            let shown = self.mods.side == Some(inspector::Side::Activity);
+            if shown && (wide || self.mods.side_over) {
+                self.close_side();
+            } else {
+                self.show_side(inspector::Side::Activity);
+            }
         }
         // The dot goes out a minute after the last AI change.
         if active {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(activity::RECENT));
-        }
-    }
-
-    pub(super) fn toggle_activity(&mut self) {
-        if self.mods.side == Some(inspector::Side::Activity) {
-            self.close_side();
-        } else {
-            self.mods.side = Some(inspector::Side::Activity);
         }
     }
 
@@ -79,17 +92,18 @@ impl Ready {
         if side_header(ui, "Activity", &listing.name, back) {
             self.close_side();
         }
+        let can_undo = self.service.can_undo();
         let view = self.service.view();
         let access = view.access.unwrap_or_default();
-        let history: Vec<HistoryLine> = (view.history.iter())
-            .filter(|line| line.touches(&listing.profile))
-            .cloned()
-            .collect();
         let next = activity::next_undo(&view.history);
-        let session = activity::session_changes(&view.history);
-        let reviewing = self.mods.reviewing.clone();
-        let mut undo_line = false;
-        let mut undo_session = false;
+        let session = activity::session_changes(&view.history, &listing.profile);
+        let reviewing = match &self.mods.reviewing {
+            Some((profile, revs)) if *profile == listing.profile => revs.as_slice(),
+            _ => &[],
+        };
+        let mut mode = None;
+        let mut paused = access.paused;
+        let (mut undo_line, mut undo_session) = (false, false);
         egui::ScrollArea::vertical()
             .id_salt("activity")
             .auto_shrink([false, false])
@@ -98,226 +112,175 @@ impl Ready {
                     section_label(ui, "AI access");
                     let options: Vec<(Mode, &str)> =
                         Mode::ALL.iter().map(|mode| (*mode, mode.label())).collect();
-                    if let Some(mode) = widgets::segmented(ui, Some(access.mode), &options) {
-                        self.service.set_mode(mode);
-                    }
+                    mode = widgets::segmented(ui, Some(access.mode), &options);
                     ui.add_space(theme::SPACE_1);
                     widgets::muted(ui, access.mode.sentence());
                     ui.add_space(theme::SPACE_2);
-                    let mut paused = access.paused;
-                    if widgets::switch(ui, &mut paused, "Pause AI").changed() {
-                        self.service.set_paused(paused);
-                    }
-                    if !session.is_empty() {
+                    widgets::switch(ui, &mut paused, "Pause AI");
+                    if let Some(newest) = session.first() {
                         ui.add_space(theme::SPACE_2);
                         let words = format!("Undo {}", count(session.len(), "AI change"));
-                        undo_session = widgets::compact_button(ui, &words)
+                        let button = ui
+                            .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, &words))
+                            .inner;
+                        undo_session = button
                             .on_hover_text(format!(
-                                "Takes back the changes of {}'s newest session in one new change.",
-                                session[0].actor
+                                "Takes back what {} changed in this profile in its newest session.",
+                                actor_name(&newest.actor)
                             ))
                             .clicked();
                     }
                     ui.add_space(theme::SPACE_3);
-                    if history.is_empty() {
-                        widgets::muted(ui, "Nobody changed this profile yet.");
-                    }
-                    for line in &history {
+                    let mut any = false;
+                    for line in &view.history {
+                        if !line.touches(&listing.profile) {
+                            continue;
+                        }
+                        any = true;
                         let marked = reviewing.contains(&line.rev);
-                        let is_next = next == Some(line.rev);
-                        undo_line |= log_row(ui, line, marked, is_next);
+                        let undo = (next == Some(line.rev)).then_some(can_undo);
+                        undo_line |= log_row(ui, line, marked, undo, &[]);
+                    }
+                    if !any {
+                        widgets::muted(ui, "Nobody changed this profile yet.");
                     }
                 });
             });
+        if let Some(mode) = mode {
+            self.service.set_mode(mode);
+        }
+        if paused != access.paused {
+            self.service.set_paused(paused);
+        }
         if undo_line {
-            self.edit_mods(
-                crate::service::Edit::Commands(vec![json!({ "cmd": "undo" })]),
-                Box::new(|_| {}),
-            );
+            self.undo_newest();
         }
         if undo_session {
             let revs: Vec<u64> = session.iter().map(|line| line.rev).collect();
             let title = format!("Undo {}", count(revs.len(), "AI change"));
-            self.undo_revisions(&revs, title);
-        }
-    }
-
-    /// Takes back the revisions `revs` in one new revision, by putting the
-    /// profiles back as they were before the oldest of them. When later
-    /// changes would go too, the launcher asks first and names them.
-    pub(super) fn undo_revisions(&mut self, revs: &[u64], title: String) {
-        let Some(plan) = activity::undo_plan(&self.service.view().history, revs) else {
-            return;
-        };
-        if plan.later.is_empty() {
-            self.restore(plan.restore_to);
-        } else {
-            self.mods.undo_ask = Some(UndoAsk {
-                title,
-                plan,
-                asked: revs.len(),
-            });
-        }
-    }
-
-    fn restore(&mut self, rev: u64) {
-        let command = json!({ "cmd": "restore", "rev": rev });
-        self.service
-            .edit(crate::service::Edit::Commands(vec![command]), |_| {});
-    }
-
-    /// The question before an undo that takes back other changes too.
-    pub(super) fn undo_dialog(&mut self, ctx: &egui::Context) {
-        let Some(ask) = &self.mods.undo_ask else {
-            return;
-        };
-        let (mut undo, mut cancel) = (false, false);
-        let title = ask.title.clone();
-        let escape = dialogs::dialog(ctx, &title, |ui, first| {
-            let words = format!(
-                "kjk takes back changes by putting the profiles back as they were at revision {}. That also takes back {} that came after:",
-                ask.plan.restore_to,
-                count(ask.plan.later.len(), "other change")
-            );
-            ui.add(egui::Label::new(widgets::text(words, Text::Body, theme::INK)).wrap());
-            ui.add_space(theme::SPACE_2);
-            for line in ask.plan.later.iter().take(8) {
-                log_line(ui, line, false);
-            }
-            if ask.plan.later.len() > 8 {
-                widgets::muted(ui, format!("And {} more.", ask.plan.later.len() - 8));
-            }
-            ui.add_space(theme::SPACE_3);
-            ui.horizontal(|ui| {
-                let all = ask.asked + ask.plan.later.len();
-                undo = dialogs::main_button(ui, &format!("Undo {}", count(all, "change")), first)
-                    .clicked();
-                cancel = widgets::secondary_button(ui, "Cancel").clicked();
-            });
-        });
-        if cancel || escape {
-            self.mods.undo_ask = None;
-        } else if undo {
-            if let Some(ask) = self.mods.undo_ask.take() {
-                self.restore(ask.plan.restore_to);
-            }
+            self.undo_revisions(&revs, &title, Vec::new());
         }
     }
 
     /// The banner about changes made while the launcher was closed, in the
     /// alert bar's place: the changes, then Review, Undo and Dismiss.
-    pub(super) fn catch_up_banner(&mut self, ui: &mut egui::Ui) {
-        let sentence = mod_view::catch_up_sentence(&self.catch_up);
+    pub(super) fn catch_up_banner(&mut self, ui: &mut egui::Ui, listing: &Listing) {
+        let here = self.catch_up_in(&listing.profile);
+        let n = here.len();
+        let sentence = mod_view::catch_up_sentence(&here);
         let sentence = sentence.trim_end_matches('.').to_string();
-        let mut lines: Vec<String> = (self.catch_up.iter().rev())
+        let mut lines: Vec<String> = (here.iter().rev())
             .take(LISTED)
             .map(change_sentence)
             .collect();
-        if self.catch_up.len() > LISTED {
-            lines.push(format!("And {} more.", self.catch_up.len() - LISTED));
+        if n > LISTED {
+            lines.push(format!("And {} more.", n - LISTED));
         }
-        let n = self.catch_up.len();
+        let can_undo = self.service.can_undo();
         let (mut review, mut undo, mut dismiss) = (false, false, false);
         ai_box(ui, |ui| {
             banner_head(ui, &sentence);
             banner_body(ui, |ui| {
                 for line in &lines {
-                    ui.add(
-                        egui::Label::new(widgets::text(line, Text::Label, theme::INK_MUTED)).wrap(),
-                    );
+                    widgets::wrapped(ui, line, Text::Label, theme::INK_MUTED);
                 }
                 buttons(ui, |ui| {
                     review = widgets::compact_button(ui, "Review").clicked();
-                    undo = widgets::compact_button(ui, &format!("Undo {}", count(n, "change")))
+                    let words = format!("Undo {}", count(n, "change"));
+                    undo = ui
+                        .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, &words))
+                        .inner
                         .clicked();
                     dismiss = widgets::text_button(ui, "Dismiss").clicked();
                 });
             });
         });
+        let profile = listing.profile.clone();
         if review {
-            self.review_in_activity();
+            self.review_in_activity(profile);
         } else if undo {
-            self.undo_catch_up();
+            self.undo_catch_up(vec![profile]);
         } else if dismiss {
-            self.review_changes();
+            self.mark_seen(&[profile]);
         }
     }
 
-    /// Opens the Activity panel with the changes made while the launcher
-    /// was closed marked, and counts them as seen.
-    pub(super) fn review_in_activity(&mut self) {
-        self.mods.reviewing = self.catch_up.iter().map(|line| line.rev).collect();
-        self.mods.side = Some(inspector::Side::Activity);
-        self.review_changes();
+    /// The changes to `profile` from while the launcher was closed that the
+    /// player has not reviewed.
+    pub(super) fn catch_up_in(&self, profile: &str) -> Vec<HistoryLine> {
+        (self.catch_up.iter())
+            .filter(|line| line.touches(profile))
+            .cloned()
+            .collect()
     }
 
-    /// Takes back the changes made while the launcher was closed.
-    pub(super) fn undo_catch_up(&mut self) {
-        let revs: Vec<u64> = self.catch_up.iter().map(|line| line.rev).collect();
+    /// Opens the Activity panel with the changes to `profile` from while the
+    /// launcher was closed marked, and counts them as seen.
+    pub(super) fn review_in_activity(&mut self, profile: String) {
+        let revs: Vec<u64> = (self.catch_up_in(&profile).iter())
+            .map(|line| line.rev)
+            .collect();
+        self.show_side(inspector::Side::Activity);
+        self.mark_seen(std::slice::from_ref(&profile));
+        self.mods.reviewing = Some((profile, revs));
+    }
+
+    /// Takes back the changes to `profiles` from while the launcher was
+    /// closed. They count as seen once the undo goes, and not while the
+    /// launcher still asks.
+    pub(super) fn undo_catch_up(&mut self, profiles: Vec<String>) {
+        let revs: Vec<u64> = (self.catch_up.iter())
+            .filter(|line| profiles.iter().any(|profile| line.touches(profile)))
+            .map(|line| line.rev)
+            .collect();
         let title = format!("Undo {}", count(revs.len(), "change"));
-        self.review_changes();
-        self.undo_revisions(&revs, title);
+        if !self.undo_revisions(&revs, &title, profiles.clone()) {
+            self.mark_seen(&profiles);
+            self.notice = Some(Notice::Info("These changes are taken back already.".into()));
+        }
     }
 
-    /// The plan the approval banner shows for the shown profile: the one it
-    /// shows already, as the service reports it now, or the oldest plan
-    /// that waits.
-    fn banner_plan(&mut self, listing: &Listing) -> Option<Plan> {
-        let view = self.service.view();
+    /// The plan that the approval banner shows over the profile `profile`.
+    fn banner_plan(&mut self, profile: &str) -> Option<Plan> {
+        let plans = &self.service.view().plans;
         let approval = &mut self.mods.approval;
-        if let Some(shown) = approval.shown.take() {
-            let now = view.plans.iter().find(|p| p.plan_id == shown.plan_id);
-            approval.shown = match now {
-                // A waiting plan, and one that went out of date, stay.
-                Some(plan)
-                    if plan.waiting() || matches!(plan.status.as_str(), "stale" | "expired") =>
-                {
-                    Some(plan.clone())
-                }
-                // An approved or rejected plan goes.
-                Some(_) => None,
-                // A plan that the service forgot while it waited counts as
-                // out of date.
-                None if shown.waiting() => Some(Plan {
-                    status: "stale".into(),
-                    ..shown
-                }),
-                None => Some(shown),
-            }
-            .filter(|plan| !approval.dismissed.contains(&plan.plan_id));
-        }
-        if approval.shown.is_none() {
-            approval.shown = (view.plans.iter())
-                .filter(|plan| plan.waiting() && !approval.dismissed.contains(&plan.plan_id))
-                .find(|plan| plan.profile.as_deref().is_none_or(|p| p == listing.profile))
-                .cloned();
+        let plan =
+            activity::banner_plan(plans, approval.shown.as_ref(), &approval.dismissed, profile);
+        let id = |plan: &Option<Plan>| plan.as_ref().map(|plan| plan.plan_id.clone());
+        if id(&plan) != id(&approval.shown) {
             approval.details = false;
             approval.problem = None;
         }
-        approval.shown.clone()
+        approval.shown = plan.clone();
+        plan
+    }
+
+    /// Takes the service's answer to Approve or Reject. The banner shows a
+    /// refusal while it still shows the same plan.
+    pub(super) fn approval_answer(&mut self) {
+        if let Some(answer) = self.service.take_answer(Query::Decide) {
+            self.mods.approval.problem = answer.err().map(|refusal| refusal.sentence());
+        }
     }
 
     /// Whether the approval banner has a plan to show.
     pub(super) fn has_plan(&mut self, listing: &Listing) -> bool {
-        self.banner_plan(listing).is_some()
+        self.banner_plan(&listing.profile).is_some()
     }
 
     /// The banner of a plan that waits for the player, or of one that went
     /// out of date, in the alert bar's place.
     pub(super) fn approval_banner(&mut self, ui: &mut egui::Ui, listing: &Listing) {
-        let Some(plan) = self.banner_plan(listing) else {
+        let Some(plan) = self.banner_plan(&listing.profile) else {
             return;
         };
-        if let Some(answer) = self.service.take_answer(Query::Decide) {
-            self.mods.approval.problem = answer.err().map(|refusal| refusal.message);
-        }
         let deciding = self.service.asking(Query::Decide);
         let details = self.mods.approval.details;
         let problem = self.mods.approval.problem.clone();
-        let title_of = |name: &str| {
-            listing
-                .find(name)
-                .map_or(name.to_string(), |r| r.title().to_string())
+        let view = self.service.view();
+        let profile = match &plan.profile {
+            Some(slug) => view.profile_name(slug),
+            None => Some(listing.name.as_str()),
         };
         let (mut approve, mut reject, mut dismiss, mut toggle) = (false, false, false, false);
         ai_box(ui, |ui| {
@@ -325,32 +288,21 @@ impl Ready {
                 let title = activity::plan_title(&plan);
                 bar_with_toggle(ui, &title, details, &mut toggle);
                 banner_body(ui, |ui| {
-                    let outcome = activity::plan_outcome(&plan, &listing.name);
-                    ui.add(
-                        egui::Label::new(widgets::text(outcome, Text::Label, theme::INK_MUTED))
-                            .wrap(),
-                    );
+                    let outcome = activity::plan_outcome(&plan, profile);
+                    widgets::wrapped(ui, outcome, Text::Label, theme::INK_MUTED);
                     if details {
                         ui.add_space(theme::SPACE_1);
                         for command in plan.commands() {
-                            let sentence = activity::command_sentence(&command, &title_of);
-                            ui.label(widgets::text(sentence, Text::Label, theme::INK));
+                            let sentence = activity::command_sentence(&command, view);
+                            widgets::wrapped(ui, sentence, Text::Label, theme::INK);
                             code_line(ui, &activity::command_text(&command));
                         }
-                        let rev = format!(
-                            "Expected revision {}. If the mod list changes before you approve, kjk cancels this plan.",
-                            plan.expect_rev
-                        );
-                        ui.add(
-                            egui::Label::new(widgets::text(rev, Text::Label, theme::INK_MUTED))
-                                .wrap(),
-                        );
+                        let rule =
+                            "If the mod list changes before you approve, kjk cancels this plan.";
+                        widgets::wrapped(ui, rule, Text::Label, theme::INK_MUTED);
                     }
                     if let Some(problem) = &problem {
-                        ui.add(
-                            egui::Label::new(widgets::text(problem, Text::Label, theme::ERROR))
-                                .wrap(),
-                        );
+                        widgets::wrapped(ui, problem, Text::Label, theme::ERROR);
                     }
                     buttons(ui, |ui| {
                         ui.add_enabled_ui(!deciding, |ui| {
@@ -370,11 +322,12 @@ impl Ready {
                     let why = if plan.status == "expired" {
                         "kjk cancels a plan 24 hours after the AI made it.".to_string()
                     } else {
-                        format!("The profile changed after {} made it.", plan.actor)
+                        format!(
+                            "The profile changed after {} made it.",
+                            actor_name(&plan.actor)
+                        )
                     };
-                    ui.add(
-                        egui::Label::new(widgets::text(why, Text::Label, theme::INK_MUTED)).wrap(),
-                    );
+                    widgets::wrapped(ui, why, Text::Label, theme::INK_MUTED);
                     buttons(ui, |ui| {
                         dismiss = widgets::compact_button(ui, "Dismiss").clicked();
                     });
@@ -408,14 +361,22 @@ fn change_sentence(line: &HistoryLine) -> String {
         Some(first) => first.to_lowercase().chain(chars).collect(),
         None => "made a change.".into(),
     };
-    format!("{} {lowered}", line.actor)
+    format!("{} {lowered}", actor_name(&line.actor))
 }
 
-/// One row of the Activity log: the revision, the actor in the AI color
-/// for an AI, and the summary. The change that the next undo takes back
-/// has an Undo button. Returns true when the player pressed it.
-fn log_row(ui: &mut egui::Ui, line: &HistoryLine, marked: bool, next: bool) -> bool {
-    let mut undo = false;
+/// One row of the Activity log, as high as its text: the revision, the
+/// actor in the AI color for an AI, the summary, and the names of
+/// `profiles` below it. With `undo`, the row has an Undo button, which the
+/// player can press when `undo` is true. Returns true when the player
+/// pressed it.
+fn log_row(
+    ui: &mut egui::Ui,
+    line: &HistoryLine,
+    marked: bool,
+    undo: Option<bool>,
+    profiles: &[&str],
+) -> bool {
+    let mut pressed = false;
     let fill = if marked {
         theme::AI_WASH
     } else {
@@ -433,42 +394,59 @@ fn log_row(ui: &mut egui::Ui, line: &HistoryLine, marked: bool, next: bool) -> b
                 theme::font(Text::Mono),
                 theme::INK_FAINT,
             );
-            if next {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    undo = widgets::text_button(ui, "Undo")
-                        .on_hover_text(
-                            "The next undo takes back this change. Ctrl+Z does the same.",
-                        )
-                        .clicked();
-                    who_and_what(ui, line);
-                });
+            let end = if undo.is_some() {
+                UNDO_ROOM + theme::SPACE_2
             } else {
-                who_and_what(ui, line);
+                0.0
+            };
+            let room = egui::vec2((ui.available_width() - end).max(0.0), 0.0);
+            ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(room.x);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(who_and_what(line)).wrap());
+                if !profiles.is_empty() {
+                    let word = if profiles.len() == 1 {
+                        "Profile"
+                    } else {
+                        "Profiles"
+                    };
+                    let words = format!("{word}: {}", mod_view::and_list(profiles));
+                    widgets::wrapped(ui, words, Text::Label, theme::INK_MUTED);
+                }
+            });
+            if let Some(enabled) = undo {
+                pressed = ui
+                    .add_enabled_ui(enabled, |ui| widgets::text_button(ui, "Undo"))
+                    .inner
+                    .on_hover_text(format!(
+                        "Takes back this change. {UNDO_KEYS} does the same."
+                    ))
+                    .clicked();
             }
         });
         ui.add_space(theme::SPACE_1);
         widgets::hairline(ui);
     });
     ui.add_space(3.0);
-    undo
+    pressed
 }
 
-fn who_and_what(ui: &mut egui::Ui, line: &HistoryLine) {
-    ui.with_layout(
-        egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
-            let color = if line.ai { theme::AI } else { theme::INK_MUTED };
-            ui.label(widgets::text(activity::actor_words(line), Text::Label, color).strong());
-            ui.add(egui::Label::new(widgets::text(line.summary(), Text::Label, theme::INK)).wrap());
-        },
-    );
+/// The actor and the summary of a change, as one text.
+fn who_and_what(line: &HistoryLine) -> egui::text::LayoutJob {
+    let color = if line.ai { theme::AI } else { theme::INK_MUTED };
+    let mut job = egui::text::LayoutJob::default();
+    let who = format!("{} ", actor_name(&line.actor));
+    for (words, color) in [(who.as_str(), color), (line.summary(), theme::INK)] {
+        let format = egui::TextFormat::simple(theme::font(Text::Label), color);
+        job.append(words, 0.0, format);
+    }
+    job
 }
 
 /// A history line without an Undo button, for the inspector's Details and
 /// for the undo question.
-pub(super) fn log_line(ui: &mut egui::Ui, line: &HistoryLine, marked: bool) {
-    log_row(ui, line, marked, false);
+pub(super) fn log_line(ui: &mut egui::Ui, line: &HistoryLine, marked: bool, profiles: &[&str]) {
+    log_row(ui, line, marked, None, profiles);
 }
 
 /// The AI banner's box: an `AI` outline at 34% and an `AI` fill at 12%.

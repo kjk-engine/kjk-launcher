@@ -12,6 +12,7 @@ pub mod config;
 pub mod folders;
 pub mod github;
 pub mod install;
+pub mod kept;
 pub mod kjk_report;
 pub mod kjk_settings;
 pub mod launch;

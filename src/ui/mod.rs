@@ -4,6 +4,7 @@
 mod activity_panel;
 mod add_sheet;
 mod ai;
+mod ask;
 mod dialogs;
 mod frame;
 mod inspector;
@@ -167,8 +168,12 @@ enum Notice {
     Warn(String),
     Info(String),
     Error(String),
-    /// Something the player can take back, with Undo.
-    Undo(String),
+    /// The player's own change `made`, the newest revision, with an Undo
+    /// button.
+    Undo {
+        words: String,
+        made: u64,
+    },
 }
 
 /// What a folder is being chosen for.
@@ -355,6 +360,14 @@ struct Ready {
     running_checked: Option<std::time::Instant>,
     /// The Mods tab's list, filter, selection and dialogs.
     mods: mods_list::ModsView,
+    /// Whether the launcher is closing, or hidden until kjk exits. The mod
+    /// service does not start again then.
+    leaving: bool,
+    /// The tab and the Settings page on screen, and a number that changes
+    /// each time the player opens another one.
+    place: (Tab, settings::Page),
+    visit: u64,
+    looked: settings::Looked,
 }
 
 enum App {
@@ -417,6 +430,10 @@ impl App {
                     shim: None,
                     shim_for: None,
                     page,
+                    place: (Tab::from_env(), page),
+                    visit: 0,
+                    looked: settings::Looked::default(),
+                    leaving: false,
                     catch_up: Vec::new(),
                     catch_up_checked: false,
                     playing: None,
@@ -457,6 +474,13 @@ impl eframe::App for App {
                 });
             }
             App::Ready(ready) => ready.update(ui),
+        }
+    }
+
+    /// The window closed. The mod service must not stay behind.
+    fn on_exit(&mut self) {
+        if let App::Ready(ready) = self {
+            ready.leave();
         }
     }
 }
@@ -501,6 +525,7 @@ impl Ready {
     /// Reads the install folder and backups again, and keeps `current`
     /// pointing at an installed version.
     fn refresh(&mut self) {
+        self.visit += 1;
         self.installed = install::installed(&self.paths);
         self.own = crate::own::installed(&self.paths);
         // A folder unzipped by hand has no date; GitHub's list knows it.
@@ -944,6 +969,10 @@ impl Ready {
         let ctx = &ui.ctx().clone();
         self.poll();
         self.keep_service(ctx);
+        if self.place != (self.tab, self.page) {
+            self.place = (self.tab, self.page);
+            self.visit += 1;
+        }
         if let Some(mark) = &mut self.mark {
             mark.refresh(ctx);
         }
@@ -957,11 +986,7 @@ impl Ready {
             })
         });
         // An open dialog takes the focus instead.
-        let dialog = self.confirm.is_some()
-            || self.typed.is_some()
-            || self.adding.is_some()
-            || self.mods.dialog_open();
-        if pressed || dialog {
+        if pressed || self.dialog_over() {
             self.focus_start = false;
         }
         if self.busy() {
@@ -1035,9 +1060,7 @@ impl Ready {
                 Tab::Mods => self.mods_tab(ui, ctx),
             });
 
-        if self.tab == Tab::Mods {
-            self.drop_files(ctx);
-        }
+        self.drop_files(ctx);
         self.confirm_window(ctx);
         self.mods_dialogs(ctx);
         self.typed_window(ctx);
@@ -1215,18 +1238,24 @@ impl Ready {
             Some(Notice::Info(text)) => (Status::Ok, text.clone(), None),
             Some(Notice::Warn(text)) => (Status::Warn, text.clone(), None),
             Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
-            Some(Notice::Undo(text)) => (Status::Ok, text.clone(), Some("Undo")),
+            Some(Notice::Undo { words, .. }) => (Status::Ok, words.clone(), Some("Undo")),
             None => return,
         };
         ui.add_space(theme::SPACE_3);
         let click = widgets::notice(ui, status, &words, action);
-        if click.action {
-            let undo = serde_json::json!({ "cmd": "undo" });
-            self.service
-                .edit(mod_link::Edit::Commands(vec![undo]), |_| {});
-        }
-        if click.dismissed || click.action {
+        if click.dismissed {
             self.notice = None;
+        }
+        // The change after this one may still be on its way.
+        if click.action && self.service.can_undo() {
+            if let Some(Notice::Undo { made, .. }) = self.notice.take() {
+                let revert = ask::Revert {
+                    command: serde_json::json!({ "cmd": "undo" }),
+                    rev: made,
+                    seen: Vec::new(),
+                };
+                self.change(&[], ask::Held::Revert(revert));
+            }
         }
         ui.add_space(theme::SPACE_3);
     }

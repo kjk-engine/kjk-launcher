@@ -2,7 +2,8 @@
 //! Saves, Versions and AI) and the open page beside it.
 
 use super::*;
-use crate::service::Query;
+use crate::kept::Kept;
+use crate::service::{Answer, Query};
 use serde_json::{json, Value};
 
 /// The backups listed before "Show all".
@@ -214,7 +215,10 @@ impl Ready {
             return;
         };
         let moving = self.mods.folders.asked == Some(FolderChange::Move);
-        let can_move = folders.is_some() && !moving && !self.game_running();
+        let changing = self.mods.folders.changing();
+        let running = self.game_running();
+        let key = (library.clone(), self.visit);
+        let there = *(self.looked.library).get(key, |(library, _)| library.is_dir());
         let (mut open, mut change) = (false, false);
         widgets::row(
             ui,
@@ -225,15 +229,19 @@ impl Ready {
             |ui| {
                 if folders.is_some() {
                     change = ui
-                        .add_enabled_ui(can_move, |ui| widgets::compact_button(ui, "Change"))
+                        .add_enabled_ui(!changing && !running, |ui| {
+                            widgets::compact_button(ui, "Change")
+                        })
                         .inner
-                        .on_disabled_hover_text(
-                            "kjk cannot move the library while it moves it or while the game runs.",
-                        )
+                        .on_disabled_hover_text(if running {
+                            "kjk cannot move the library while the game runs."
+                        } else {
+                            "kjk is changing the folders now."
+                        })
                         .clicked();
                 }
                 open = ui
-                    .add_enabled_ui(library.is_dir(), |ui| widgets::compact_button(ui, "Open"))
+                    .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
                     .inner
                     .clicked();
             },
@@ -245,7 +253,11 @@ impl Ready {
             };
             widgets::muted(
                 ui,
-                format!("{words}. {} of {} files.", progress.done, progress.total),
+                format!(
+                    "{words}. {} of {}.",
+                    progress.done,
+                    mod_view::count(progress.total as usize, "file")
+                ),
             );
             widgets::progress(ui, progress.done as f32 / progress.total.max(1) as f32);
         } else if moving {
@@ -269,7 +281,10 @@ impl Ready {
             Some(FolderChange::Keep(keep)) => keep,
             _ => folders.keep_downloads,
         };
-        if widgets::checkbox(ui, &mut keep, "Keep downloads").changed() {
+        let toggle = ui.add_enabled_ui(!changing, |ui| {
+            widgets::checkbox(ui, &mut keep, "Keep downloads")
+        });
+        if toggle.inner.changed() {
             self.mods.folders.asked = Some(FolderChange::Keep(keep));
             self.mods.folders.result = None;
             let request = json!({ "op": "folders", "keep_downloads": keep });
@@ -305,7 +320,7 @@ impl Ready {
         let view = self.service.view();
         let known = (view.live.as_ref().map(|live| live.folders.clone()))
             .or_else(|| self.mods.folders.read.clone());
-        if known.is_none() && self.mods.folders.asked.is_none() {
+        if known.is_none() && self.mods.folders.wants_read() {
             self.mods.folders.asked = Some(FolderChange::Read);
             self.service
                 .query(Query::Folders, json!({ "op": "folders" }));
@@ -333,26 +348,18 @@ impl Ready {
         let Some(answer) = self.service.take_answer(Query::Folders) else {
             return;
         };
-        let asked = self.mods.folders.asked.take();
-        match answer {
-            Ok(value) => {
-                self.mods.folders.read = serde_json::from_value(value.clone()).ok();
-                if asked == Some(FolderChange::Move) {
-                    self.mods.folders.result = Some((Status::Ok, moved_words(&value)));
-                }
-            }
-            Err(refusal) => {
-                let words = crate::adding::sentence(&refusal.message);
-                self.mods.folders.result = Some((Status::Error, words));
-            }
-        }
+        self.mods.folders.answered(answer);
     }
 
     /// The save editor, the backups, and whether to back up before a new
     /// version starts.
     fn saves_page(&mut self, ui: &mut egui::Ui) {
         widgets::section_label(ui, "Save editor");
-        let editor = self.current().and_then(Installed::editor).is_some();
+        let dir = self.current().map(|current| current.dir.clone());
+        let editor = dir.is_some_and(|dir| {
+            let look = |(dir, _): &(PathBuf, u64)| install::editor_exe(dir).is_some();
+            *self.looked.editor.get((dir, self.visit), look)
+        });
         let mut open = false;
         widgets::hairline(ui);
         widgets::row(
@@ -471,7 +478,9 @@ impl Ready {
             let idle = self.job.is_none();
             // KJK_HOME is the player's own choice of folder.
             let movable = idle && std::env::var_os("KJK_HOME").is_none();
-            let default = config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
+            let look =
+                |_: &u64| config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
+            let default = self.looked.default_folder.get(self.visit, look).clone();
             let (mut back, mut pick, mut typed) = (false, false, false);
             widgets::hairline(ui);
             widgets::row(
@@ -544,6 +553,22 @@ impl Ready {
     }
 }
 
+/// What the pages of Settings looked for on the disk. They look once for
+/// each visit, and not on each frame.
+#[derive(Default)]
+pub(super) struct Looked {
+    /// Whether the library folder exists.
+    library: Kept<(PathBuf, u64), bool>,
+    /// Whether the selected version has a save editor.
+    editor: Kept<(PathBuf, u64), bool>,
+    /// The instructions for AIs of the selected version.
+    pub(super) skill: Kept<(PathBuf, u64), Option<PathBuf>>,
+    /// The default kjk folder, when the player moved kjk's folder.
+    default_folder: Kept<u64, Option<PathBuf>>,
+    /// The programs of the player's own builds that are gone.
+    pub(super) own_gone: Kept<u64, HashSet<PathBuf>>,
+}
+
 /// What the Mods page of Settings knows about the mods folders.
 #[derive(Default)]
 pub(super) struct FoldersPage {
@@ -551,8 +576,49 @@ pub(super) struct FoldersPage {
     read: Option<mod_view::Folders>,
     /// What the page asked the service, until it answers.
     asked: Option<FolderChange>,
+    /// Whether the service could not say the folders. The page does not ask
+    /// again until the service starts again.
+    unknown: bool,
     /// The sentence about the last move, or about why kjk refused a change.
     result: Option<(Status, String)>,
+}
+
+impl FoldersPage {
+    /// Forgets what an earlier run of the service said.
+    pub(super) fn forget(&mut self) {
+        self.read = None;
+        self.unknown = false;
+    }
+
+    /// Whether the page asks the service for the folders now.
+    fn wants_read(&self) -> bool {
+        self.read.is_none() && self.asked.is_none() && !self.unknown
+    }
+
+    /// Whether kjk is changing the folders now. No other change can start.
+    fn changing(&self) -> bool {
+        !matches!(self.asked, None | Some(FolderChange::Read))
+    }
+
+    /// Takes the service's answer to what the page asked.
+    fn answered(&mut self, answer: Answer) {
+        let asked = self.asked.take();
+        match answer {
+            Ok(value) => {
+                self.read = serde_json::from_value(value.clone()).ok();
+                self.unknown = self.read.is_none();
+                if asked == Some(FolderChange::Move) {
+                    self.result = Some((Status::Ok, moved_words(&value)));
+                }
+            }
+            // The page asks again once the service runs again.
+            Err(refusal) if refusal.stopped() && asked == Some(FolderChange::Read) => {}
+            Err(refusal) => {
+                self.unknown |= asked == Some(FolderChange::Read);
+                self.result = Some((Status::Error, refusal.sentence()));
+            }
+        }
+    }
 }
 
 /// A `folders` request of the Settings page.
@@ -568,6 +634,9 @@ enum FolderChange {
 /// the service's answer.
 fn moved_words(answer: &Value) -> String {
     let moved = &answer["moved"];
+    if moved.is_null() {
+        return "The library is already in that folder.".into();
+    }
     let files = moved["files"].as_u64().unwrap_or(0);
     let bytes = moved["bytes"].as_u64().unwrap_or(0);
     let mut words = format!(
@@ -579,7 +648,7 @@ fn moved_words(answer: &Value) -> String {
     if left > 0 {
         let from = moved["from"].as_str().unwrap_or_default();
         words.push_str(&format!(
-            " kjk could not delete {} in {from}. You can delete them yourself.",
+            " kjk could not delete {} in {from}. You can delete what is left there yourself.",
             mod_view::count(left as usize, "old file")
         ));
     }
@@ -588,8 +657,52 @@ fn moved_words(answer: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_words;
+    use super::{moved_words, FolderChange, FoldersPage};
+    use crate::service::{Refusal, STOPPED};
     use serde_json::json;
+
+    #[test]
+    fn the_page_asks_for_the_folders_only_once_when_the_read_fails() {
+        let cases = [
+            (
+                Err(Refusal::new("IO", "kjk cannot read folders.json.")),
+                false,
+            ),
+            (Ok(json!("no folders")), false),
+            (
+                Err(Refusal::new(STOPPED, "The mod service is not running.")),
+                true,
+            ),
+        ];
+        for (answer, asks_again) in cases {
+            let case = format!("{answer:?}");
+            let mut page = FoldersPage::default();
+            assert!(page.wants_read(), "{case}");
+            page.asked = Some(FolderChange::Read);
+            assert!(!page.wants_read(), "{case}");
+            page.answered(answer);
+            assert_eq!(page.wants_read(), asks_again, "{case}");
+            page.forget();
+            assert!(page.wants_read(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_folder_change_is_out_only_until_its_answer() {
+        for (asked, changing) in [
+            (FolderChange::Read, false),
+            (FolderChange::Move, true),
+            (FolderChange::Keep(true), true),
+        ] {
+            let mut page = FoldersPage {
+                asked: Some(asked),
+                ..FoldersPage::default()
+            };
+            assert_eq!(page.changing(), changing, "{asked:?}");
+            page.answered(Err(Refusal::new("BUSY", "kjk runs now")));
+            assert!(!page.changing(), "{asked:?}");
+        }
+    }
 
     #[test]
     fn a_library_move_says_what_moved_and_what_stayed() {
@@ -600,8 +713,9 @@ mod tests {
             ),
             (
                 json!({ "files": 1, "bytes": 2_000, "left_behind": 1, "from": "/old" }),
-                "kjk moved 1 file (2 KB) to the new folder. kjk could not delete 1 old file in /old. You can delete them yourself.",
+                "kjk moved 1 file (2 KB) to the new folder. kjk could not delete 1 old file in /old. You can delete what is left there yourself.",
             ),
+            (json!(null), "The library is already in that folder."),
         ];
         for (moved, expected) in cases {
             assert_eq!(moved_words(&json!({ "moved": moved })), expected);

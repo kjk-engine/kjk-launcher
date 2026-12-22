@@ -27,6 +27,7 @@ impl Ready {
         self.point_shim();
         if self.service.take_restarted() {
             self.notice = Some(Notice::Warn(RESTARTED.into()));
+            self.mods.folders.forget();
         }
         // Once the service stopped for good, Mods says so in full.
         let stopped = *self.service.state() == mod_link::State::Stopped;
@@ -48,6 +49,7 @@ impl Ready {
         }
         self.look_for_catch_up();
         self.activate_new_profile();
+        self.offer_undo();
         let changes = self.service.take_changes();
         self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
@@ -56,17 +58,26 @@ impl Ready {
             }
             self.save();
         }
+        self.run_steps();
         self.check_running(ctx);
+        self.approval_answer();
         self.library_answers();
         self.folders_answer();
         self.profile_transfer_answers();
     }
 
+    /// Stops the mod service before the launcher ends or hides, and waits
+    /// until it stopped, so that no service stays behind.
+    pub(super) fn leave(&mut self) {
+        self.leaving = true;
+        self.service.shut_down();
+    }
+
     /// The service the launcher wants: the one of the version selected for
     /// Play, once that version's report says whether it is new enough. No
-    /// service runs while a job moves its files.
+    /// service runs while a job moves its files, or while the launcher ends.
     fn service_target(&mut self) -> Option<mod_link::Target> {
-        if self.job.as_ref().is_some_and(|job| job.stops_service) {
+        if self.leaving || self.job.as_ref().is_some_and(|job| job.stops_service) {
             return None;
         }
         let current = self.current()?.clone();
@@ -119,18 +130,28 @@ impl Ready {
             self.catch_up = mod_view::unseen(&view.history, &self.config.last_seen_rev, &active);
         }
         if self.catch_up.is_empty() {
-            self.mark_seen();
+            self.mark_seen(&active);
         }
     }
 
-    /// Counts the active profiles as seen up to the newest revision.
-    pub(super) fn mark_seen(&mut self) {
-        let view = self.service.view();
-        let rev = view.rev;
-        for slug in view.active_slugs() {
-            self.config.last_seen_rev.insert(slug, rev);
+    /// Counts `profiles` as seen up to the newest revision. The changes from
+    /// while the launcher was closed stay for the other profiles.
+    pub(super) fn mark_seen(&mut self, profiles: &[String]) {
+        if profiles.is_empty() {
+            return;
         }
+        let view = self.service.view();
+        for slug in profiles {
+            self.config.last_seen_rev.insert(slug.clone(), view.rev);
+        }
+        let active = view.active_slugs();
+        self.catch_up = mod_view::unseen(&self.catch_up, &self.config.last_seen_rev, &active);
         self.save();
+    }
+
+    /// The slug of the profile that Mods shows.
+    pub(super) fn shown_profile(&self) -> Option<String> {
+        (self.service.view().listing.as_ref()).map(|listing| listing.profile.clone())
     }
 
     /// A change that arrived while the launcher was open counts as seen for
@@ -152,11 +173,27 @@ impl Ready {
         }
     }
 
-    /// "Review changes": the changes count as seen, and the Mods tab opens.
-    pub(super) fn review_changes(&mut self) {
-        self.catch_up.clear();
-        self.mark_seen();
+    /// "Review changes" on Play: Mods opens with the changes marked. It
+    /// opens the game on screen when that game's active profile has such
+    /// changes, and else the other game.
+    pub(super) fn review_from_play(&mut self) {
+        let view = self.service.view();
+        let shown = self.mods_game();
+        let found = [shown, Game::K1, Game::Tsl].into_iter().find_map(|game| {
+            let slug = view.active(game.key())?.to_string();
+            (!self.catch_up_in(&slug).is_empty()).then_some((game, slug))
+        });
+        if let Some((game, slug)) = found {
+            self.show_mods_of(game);
+            self.review_in_activity(slug);
+        }
+    }
+
+    /// Opens Mods with the mods of `game`, and remembers the game.
+    pub(super) fn show_mods_of(&mut self, game: Game) {
         self.tab = Tab::Mods;
+        self.config.mods_game = Some(game.key().to_string());
+        self.save();
     }
 
     /// Whether kjk runs: the game that Play started, or a kjk that the

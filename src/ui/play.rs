@@ -64,8 +64,8 @@ impl Ready {
                     play.request_focus();
                 }
                 // A click on the pill of problems and warnings opens Mods.
-                let issues = issues.is_some_and(|(words, color, health)| {
-                    widgets::pill(ui, &words, Some(color), false)
+                let issues = issues.is_some_and(|(parts, health)| {
+                    widgets::health_pill(ui, &parts)
                         .on_hover_text(health)
                         .clicked()
                 });
@@ -113,7 +113,9 @@ impl Ready {
         match launch::play(&self.paths, &mut self.config, &self.args) {
             Ok(started) if self.from_steam => {
                 // Steam counts the time while the launcher runs: it
-                // stays, hidden, until kjk exits.
+                // stays, hidden, until kjk exits. The thread below ends the
+                // launcher at once, so the mod service stops now.
+                self.leave();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 let mut child = started.child;
                 std::thread::spawn(move || {
@@ -124,7 +126,10 @@ impl Ready {
             Ok(started) if self.config.keep_open_after_play => {
                 self.watch_game(ctx, started.child);
             }
-            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(_) => {
+                self.leave();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => self.notice = Some(Notice::Error(e)),
         }
     }

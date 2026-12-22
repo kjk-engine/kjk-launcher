@@ -151,6 +151,10 @@ impl Ready {
         let current = self.config.current.clone();
         let mut removed = None;
         let mut chosen = None;
+        let gone = self.looked.own_gone.get(self.visit, |_| {
+            let programs = self.own.iter().map(Installed::exe);
+            programs.filter(|program| !program.exists()).collect()
+        });
         for build in &self.own {
             widgets::hairline(ui);
             let program = build.exe();
@@ -163,13 +167,10 @@ impl Ready {
                         Text::Mono,
                         theme::INK,
                     ));
-                    let color = if program.exists() {
-                        theme::INK_MUTED
-                    } else {
-                        theme::ERROR
-                    };
+                    let gone = gone.contains(&program);
+                    let color = if gone { theme::ERROR } else { theme::INK_MUTED };
                     widgets::wrapped_mono(ui, &program.display().to_string(), color);
-                    if !program.exists() {
+                    if gone {
                         ui.label(widgets::text(
                             "There is no program at this path any more.",
                             Text::Body,

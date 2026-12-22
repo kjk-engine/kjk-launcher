@@ -1,17 +1,24 @@
 //! What the Activity panel and the approval banner show, worked out from
 //! the service's history and plans: which change the next undo takes back,
-//! how to undo the changes of one AI session, and plain sentences for the
-//! commands of a plan.
+//! how to undo the changes of one AI session, which changes a restore takes
+//! back, and plain sentences for the commands of a plan.
 
-use crate::service::view::{count, HistoryLine, Live, Plan, PERSON};
+use crate::service::names::quoted;
+use crate::service::view::{actor_name, and_list, count, HistoryLine, Issue, Live, Plan, View};
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// The summary of an undo and of a redo in kjk's history.
+/// The summary of an undo and of a redo in kjk's history, and the start of
+/// the summary of a restore. The number of the revision follows it.
 pub const UNDO_SUMMARY: &str = "Took back a change.";
 pub const REDO_SUMMARY: &str = "Applied a change again.";
+pub const RESTORE_SUMMARY: &str = "Put the profiles back as they were at revision ";
 
 /// How long after an AI's change the Activity dot stays on, in seconds.
 pub const RECENT: u64 = 60;
+
+/// How many mods a sentence names before it only counts the rest.
+const NAMED: usize = 4;
 
 /// What a revision did to the undo stack.
 enum Step {
@@ -33,42 +40,74 @@ fn step(line: &HistoryLine) -> Step {
     }
 }
 
-/// The revisions that undo can take back, oldest first, as kjk keeps them:
-/// a change goes on the stack and empties the redo stack, an undo moves
-/// its revision to the redo stack, and a redo puts its own revision on the
-/// stack. `history` is newest first, as the service sends it. Revisions
-/// older than the history are not known, so the stack can be shorter than
-/// kjk's.
-pub fn undo_stack(history: &[HistoryLine]) -> Vec<u64> {
-    let (mut undo, mut redo): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
-    for line in history.iter().rev() {
+/// The revision that a restore put the profiles back to.
+fn restored_to(line: &HistoryLine) -> Option<u64> {
+    let rev = line.summary().strip_prefix(RESTORE_SUMMARY)?;
+    rev.trim_end_matches('.').parse().ok()
+}
+
+/// What the undo and redo lines of a history did.
+#[derive(Default)]
+struct Played {
+    /// The revisions that undo can take back, oldest first.
+    undo: Vec<u64>,
+    /// The revisions that redo can apply again. The next one is the last.
+    redo: Vec<u64>,
+    /// The revision that each undo line took back, when it is known.
+    taken: HashMap<u64, Option<u64>>,
+    /// The revision to which each restore on the undo stack put the
+    /// profiles back, also when a redo applied the restore again.
+    restores: HashMap<u64, u64>,
+}
+
+/// Plays `history`, which is newest first, as kjk does: a change goes on
+/// the undo stack and empties the redo stack, an undo moves its revision to
+/// the redo stack, and a redo puts its own revision on the undo stack.
+fn play<'a>(history: impl DoubleEndedIterator<Item = &'a HistoryLine>) -> Played {
+    let mut played = Played::default();
+    for line in history.rev() {
         match step(line) {
             Step::Change => {
-                undo.push(line.rev);
-                redo.clear();
+                played.undo.push(line.rev);
+                played.redo.clear();
+                if let Some(to) = restored_to(line) {
+                    played.restores.insert(line.rev, to);
+                }
             }
             Step::Undo(of) => {
+                let known = |rev: u64| played.undo.iter().position(|r| *r == rev);
                 let taken = match of {
-                    Some(rev) => undo
-                        .iter()
-                        .position(|r| *r == rev)
-                        .map(|at| undo.remove(at)),
-                    None => undo.pop(),
+                    Some(rev) => {
+                        known(rev).map(|at| played.undo.remove(at));
+                        Some(rev)
+                    }
+                    None => played.undo.pop(),
                 };
-                redo.extend(taken);
+                played.redo.extend(taken);
+                played.taken.insert(line.rev, taken);
             }
             Step::Redo(of) => {
-                match of {
-                    Some(rev) => redo.retain(|r| *r != rev),
-                    None => {
-                        redo.pop();
+                let again = match of {
+                    Some(rev) => {
+                        played.redo.retain(|r| *r != rev);
+                        Some(rev)
                     }
-                }
-                undo.push(line.rev);
+                    None => played.redo.pop(),
+                };
+                played.undo.push(line.rev);
+                let to = again.and_then(|rev| played.restores.get(&rev).copied());
+                played.restores.extend(to.map(|to| (line.rev, to)));
             }
         }
     }
-    undo
+    played
+}
+
+/// The revisions that undo can take back, oldest first. `history` is newest
+/// first, as the service sends it. Revisions older than the history are not
+/// known, so the stack can be shorter than kjk's.
+pub fn undo_stack(history: &[HistoryLine]) -> Vec<u64> {
+    play(history.iter()).undo
 }
 
 /// The revision that the next undo takes back.
@@ -76,42 +115,125 @@ pub fn next_undo(history: &[HistoryLine]) -> Option<u64> {
     undo_stack(history).last().copied()
 }
 
-/// How the launcher takes back a set of revisions, such as the changes of
-/// one AI session: it puts the profiles back as they were before the
-/// oldest of them. `later` are the other revisions after that one, which
-/// the restore takes back too, newest first.
+/// The revision that the next redo applies again.
+pub fn next_redo(history: &[HistoryLine]) -> Option<u64> {
+    play(history.iter()).redo.last().copied()
+}
+
+impl Played {
+    /// The revisions whose change is still in the profiles. That leaves out
+    /// a change that an undo took back, and a change that a restore put
+    /// away.
+    fn in_effect(&self) -> HashSet<u64> {
+        let mut kept = HashSet::new();
+        let mut put_back_to = u64::MAX;
+        for rev in self.undo.iter().rev().filter(|rev| **rev > 0) {
+            if *rev > put_back_to {
+                continue;
+            }
+            kept.insert(*rev);
+            if let Some(to) = self.restores.get(rev) {
+                put_back_to = put_back_to.min(*to);
+            }
+        }
+        kept
+    }
+}
+
+/// The lines of `history` that a restore to the revision `to` takes back,
+/// newest first. These are the changes after `to` that are still in the
+/// profiles, and the undos after `to` of a change that is older than `to`.
+fn taken_back(history: &[HistoryLine], to: u64) -> Vec<HistoryLine> {
+    let played = play(history.iter());
+    let in_effect = played.in_effect();
+    let undid_older = |rev: u64| match played.taken.get(&rev) {
+        Some(Some(taken)) => *taken <= to && !in_effect.contains(taken),
+        // The change that this undo took back is older than the history.
+        Some(None) => true,
+        None => false,
+    };
+    (history.iter())
+        .filter(|line| line.rev > to)
+        .filter(|line| in_effect.contains(&line.rev) || undid_older(line.rev))
+        .cloned()
+        .collect()
+}
+
+/// A restore of the profiles of both games, and what it takes back.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UndoPlan {
-    pub restore_to: u64,
-    pub later: Vec<HistoryLine>,
+pub struct RestorePlan {
+    pub to: u64,
+    /// Every line that the restore takes back, newest first.
+    pub all: Vec<HistoryLine>,
+    /// Those of them that the player may not expect. The launcher asks
+    /// before a restore that has any.
+    pub others: Vec<HistoryLine>,
 }
 
-/// The plan that takes back `revs`, or `None` when there is nothing to
-/// take back.
-pub fn undo_plan(history: &[HistoryLine], revs: &[u64]) -> Option<UndoPlan> {
-    let first = *revs.iter().min()?;
-    Some(UndoPlan {
-        restore_to: first.saturating_sub(1),
-        later: (history.iter())
-            .filter(|line| line.rev > first && !revs.contains(&line.rev))
-            .cloned()
-            .collect(),
-    })
+impl RestorePlan {
+    fn new(
+        history: &[HistoryLine],
+        to: u64,
+        expected: impl Fn(&HistoryLine) -> bool,
+    ) -> RestorePlan {
+        let all = taken_back(history, to);
+        let others = all.iter().filter(|line| !expected(line)).cloned();
+        RestorePlan {
+            to,
+            others: others.collect(),
+            all,
+        }
+    }
+
+    /// The profiles that the restore changes, for the question about locked
+    /// profiles.
+    pub fn profiles(&self) -> Vec<String> {
+        touched_profiles(&self.all)
+    }
 }
 
-/// The changes of the newest AI session that undo can still take back,
-/// newest first. A session is the AI's connection, or its run of command
-/// line changes.
-pub fn session_changes(history: &[HistoryLine]) -> Vec<HistoryLine> {
-    let stack = undo_stack(history);
-    let open = |line: &&HistoryLine| line.ai && stack.contains(&line.rev);
-    let Some(newest) = history.iter().find(open) else {
+/// The profiles that `lines` changed, each one once.
+pub fn touched_profiles(lines: &[HistoryLine]) -> Vec<String> {
+    let profiles: BTreeSet<String> = (lines.iter())
+        .flat_map(|line| line.profiles.iter().flatten().cloned())
+        .collect();
+    profiles.into_iter().collect()
+}
+
+/// The restore that takes back `revs`, such as the changes of one AI
+/// session: it puts the profiles back as they were before the oldest of
+/// them. A revision that is taken back already does not count, and without
+/// any other the answer is `None`. The player does not expect the other
+/// changes after that one.
+pub fn undo_plan(history: &[HistoryLine], revs: &[u64]) -> Option<RestorePlan> {
+    let in_effect = play(history.iter()).in_effect();
+    let first = revs.iter().filter(|rev| in_effect.contains(rev)).min()?;
+    let expected = |line: &HistoryLine| revs.contains(&line.rev);
+    Some(RestorePlan::new(history, first.saturating_sub(1), expected))
+}
+
+/// The restore to the revision `to` from the history of `profile`. The
+/// player expects that it takes back their own later changes to that
+/// profile, but not the changes to another profile and not the changes that
+/// someone else made.
+pub fn restore_plan(history: &[HistoryLine], to: u64, profile: &str) -> RestorePlan {
+    let expected = |line: &HistoryLine| line.touches(profile) && !line.by_others();
+    RestorePlan::new(history, to, expected)
+}
+
+/// The changes of the newest AI session in `profile` that are still in the
+/// profile, newest first. A session is the AI's connection, or its run of
+/// command line changes. When all of them are taken back, the list is empty.
+pub fn session_changes(history: &[HistoryLine], profile: &str) -> Vec<HistoryLine> {
+    let by_ai = |line: &&HistoryLine| line.ai && line.touches(profile);
+    let Some(newest) = history.iter().find(by_ai) else {
         return Vec::new();
     };
-    let session = newest.session.clone();
+    let in_effect = play(history.iter()).in_effect();
     (history.iter())
-        .filter(open)
-        .filter(|line| line.session == session && line.actor == newest.actor)
+        .filter(by_ai)
+        .filter(|line| line.session == newest.session && line.actor == newest.actor)
+        .filter(|line| in_effect.contains(&line.rev))
         .cloned()
         .collect()
 }
@@ -128,144 +250,379 @@ pub fn ai_active(live: Option<&Live>, history: &[HistoryLine], plans: &[Plan], n
 pub fn ai_names(live: Option<&Live>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for ai in live.into_iter().flat_map(Live::ais) {
-        if !names.contains(&ai.name) {
-            names.push(ai.name.clone());
+        let name = actor_name(&ai.name);
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
         }
     }
     names
 }
 
-/// The actor as the Activity panel names it: "You" for the player.
-pub fn actor_words(line: &HistoryLine) -> &str {
-    if line.actor == PERSON {
-        "You"
-    } else {
-        &line.actor
+/// `names` as mods in a sentence, such as `"Robes" and "TSLRCM"`. A long
+/// list names the first mods and counts the rest.
+fn mods_words(names: &[&str], view: &View) -> String {
+    let quote = |name: &&str| view.names.in_quotes(name);
+    if names.len() <= NAMED {
+        return and_list(&names.iter().map(quote).collect::<Vec<_>>());
+    }
+    let mut words: Vec<String> = names[..NAMED - 1].iter().map(quote).collect();
+    words.push(count(names.len() - words.len(), "other mod"));
+    and_list(&words)
+}
+
+/// The name of a part of the game that `foundation` turns on or off.
+fn part_words(part: &str) -> &str {
+    match part {
+        "ja" => "Jedi Academy",
+        "override" => "the Override folder",
+        "workshop" => "the Steam Workshop items",
+        _ => "a part of the game",
     }
 }
 
-/// A command of a plan as a sentence, with each mod by its title, such as
-/// "Turn off Robes." `title` gives a mod's title from its name.
-pub fn command_sentence(cmd: &Value, title: &dyn Fn(&str) -> String) -> String {
-    let text = |key: &str| cmd.get(key).and_then(Value::as_str).unwrap_or("");
-    let name = || title(text("name"));
+/// The text field `key` of a command, or "" without one.
+fn field<'a>(cmd: &'a Value, key: &str) -> &'a str {
+    cmd.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The texts of the list `key` of a command.
+fn list<'a>(cmd: &'a Value, key: &str) -> Vec<&'a str> {
+    let items = cmd.get(key).and_then(Value::as_array);
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Whether the switch `key` of a command is on.
+fn on(cmd: &Value, key: &str) -> bool {
+    cmd.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn rev(cmd: &Value) -> u64 {
+    cmd.get("rev").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The last part of a path, which names the file or the folder.
+fn file_name(path: &str) -> &str {
+    let path = path.trim_end_matches(['/', '\\']);
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// A command of a plan as a sentence, such as `Turn off "Robes".` Every
+/// text that a mod or an AI wrote stands in quotes. `view` has the names of
+/// the mods and of the profiles.
+pub fn command_sentence(cmd: &Value, view: &View) -> String {
+    let text = |key: &str| field(cmd, key);
+    let quote = |key: &str| quoted(text(key));
+    let mods = |names: &[&str]| mods_words(names, view);
+    let name = || mods(&[text("name")]);
+    let many = || mods(&list(cmd, "mods"));
+    let profile = |key: &str| quoted(view.profile_name(text(key)).unwrap_or(text(key)));
+    let switched = |key: &str| if on(cmd, key) { "on" } else { "off" };
     match text("cmd") {
         "add" => {
-            let path = text("path");
-            let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            match cmd.get("option").and_then(Value::as_str) {
-                Some(option) => format!("Add {file}, {option}."),
-                None => format!("Add {file}."),
-            }
+            let option = match cmd.get("option").and_then(Value::as_str) {
+                Some(option) => format!(" with the install option {}", quoted(option)),
+                None => String::new(),
+            };
+            let off = if on(cmd, "off") { ", turned off" } else { "" };
+            format!("Add {}{option}{off}.", quoted(file_name(text("path"))))
         }
         "enable" => format!("Turn on {}.", name()),
         "disable" => format!("Turn off {}.", name()),
-        "move" => match cmd.get("to") {
-            Some(Value::Object(place)) => match place.iter().next() {
-                Some((side, Value::String(other))) => {
-                    format!("Move {} {side} {}.", name(), title(other))
+        "remove" => format!("Remove {} from the profile.", name()),
+        "pin" => format!("Pin {}.", name()),
+        "unpin" => format!("Unpin {}.", name()),
+        "move" => match cmd.get("to").and_then(Value::as_object) {
+            Some(place) => match place.iter().next() {
+                Some((side, Value::String(other))) if side == "before" => {
+                    format!("Move {} to just above {}.", name(), mods(&[other]))
+                }
+                Some((_, Value::String(other))) => {
+                    format!("Move {} to just below {}.", name(), mods(&[other]))
                 }
                 _ => format!("Move {}.", name()),
             },
-            Some(Value::String(end)) => format!("Move {} to the {end}.", name()),
-            _ => format!("Move {}.", name()),
+            None if text("to") == "top" => format!("Move {} to the top.", name()),
+            None => format!("Move {} to the bottom.", name()),
         },
-        "remove" => format!("Remove {}.", name()),
-        "pin" => format!("Pin {}.", name()),
-        "unpin" => format!("Unpin {}.", name()),
-        "option" => format!("Set {} of {} to {}.", text("key"), name(), text("value")),
-        "prefer" => format!("Use {}'s copy of {}.", name(), text("file")),
-        "keep" => format!(
-            "Keep {} after {}.",
-            title(text("then")),
-            title(text("first"))
+        "option" => format!(
+            "Set the option {} of {} to {}.",
+            quote("key"),
+            name(),
+            quote("value")
         ),
+        "prefer" => format!("Use the copy of {} from {}.", quote("file"), name()),
+        "keep" => format!(
+            "Always keep {} below {}.",
+            mods(&[text("then")]),
+            mods(&[text("first")])
+        ),
+        "ignore" => format!("Ignore the warning {} for {}.", quote("code"), many()),
+        "unignore" => format!("Show the warning {} for {} again.", quote("code"), many()),
+        "foundation" => format!("Turn {} {}.", switched("on"), part_words(text("part"))),
+        "group_new" => format!("Make the group {}.", quote("name")),
+        "group_rename" => format!("Rename the group {} to {}.", quote("name"), quote("to")),
+        "group_remove" => format!("Remove the group {} and keep its mods.", quote("name")),
+        "group_add" => format!("Put {} into the group {}.", many(), quote("name")),
+        "ungroup" if list(cmd, "mods").len() == 1 => format!("Take {} out of its group.", many()),
+        "ungroup" => format!("Take {} out of their groups.", many()),
+        "lock" if on(cmd, "on") => "Lock the profile for a playthrough.".into(),
+        "lock" => "Unlock the profile.".into(),
+        "profile_new" => format!(
+            "Make the profile {} for {}.",
+            quote("name"),
+            crate::adding::game_name(text("game"))
+        ),
+        "profile_copy" => format!("Copy the profile {} as {}.", profile("from"), quote("name")),
+        "profile_use" => format!("Switch to the profile {}.", profile("slug")),
+        "profile_rename" => format!(
+            "Rename the profile {} to {}.",
+            profile("slug"),
+            quote("name")
+        ),
+        "profile_delete" => format!("Delete the profile {}.", profile("slug")),
+        "profile_import" => format!(
+            "Import a profile from the file {}.",
+            quoted(file_name(text("path")))
+        ),
+        "library_delete" => {
+            let id = text("key").split('@').next().unwrap_or_default();
+            format!("Delete {} from the library.", mods(&[id]))
+        }
         "undo" => "Take back the last change.".into(),
         "redo" => "Apply the last undone change again.".into(),
         "restore" => format!(
-            "Put the profiles back as they were at revision {}.",
-            cmd.get("rev").and_then(Value::as_u64).unwrap_or(0)
+            "Put the profiles of both games back as they were at revision {}.",
+            rev(cmd)
         ),
-        other => format!("Run the command {other}."),
+        _ => format!(
+            "Run a command that this launcher does not know: {}.",
+            quote("cmd")
+        ),
     }
 }
 
-/// A command as kjk's command line writes it, such as `disable robes`, for
+/// `text` as one word of kjk's command line. A text that is empty, or that
+/// has a space, a quote or a backslash, goes in quotes.
+fn word(text: &str) -> String {
+    let plain = |c: char| !c.is_whitespace() && c != '"' && c != '\\';
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    let inside = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{inside}\"")
+}
+
+/// A command as kjk's command line takes it, such as `disable robes`, for
 /// the plan's details.
 pub fn command_text(cmd: &Value) -> String {
-    let word = |value: &Value| match value {
-        Value::String(text) => text.clone(),
-        Value::Object(place) => (place.iter())
-            .map(|(side, other)| format!("{side} {}", other.as_str().unwrap_or("")))
-            .collect::<Vec<_>>()
-            .join(" "),
-        other => other.to_string(),
+    let text = |key: &str| field(cmd, key).to_string();
+    // The words that follow the command's own words.
+    let fields = |keys: &[&str]| keys.iter().map(|key| text(key)).collect::<Vec<String>>();
+    let option = |name: &str, key: &str| match cmd.get(key).and_then(Value::as_str) {
+        Some(value) => vec![format!("--{name}"), value.to_string()],
+        None => Vec::new(),
     };
-    let fields: Vec<(&String, &Value)> = cmd
-        .as_object()
-        .map(|fields| fields.iter().filter(|(key, _)| *key != "cmd").collect())
-        .unwrap_or_default();
-    let named = |key: &str| ["name", "path", "slug", "key"].contains(&key);
-    let mut words = vec![cmd.get("cmd").map(word).unwrap_or_default()];
-    words.extend(
-        (fields.iter())
-            .filter(|(key, _)| named(key))
-            .map(|(_, value)| word(value)),
-    );
-    words.extend(
-        (fields.iter())
-            .filter(|(key, _)| !named(key))
-            .map(|(key, value)| format!("--{key} {}", word(value))),
-    );
-    words.join(" ")
+    let mods = || {
+        list(cmd, "mods")
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let kind = text("cmd");
+    let (command, words): (&str, Vec<String>) = match kind.as_str() {
+        "add" => {
+            let off = if on(cmd, "off") {
+                vec!["--off".to_string()]
+            } else {
+                Vec::new()
+            };
+            let words = [
+                fields(&["path"]),
+                option("option", "option"),
+                off,
+                option("at", "at"),
+            ];
+            ("add", words.concat())
+        }
+        "enable" | "disable" | "remove" | "pin" | "unpin" => (kind.as_str(), fields(&["name"])),
+        "move" => {
+            let mut words = fields(&["name"]);
+            match cmd.get("to") {
+                Some(Value::Object(place)) => {
+                    for (side, other) in place {
+                        words.push(side.clone());
+                        words.push(other.as_str().unwrap_or("").to_string());
+                    }
+                }
+                _ => words.push(text("to")),
+            }
+            ("move", words)
+        }
+        "option" => ("option", fields(&["name", "key", "value"])),
+        "prefer" => ("prefer", fields(&["name", "file"])),
+        "keep" => ("keep", vec![text("then"), "after".into(), text("first")]),
+        "ignore" | "unignore" => (kind.as_str(), [fields(&["code"]), mods()].concat()),
+        "foundation" => {
+            let switch = if on(cmd, "on") { "on" } else { "off" };
+            ("foundation", vec![text("part"), switch.into()])
+        }
+        "group_new" => ("group new", fields(&["name"])),
+        "group_rename" => ("group rename", fields(&["name", "to"])),
+        "group_remove" => ("group remove", fields(&["name"])),
+        "group_add" => ("group add", [fields(&["name"]), mods()].concat()),
+        "ungroup" => ("ungroup", mods()),
+        "lock" => (if on(cmd, "on") { "lock" } else { "unlock" }, Vec::new()),
+        "profile_new" => {
+            let words = [
+                fields(&["name"]),
+                option("game", "game"),
+                option("from", "from"),
+            ];
+            ("profile new", words.concat())
+        }
+        "profile_copy" => ("profile copy", fields(&["from", "name"])),
+        "profile_use" => ("profile use", fields(&["slug"])),
+        "profile_rename" => ("profile rename", fields(&["slug", "name"])),
+        "profile_delete" => ("profile delete", fields(&["slug"])),
+        "profile_import" => {
+            let words = [fields(&["path"]), option("name", "name")];
+            ("profile import", words.concat())
+        }
+        "library_delete" => ("library delete", fields(&["key"])),
+        "restore" => ("restore", vec![rev(cmd).to_string()]),
+        // `undo`, `redo`, and a command that this launcher does not know.
+        other => return word(other),
+    };
+    let words: Vec<String> = words.iter().map(|text| word(text)).collect();
+    [vec![command.to_string()], words].concat().join(" ")
+}
+
+/// The plan that the banner over `profile` shows. The plan `shown`, which
+/// the banner shows already, stays while it waits. It also stays when it
+/// expired or went out of date, so that the player reads why they cannot
+/// approve it. Without such a plan, the banner shows the oldest waiting plan
+/// that the player did not put away. A plan for another profile never shows
+/// there. A plan that names no profile shows over every profile.
+pub fn banner_plan(
+    plans: &[Plan],
+    shown: Option<&Plan>,
+    dismissed: &BTreeSet<String>,
+    profile: &str,
+) -> Option<Plan> {
+    let here = |plan: &Plan| {
+        (plan.profile.as_deref()).is_none_or(|for_profile| for_profile == profile)
+            && !dismissed.contains(&plan.plan_id)
+    };
+    let stays = shown.filter(|shown| here(shown)).and_then(|shown| {
+        match plans.iter().find(|plan| plan.plan_id == shown.plan_id) {
+            Some(plan) if plan.waiting() => Some(plan.clone()),
+            Some(plan) if ["stale", "expired"].contains(&plan.status.as_str()) => {
+                Some(plan.clone())
+            }
+            // The player or another program answered the plan.
+            Some(_) => None,
+            // A plan that the service forgot while it waited counts as out
+            // of date.
+            None if shown.waiting() => Some(Plan {
+                status: "stale".into(),
+                ..shown.clone()
+            }),
+            None => Some(shown.clone()),
+        }
+    });
+    stays.or_else(|| {
+        (plans.iter())
+            .find(|plan| plan.waiting() && here(plan))
+            .cloned()
+    })
+}
+
+/// The waiting plans that are for another profile than `profile`.
+pub fn plans_elsewhere<'a>(
+    plans: &'a [Plan],
+    profile: Option<&'a str>,
+) -> impl Iterator<Item = &'a Plan> {
+    (plans.iter()).filter(move |plan| {
+        plan.waiting() && plan.profile.is_some() && plan.profile.as_deref() != profile
+    })
 }
 
 /// The banner's title for a plan, such as "Claude Code wants to make 3
 /// changes".
 pub fn plan_title(plan: &Plan) -> String {
-    let n = plan.commands().len().max(1);
-    if n == 1 {
-        format!("{} wants to make a change", plan.actor)
-    } else {
-        format!("{} wants to make {}", plan.actor, count(n, "change"))
+    let actor = actor_name(&plan.actor);
+    match plan.commands().len() {
+        0 | 1 => format!("{actor} wants to make a change"),
+        n => format!("{actor} wants to make {}", count(n, "change")),
     }
 }
 
-/// What the profile is like after the plan, such as "After these changes,
-/// Restored and fixed is still ready to play. It has 1 warning."
-pub fn plan_outcome(plan: &Plan, profile: &str) -> String {
+/// "1 problem and 2 warnings" for `issues`, or `None` without any. `new`
+/// is a word before each of them, such as "new ".
+fn issues_words(issues: &[Issue], new: &str) -> Option<String> {
+    let problems = issues.iter().filter(|issue| issue.is_problem()).count();
+    counts_words(problems, issues.len() - problems, new)
+}
+
+fn counts_words(problems: usize, warnings: usize, new: &str) -> Option<String> {
+    let words: Vec<String> = [(problems, "problem"), (warnings, "warning")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| count(n, &format!("{new}{word}")))
+        .collect();
+    (!words.is_empty()).then(|| and_list(&words))
+}
+
+/// What the plan does to the profile with the name `profile`: the problems
+/// and warnings that it solves and brings, how the profile is after it, and
+/// how many saves use a mod that the plan takes away.
+pub fn plan_outcome(plan: &Plan, profile: Option<&str>) -> String {
     let these = if plan.commands().len() > 1 {
         "these changes"
     } else {
         "this change"
     };
-    let Some(health) = &plan.predicted.health else {
-        return format!("kjk did not say how {profile} looks after {these}.");
-    };
-    let mut text = if health.cant_start() {
-        format!("After {these}, {profile} cannot start.")
-    } else if health.problems > 0 {
-        format!("After {these}, {profile} starts, and kjk pauses the mods with problems.")
-    } else {
-        format!("After {these}, {profile} is still ready to play.")
-    };
-    let counts: Vec<String> = [(health.problems, "problem"), (health.warnings, "warning")]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, word)| count(n, word))
-        .collect();
-    if !counts.is_empty() {
-        text.push_str(&format!(" It has {}.", counts.join(" and ")));
+    let profile = profile.unwrap_or("the profile");
+    let predicted = &plan.predicted;
+    let mut sentences: Vec<String> = Vec::new();
+    let solves = issues_words(&predicted.issues_solved, "").map(|n| format!("solves {n}"));
+    let brings = issues_words(&predicted.issues_added, "new ").map(|n| format!("brings {n}"));
+    let added = brings.is_some();
+    let does: Vec<String> = solves.into_iter().chain(brings).collect();
+    if !does.is_empty() {
+        sentences.push(format!("This {}.", and_list(&does)));
+    }
+    match &predicted.health {
+        None => sentences.push(format!("kjk did not say how {profile} is after {these}.")),
+        Some(health) => {
+            let counts = health.counts();
+            sentences.push(if health.cant_start() {
+                format!("After {these}, {profile} cannot start.")
+            } else if counts.paused > 0 {
+                let mods = count(counts.paused, "mod");
+                format!("After {these}, {profile} starts, and kjk pauses {mods}.")
+            } else {
+                format!("After {these}, {profile} is ready to play.")
+            });
+            if let Some(left) = counts_words(counts.problems, counts.warnings, "") {
+                let still = if added { "" } else { "still " };
+                sentences.push(format!("It {still}has {left}."));
+            }
+        }
     }
     if plan.reason == "saves_need_mod" {
         let saves = plan.saves_count.unwrap_or(0);
-        text.push_str(&format!(
-            " {} {} a mod that this plan removes.",
+        sentences.push(format!(
+            "{} {} a mod that this plan turns off or removes.",
             count(saves, "save"),
             if saves == 1 { "uses" } else { "use" }
         ));
     }
-    text
+    sentences.join(" ")
 }
 
 #[cfg(test)]

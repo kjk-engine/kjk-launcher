@@ -3,10 +3,12 @@
 //! At 880 pixels of window width and wider it sits beside the list. Below
 //! that it takes the list's place and has a `← Mod list` button.
 
-use super::mods_list::underline_tab;
+use super::mods_list::{fix_button, short, underline_tab};
 use super::*;
 use crate::adding::game_name;
-use crate::service::view::{HistoryLine, Issue, LibraryEntry, Listing, ModRow};
+use crate::mod_list::Layout;
+use crate::service::names::quoted;
+use crate::service::view::{count, HistoryLine, Issue, LibraryEntry, Listing, ModRow};
 use serde_json::json;
 
 /// How wide the right panel is.
@@ -43,6 +45,10 @@ impl InspectorTab {
 /// How many file names a conflict card lists before "And N more.".
 const FILES_SHOWN_IN_CARD: usize = 8;
 
+/// How many conflict cards the inspector shows before "Show more", and how
+/// many more each press of it shows. A large mod can have hundreds.
+const CARDS: usize = 20;
+
 /// What the player did in the inspector, handled after it is drawn.
 enum Act {
     Close,
@@ -54,6 +60,7 @@ enum Act {
     Fix(Vec<String>),
     Select(String),
     OpenFolder(std::path::PathBuf),
+    MoreCards,
 }
 
 /// The kind of a mod as the inspector's header names it.
@@ -77,40 +84,44 @@ pub(super) fn issues_of<'a>(
     (listing.issues.iter()).filter(move |issue| issue.mods.iter().any(|m| m == name))
 }
 
-/// The history lines that touched the mod `name`. A service that names the
-/// mods of each change answers exactly. Otherwise the summary must name
-/// the mod.
+/// The history lines that touched the mod `name`.
 pub(super) fn history_of<'a>(
     history: &'a [HistoryLine],
     name: &'a str,
 ) -> impl Iterator<Item = &'a HistoryLine> {
-    history.iter().filter(move |line| match &line.mods {
-        Some(mods) => mods.iter().any(|m| m == name),
-        None => line
-            .summary()
-            .split([' ', '.', ','])
-            .any(|word| word == name),
-    })
+    (history.iter()).filter(move |line| line.mods.iter().flatten().any(|m| m == name))
 }
 
 impl Ready {
     /// Opens or closes the inspector, and remembers the choice.
     pub(super) fn set_inspector(&mut self, open: bool) {
         self.mods.side = open.then_some(Side::Inspector);
+        self.mods.side_over = open;
         if self.config.mods_inspector != Some(open) {
             self.config.mods_inspector = Some(open);
             self.save();
         }
     }
 
+    /// Opens the panel `side`, in a narrow window over the list.
+    pub(super) fn show_side(&mut self, side: Side) {
+        self.mods.side = Some(side);
+        self.mods.side_over = true;
+    }
+
     /// The right panel beside the list, or in the list's place when the
-    /// window is `narrow`. Returns true when it took the list's place.
-    pub(super) fn mods_side(&mut self, ui: &mut egui::Ui, listing: &Listing, narrow: bool) -> bool {
+    /// window is `narrow`. Returns true when it took the list's place, which
+    /// it does only after the player opened it there.
+    pub(super) fn mods_side(&mut self, ui: &mut egui::Ui, layout: &Layout, narrow: bool) -> bool {
+        // A panel beside the list does not cover it when the window becomes
+        // narrow.
+        self.mods.side_over &= narrow;
         let Some(side) = self.mods.side else {
             return false;
         };
         // In an empty profile the inspector stays closed.
-        if side == Side::Inspector && listing.mods().next().is_none() {
+        let empty = side == Side::Inspector && layout.order.is_empty();
+        if empty || (narrow && !self.mods.side_over) {
             return false;
         }
         let frame = egui::Frame::new().fill(theme::GROUND);
@@ -118,7 +129,7 @@ impl Ready {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height(ui.available_height());
-                self.side_body(ui, side, listing, true);
+                self.side_body(ui, side, layout, true);
             });
             return true;
         }
@@ -134,30 +145,26 @@ impl Ready {
                     rect.y_range(),
                     egui::Stroke::new(theme::HAIRLINE, theme::LINE),
                 );
-                self.side_body(ui, side, listing, false);
+                self.side_body(ui, side, layout, false);
             });
         false
     }
 
-    fn side_body(&mut self, ui: &mut egui::Ui, side: Side, listing: &Listing, back: bool) {
+    fn side_body(&mut self, ui: &mut egui::Ui, side: Side, layout: &Layout, back: bool) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         match side {
-            Side::Inspector => self.inspector(ui, listing, back),
-            Side::Activity => self.activity_panel(ui, listing, back),
+            Side::Inspector => self.inspector(ui, layout, back),
+            Side::Activity => self.activity_panel(ui, &layout.listing, back),
         }
     }
 
     /// The inspector of the selected mod.
-    fn inspector(&mut self, ui: &mut egui::Ui, listing: &Listing, back: bool) {
-        let order = crate::mod_list::order(listing);
-        let selected = self.mods.selection.in_order(&order);
-        let focus = (self.mods.selection.focus())
-            .map(str::to_string)
-            .or_else(|| selected.first().cloned());
-        let row = focus
-            .as_deref()
-            .and_then(|name| listing.find(name))
-            .cloned();
+    fn inspector(&mut self, ui: &mut egui::Ui, layout: &Layout, back: bool) {
+        let listing = &layout.listing;
+        let selected = &self.mods.selection;
+        let focus = (selected.focus().map(str::to_string))
+            .or_else(|| selected.in_order(&layout.order).into_iter().next());
+        let row = focus.and_then(|name| layout.row(&name).cloned());
         let Some(row) = row else {
             if side_header(ui, "Details", "", back) {
                 self.close_side();
@@ -170,7 +177,7 @@ impl Ready {
         let entry =
             (row.library.as_deref()).and_then(|key| self.service.view().entry(key).cloned());
         let mut meta: Vec<String> = Vec::new();
-        meta.extend(entry.as_ref().map(|e| e.version.clone()));
+        meta.extend((entry.as_ref()).and_then(|e| e.version().map(str::to_string)));
         meta.push(kind_words(&row).into());
         if !row.enabled {
             meta.push("Off".into());
@@ -189,6 +196,11 @@ impl Ready {
         let warnings = issues_of(listing, &row.name)
             .filter(|i| !i.is_problem())
             .count();
+        let folder = self.known_folder(&row);
+        if self.mods.cards.0 != row.name {
+            self.mods.cards = (row.name.clone(), CARDS);
+        }
+        let cards = self.mods.cards.1;
         let mut tabs = vec![InspectorTab::Overview];
         if options.len() >= 2 {
             tabs.push(InspectorTab::Options);
@@ -228,10 +240,10 @@ impl Ready {
             .show(ui, |ui| {
                 pad(ui, |ui| match open {
                     InspectorTab::Overview => {
-                        self.overview(ui, listing, &row, entry.as_ref(), &mut acts)
+                        overview(ui, listing, &row, entry.as_ref(), folder, &mut acts)
                     }
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
-                    InspectorTab::Conflicts => conflicts_tab(ui, listing, &row, &mut acts),
+                    InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
                     InspectorTab::Details => self.details(ui, &row, entry.as_ref()),
                 });
             });
@@ -240,90 +252,45 @@ impl Ready {
         }
     }
 
-    fn overview(
-        &self,
-        ui: &mut egui::Ui,
-        listing: &Listing,
-        row: &ModRow,
-        entry: Option<&LibraryEntry>,
-        acts: &mut Vec<Act>,
-    ) {
-        if let Some(entry) = entry {
-            body(
-                ui,
-                format!(
-                    "Has {} in {}.",
-                    crate::service::view::count(entry.files as usize, "file"),
-                    crate::size::size(entry.bytes)
-                ),
-            );
-        }
-        let game = game_name(&listing.game);
-        let mut needs = format!("{game} is installed.");
-        for issue in issues_of(listing, &row.name).filter(|i| i.is_problem()) {
-            needs.push(' ');
-            needs.push_str(&sentence_of(issue.title()));
-        }
-        fact(ui, "Needs", &needs);
-        let source = match entry {
-            Some(entry) => {
-                let added = chrono::DateTime::from_timestamp(entry.added as i64, 0)
-                    .map(|at| at.format("%-d %B %Y").to_string());
-                match (entry.source(), added) {
-                    (Some(source), Some(added)) => format!("{source}. Added on {added}."),
-                    (Some(source), None) => format!("{source}."),
-                    (None, Some(added)) => format!("Added on {added}."),
-                    (None, None) => "kjk does not know where this mod came from.".into(),
-                }
-            }
-            None if row.mine() => "One of your mods in My mods.".into(),
-            None => "kjk does not know where this mod came from.".into(),
-        };
-        fact(ui, "Source", &source);
-        ui.add_space(theme::SPACE_3);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            let words = if row.enabled { "Turn off" } else { "Turn on" };
-            if widgets::compact_button(ui, words).clicked() {
-                acts.push(Act::Switch(!row.enabled));
-            }
-            if widgets::compact_button(ui, "Remove").clicked() {
-                acts.push(Act::Remove);
-            }
-            if let Some(folder) = self.mod_folder(row) {
-                if widgets::compact_button(ui, "Open folder").clicked() {
-                    acts.push(Act::OpenFolder(folder));
-                }
-            }
-        });
+    /// [`Self::mod_folder`] for the mod in the inspector. It looks on the
+    /// disk once for each folder and revision, and not on each frame.
+    fn known_folder(&mut self, row: &ModRow) -> Option<PathBuf> {
+        let path = self.folder_path(row)?;
+        let key = (path.clone(), self.service.view().rev);
+        let exists = *(self.mods.folder).get(key, |(path, _)| path.is_dir());
+        exists.then_some(path)
     }
 
     /// The folder of a mod that the player can open: a mod in My mods, or
-    /// a library mod.
-    pub(super) fn mod_folder(&self, row: &ModRow) -> Option<std::path::PathBuf> {
+    /// a library mod. It looks on the disk, so call it when the player does
+    /// something and not on each frame.
+    pub(super) fn mod_folder(&self, row: &ModRow) -> Option<PathBuf> {
+        self.folder_path(row).filter(|path| path.is_dir())
+    }
+
+    /// Where the folder of a mod is, by the service's word.
+    fn folder_path(&self, row: &ModRow) -> Option<PathBuf> {
         let path = row
             .untrusted_metadata
             .get("path")
             .and_then(serde_json::Value::as_str)?;
-        let path = std::path::PathBuf::from(path);
-        let full = if path.is_absolute() {
+        let path = PathBuf::from(path);
+        Some(if path.is_absolute() {
             path
         } else {
             self.service.hello()?.root.join("profiles").join(path)
-        };
-        full.is_dir().then_some(full)
+        })
     }
 
     fn details(&self, ui: &mut egui::Ui, row: &ModRow, entry: Option<&LibraryEntry>) {
         let files = match entry {
             Some(entry) => format!(
-                "{} in all. kjk keeps them in the library as {}.",
-                crate::service::view::count(entry.files as usize, "file"),
-                entry.key()
+                "{} in all. kjk keeps them in the library.",
+                count(entry.files as usize, "file")
             ),
             None => "kjk reads this mod from its own folder.".into(),
         };
-        fact(ui, "Files", &files);
+        fact(ui, "Files", &[files]);
         let history = &self.service.view().history;
         let lines: Vec<&HistoryLine> = history_of(history, &row.name).take(12).collect();
         section_label(ui, "History");
@@ -331,7 +298,7 @@ impl Ready {
             widgets::muted(ui, "No change in the recent history names this mod.");
         }
         for line in lines {
-            super::activity_panel::log_line(ui, line, false);
+            super::activity_panel::log_line(ui, line, false, &[]);
         }
     }
 
@@ -340,8 +307,8 @@ impl Ready {
         match act {
             Act::Close => self.close_side(),
             Act::Tab(tab) => self.mods.tab = tab,
-            Act::Switch(on) => self.switch_names(listing, vec![name], on),
-            Act::Remove => self.remove_names(vec![name]),
+            Act::Switch(on) => self.switch_mods(listing, vec![name], on),
+            Act::Remove => self.remove_mods(vec![name]),
             Act::Option(value) => {
                 let command =
                     json!({ "cmd": "option", "name": name, "key": "namespace", "value": value });
@@ -370,19 +337,72 @@ impl Ready {
                 self.mods.scroll_to = Some(other);
             }
             Act::OpenFolder(folder) => crate::launch::open_folder(&folder),
+            Act::MoreCards => self.mods.cards.1 += CARDS,
         }
     }
 
-    /// Closes the right panel. The inspector remembers that it is closed.
+    /// Closes the right panel. Beside the list, the inspector remembers that
+    /// it is closed. Over the list, closing only brings the list back. The
+    /// marks of Review go with the panel.
     pub(super) fn close_side(&mut self) {
+        self.mods.reviewing = None;
+        let over = std::mem::take(&mut self.mods.side_over);
         match self.mods.side {
-            Some(Side::Inspector) => self.set_inspector(false),
+            Some(Side::Inspector) if !over => self.set_inspector(false),
             _ => {
                 let inspector = self.config.mods_inspector.unwrap_or(true);
                 self.mods.side = inspector.then_some(Side::Inspector);
             }
         }
     }
+}
+
+/// What the mod is, what it needs and where it came from, then its buttons.
+fn overview(
+    ui: &mut egui::Ui,
+    listing: &Listing,
+    row: &ModRow,
+    entry: Option<&LibraryEntry>,
+    folder: Option<PathBuf>,
+    acts: &mut Vec<Act>,
+) {
+    if let Some(entry) = entry {
+        let files = count(entry.files as usize, "file");
+        let size = crate::size::size(entry.bytes);
+        fact(ui, "Size", &[format!("{files}, {size}")]);
+    }
+    let mut needs = vec![format!("{} is installed.", game_name(&listing.game))];
+    let problems = issues_of(listing, &row.name).filter(|issue| issue.is_problem());
+    needs.extend(problems.map(|issue| sentence_of(issue.title())));
+    fact(ui, "Needs", &needs);
+    let unknown = "kjk does not know where this mod came from.";
+    let source = match entry.map(LibraryEntry::source) {
+        Some(Some(source)) => quoted(source),
+        None if row.mine() => "This is one of your mods in My mods.".into(),
+        _ => unknown.into(),
+    };
+    fact(ui, "Source", &[source]);
+    let added = (entry.filter(|entry| entry.added > 0))
+        .and_then(|entry| chrono::DateTime::from_timestamp(entry.added as i64, 0));
+    if let Some(added) = added {
+        fact(ui, "Added", &[added.format("%-d %B %Y").to_string()]);
+    }
+    ui.add_space(theme::SPACE_3);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+        let words = if row.enabled { "Turn off" } else { "Turn on" };
+        if widgets::compact_button(ui, words).clicked() {
+            acts.push(Act::Switch(!row.enabled));
+        }
+        if widgets::compact_button(ui, "Remove").clicked() {
+            acts.push(Act::Remove);
+        }
+        if let Some(folder) = folder {
+            if widgets::compact_button(ui, "Open folder").clicked() {
+                acts.push(Act::OpenFolder(folder));
+            }
+        }
+    });
 }
 
 fn options_tab(
@@ -397,7 +417,8 @@ fn options_tab(
     section_label(ui, "Install option");
     for (i, option) in options.iter().enumerate() {
         let on = chosen.as_deref().map_or(i == 0, |c| c == option.name);
-        if radio(ui, &option.name, option.description.as_deref(), on, i == 0).clicked() && !on {
+        let about = option.description.as_deref();
+        if radio(ui, i, &option.name, about, on, i == 0).clicked() && !on {
             acts.push(Act::Option(option.name.clone()));
         }
     }
@@ -408,10 +429,15 @@ fn options_tab(
     );
 }
 
-fn conflicts_tab(ui: &mut egui::Ui, listing: &Listing, row: &ModRow, acts: &mut Vec<Act>) {
-    let order = crate::mod_list::order(listing);
-    let place = |name: &str| order.iter().position(|n| n == name);
-    let issues: Vec<&Issue> = issues_of(listing, &row.name).collect();
+/// A card for each issue that names the mod, `cards` of them at first.
+fn conflicts_tab(
+    ui: &mut egui::Ui,
+    layout: &Layout,
+    row: &ModRow,
+    cards: usize,
+    acts: &mut Vec<Act>,
+) {
+    let issues: Vec<&Issue> = issues_of(&layout.listing, &row.name).collect();
     if issues.is_empty() {
         widgets::muted(
             ui,
@@ -419,27 +445,7 @@ fn conflicts_tab(ui: &mut egui::Ui, listing: &Listing, row: &ModRow, acts: &mut 
         );
         return;
     }
-    let title = |name: &str| {
-        listing
-            .find(name)
-            .map_or(name.to_string(), |r| r.title().to_string())
-    };
-    for issue in issues {
-        let files = issue.files();
-        let file_count = issue.file_count();
-        let single_file = (file_count == 1).then(|| files.first().copied()).flatten();
-        let head = match (single_file, file_count) {
-            (Some(file), _) => file.to_string(),
-            (None, n) if n > 1 => crate::service::view::count(n, "file"),
-            _ => issue.title().to_string(),
-        };
-        let winner = (issue.mods.iter())
-            .filter(|m| place(m).is_some())
-            .max_by_key(|m| place(m))
-            .cloned();
-        let other = issue.mods.iter().find(|m| **m != row.name).cloned();
-        let loses = winner.as_deref().is_some_and(|w| w != row.name);
-        let can_prefer = loses && issue.replaces();
+    for issue in issues.iter().take(cards) {
         egui::Frame::new()
             .fill(theme::SURFACE)
             .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
@@ -447,120 +453,118 @@ fn conflicts_tab(ui: &mut egui::Ui, listing: &Listing, row: &ModRow, acts: &mut 
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = theme::SPACE_1;
-                ui.horizontal(|ui| {
-                    let style = if single_file.is_some() {
-                        Text::Mono
-                    } else {
-                        Text::Body
-                    };
-                    ui.add(egui::Label::new(widgets::text(head, style, theme::INK)).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(widgets::text(&issue.code, Text::Mono, theme::INK_FAINT));
-                    });
-                });
-                if file_count > 0 {
-                    ui.add(
-                        egui::Label::new(widgets::text(issue.title(), Text::Label, theme::INK))
-                            .wrap(),
-                    );
-                }
-                if let Some(body) = issue.body() {
-                    ui.add(
-                        egui::Label::new(widgets::text(body, Text::Label, theme::INK_MUTED)).wrap(),
-                    );
-                } else if let (Some(winner), true) = (&winner, issue.replaces()) {
-                    ui.add(
-                        egui::Label::new(widgets::text(
-                            format!("kjk uses {}'s file.", title(winner)),
-                            Text::Label,
-                            theme::INK_MUTED,
-                        ))
-                        .wrap(),
-                    );
-                }
-                if file_count > 1 && !files.is_empty() {
-                    ui.add_space(theme::SPACE_1);
-                    for file in files.iter().take(FILES_SHOWN_IN_CARD) {
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if can_prefer {
-                                        let hover =
-                                            format!("Use {}'s copy of {file}.", row.title());
-                                        if widgets::text_button(ui, "Use mine")
-                                            .on_hover_text(hover)
-                                            .clicked()
-                                        {
-                                            acts.push(Act::Prefer((*file).to_string()));
-                                        }
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(widgets::text(
-                                                    *file,
-                                                    Text::Mono,
-                                                    theme::INK_MUTED,
-                                                ))
-                                                .truncate(),
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                        });
-                    }
-                    if file_count > FILES_SHOWN_IN_CARD {
-                        ui.label(widgets::text(
-                            format!("And {} more.", file_count - FILES_SHOWN_IN_CARD),
-                            Text::Label,
-                            theme::INK_FAINT,
-                        ));
-                    }
-                }
-                if let Some(path) = issue.path() {
-                    ui.add(
-                        egui::Label::new(widgets::text(path, Text::Mono, theme::INK_FAINT)).wrap(),
-                    );
-                }
-                if let Some(error) = issue.error() {
-                    ui.add(
-                        egui::Label::new(widgets::text(error, Text::Mono, theme::INK_FAINT)).wrap(),
-                    );
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                    if let (Some(file), true) = (single_file, can_prefer) {
-                        let words = format!("Use {}'s file", row.title());
-                        if widgets::compact_button(ui, &words).clicked() {
-                            acts.push(Act::Prefer(file.to_string()));
-                        }
-                    }
-                    for fix in &issue.fixes {
-                        let single_prefer = single_file.is_some()
-                            && can_prefer
-                            && fix.commands.len() == 1
-                            && fix.commands[0].starts_with("prefer ");
-                        if single_prefer {
-                            continue;
-                        }
-                        if widgets::compact_button(ui, &fix.label).clicked() {
-                            acts.push(Act::Fix(fix.commands.clone()));
-                        }
-                    }
-                    if let Some(other) = &other {
-                        if listing.find(other).is_some()
-                            && widgets::text_button(ui, &format!("Show {}", title(other))).clicked()
-                        {
-                            acts.push(Act::Select(other.clone()));
-                        }
-                    }
-                });
+                conflict_card(ui, layout, row, issue, acts);
             });
         ui.add_space(theme::SPACE_2);
     }
+    let hidden = issues.len().saturating_sub(cards);
+    if hidden > 0 {
+        let words = format!("Show {}", count(hidden.min(CARDS), "more conflict"));
+        if widgets::compact_button(ui, &words).clicked() {
+            acts.push(Act::MoreCards);
+        }
+    }
+}
+
+fn conflict_card(
+    ui: &mut egui::Ui,
+    layout: &Layout,
+    row: &ModRow,
+    issue: &Issue,
+    acts: &mut Vec<Act>,
+) {
+    let files = issue.files();
+    let file_count = issue.file_count();
+    let single_file = (file_count == 1).then(|| files.first().copied()).flatten();
+    let (head, style) = match (single_file, file_count) {
+        (Some(file), _) => (file.to_string(), Text::Mono),
+        (None, n) if n > 1 => (count(n, "file"), Text::Body),
+        _ => (issue.title().to_string(), Text::Body),
+    };
+    let can_prefer = layout.can_prefer(issue, &row.name);
+    // The code stands at the right end, and the title wraps in the room that
+    // the code leaves.
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+        let code = widgets::width(ui, &issue.code, Text::Mono) + theme::SPACE_2;
+        let room = egui::vec2((ui.available_width() - code).max(0.0), 0.0);
+        ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(room.x);
+            widgets::wrapped(ui, head, style, theme::INK);
+        });
+        ui.label(widgets::text(&issue.code, Text::Mono, theme::INK_FAINT));
+    });
+    if file_count > 0 {
+        widgets::wrapped(ui, issue.title(), Text::Label, theme::INK);
+    }
+    if let Some(body) = issue.body() {
+        widgets::wrapped(ui, body, Text::Label, theme::INK_MUTED);
+    } else if let Some(winner) = layout.winner(issue).filter(|_| issue.replaces()) {
+        let words = format!("kjk uses the file of {}.", quoted(layout.title(winner)));
+        widgets::wrapped(ui, words, Text::Label, theme::INK_MUTED);
+    }
+    if file_count > 1 && !files.is_empty() {
+        ui.add_space(theme::SPACE_1);
+        for file in files.iter().take(FILES_SHOWN_IN_CARD) {
+            if file_line(ui, file, can_prefer) {
+                acts.push(Act::Prefer((*file).to_string()));
+            }
+        }
+        if file_count > FILES_SHOWN_IN_CARD {
+            let more = format!("And {} more.", file_count - FILES_SHOWN_IN_CARD);
+            ui.label(widgets::text(more, Text::Label, theme::INK_FAINT));
+        }
+    }
+    let prefer = single_file.filter(|_| can_prefer);
+    let fixes: Vec<_> = (issue.fixes.iter())
+        // The button for the one file does the same as this fix.
+        .filter(|fix| {
+            !(prefer.is_some() && fix.commands.len() == 1 && fix.commands[0].starts_with("prefer "))
+        })
+        .collect();
+    let other = (issue.mods.iter()).find(|m| **m != row.name && layout.row(m).is_some());
+    if prefer.is_none() && fixes.is_empty() && other.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_1);
+        if let Some(file) = prefer {
+            if widgets::compact_button(ui, "Use this mod's file").clicked() {
+                acts.push(Act::Prefer(file.to_string()));
+            }
+        }
+        for fix in fixes {
+            if fix_button(ui, &fix.label).clicked() {
+                acts.push(Act::Fix(fix.commands.clone()));
+            }
+        }
+        if let Some(other) = other {
+            let words = short(&format!("Show {}", quoted(layout.title(other))));
+            if widgets::text_button(ui, &words).clicked() {
+                acts.push(Act::Select(other.clone()));
+            }
+        }
+    });
+}
+
+/// A file of a conflict, with a button that makes kjk use this mod's copy
+/// when `can_prefer`. Returns true when the player pressed it.
+fn file_line(ui: &mut egui::Ui, file: &str, can_prefer: bool) -> bool {
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if can_prefer {
+                pressed = widgets::text_button(ui, "Use mine")
+                    .on_hover_text("kjk uses this mod's copy of the file.")
+                    .clicked();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let words = widgets::text(file, Text::Mono, theme::INK_MUTED);
+                ui.add(egui::Label::new(words).truncate());
+            });
+        });
+    });
+    pressed
 }
 
 /// The panel's header: a title in the heading style, a meta line, and
@@ -579,7 +583,7 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
             if back {
-                closed |= widgets::ghost_button(ui, "← Mod list", None).clicked();
+                closed |= back_button(ui);
                 ui.add_space(theme::SPACE_2);
             }
             ui.horizontal(|ui| {
@@ -605,6 +609,16 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
     closed
 }
 
+/// The `← Mod list` button. Its words start where the text below it starts,
+/// and its fill under the pointer reaches further to the left.
+pub(super) fn back_button(ui: &mut egui::Ui) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(-theme::SPACE_2);
+        widgets::ghost_button(ui, "← Mod list", None).clicked()
+    })
+    .inner
+}
+
 /// The panel's room: 12 pixels above and below, 16 at each side.
 pub(super) fn pad(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
@@ -619,12 +633,15 @@ pub(super) fn pad(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-/// A fact: a hairline above, a label in `INK_FAINT` and its sentence.
-pub(super) fn fact(ui: &mut egui::Ui, label: &str, words: &str) {
+/// A fact: a hairline above, a label in `INK_FAINT`, and its sentences, each
+/// one on a line of its own.
+pub(super) fn fact(ui: &mut egui::Ui, label: &str, lines: &[String]) {
     widgets::hairline(ui);
     ui.add_space(6.0);
     ui.label(widgets::text(label, Text::Label, theme::INK_FAINT));
-    body(ui, words);
+    for line in lines {
+        body(ui, line);
+    }
     ui.add_space(6.0);
 }
 
@@ -650,43 +667,49 @@ fn sentence_of(text: &str) -> String {
     }
 }
 
-/// A radio row: a 14-pixel circle, the option's name, `Recommended` after
-/// the first one, and its description below in `INK_FAINT`.
+/// The rings of a radio row: how wide each one is on the outside.
+const RING: f32 = 14.0;
+
+/// A radio row: a ring, the option's name, `Recommended` after the first
+/// one, and its description below in `INK_FAINT`. Long names continue on a
+/// new line. `id` tells this row apart from the other radio rows of the
+/// page, because two options can have the same name.
 pub(super) fn radio(
     ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
     name: &str,
     description: Option<&str>,
     on: bool,
     recommended: bool,
 ) -> egui::Response {
     let response = ui
-        .horizontal(|ui| {
+        .horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            let (circle, _) = ui.allocate_exact_size(egui::vec2(14.0, 20.0), egui::Sense::hover());
-            let middle = circle.center();
-            let painter = ui.painter();
-            if on {
-                painter.circle_stroke(middle, 5.0, egui::Stroke::new(4.0, theme::INK));
+            let (circle, _) = ui.allocate_exact_size(egui::vec2(RING, 20.0), egui::Sense::hover());
+            let (width, color) = if on {
+                (4.0, theme::INK)
             } else {
-                painter.circle_stroke(
-                    middle,
-                    6.5,
-                    egui::Stroke::new(theme::HAIRLINE, theme::CONTROL_BORDER),
-                );
-            }
-            ui.vertical(|ui| {
+                (theme::HAIRLINE, theme::CONTROL_BORDER)
+            };
+            ui.painter().circle_stroke(
+                circle.center(),
+                (RING - width) / 2.0,
+                egui::Stroke::new(width, color),
+            );
+            let room = egui::vec2(ui.available_width(), 0.0);
+            ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(room.x);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
-                    ui.label(widgets::text(name, Text::Body, theme::INK));
-                    if recommended {
-                        ui.label(widgets::text("Recommended", Text::Label, theme::INK_MUTED));
-                    }
-                });
+                let mut job = egui::text::LayoutJob::default();
+                let format = |style, color| egui::TextFormat::simple(theme::font(style), color);
+                job.append(name, 0.0, format(Text::Body, theme::INK));
+                if recommended {
+                    let muted = format(Text::Label, theme::INK_MUTED);
+                    job.append("Recommended", theme::SPACE_2, muted);
+                }
+                ui.add(egui::Label::new(job).wrap());
                 if let Some(description) = description.filter(|d| !d.trim().is_empty()) {
-                    ui.add(
-                        egui::Label::new(widgets::text(description, Text::Label, theme::INK_FAINT))
-                            .wrap(),
-                    );
+                    widgets::wrapped(ui, description, Text::Label, theme::INK_FAINT);
                 }
             });
         })
@@ -694,11 +717,12 @@ pub(super) fn radio(
     let response = ui
         .interact(
             response.rect,
-            ui.scope_id().with(("radio", name)),
+            ui.scope_id().with(("radio", id)),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     widgets::focus_outline(ui, &response);
+    widgets::name(&response, name);
     ui.add_space(theme::SPACE_1);
     response
 }

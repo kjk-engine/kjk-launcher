@@ -6,10 +6,11 @@
 //! draws what this module decides, and the tests check the decisions
 //! without a window.
 
-use crate::service::view::{Change, Group, Listing, ModRow, PERSON};
+use crate::service::view::{Change, Group, Issue, Listing, ModRow, PERSON};
 use eframe::egui::{Key, Modifiers};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a row flashes after another program changed it.
@@ -77,16 +78,18 @@ impl Filter {
         self.tab != Tab::All || self.only.is_some() || !self.search.trim().is_empty()
     }
 
-    /// Whether the list shows `row`, which has the issues in `marks`.
-    pub fn keeps(&self, row: &ModRow, marks: Option<&Marks>) -> bool {
-        let flagged = row.paused.is_some() || marks.is_some_and(Marks::flagged);
+    /// The test that says whether the list shows a mod, from its row and
+    /// its marks.
+    fn test(&self) -> impl Fn(&ModRow, Option<&Marks>) -> bool + '_ {
         let search = self.search.trim().to_lowercase();
-        (self.tab == Tab::All || flagged)
-            && self.only.is_none_or(|only| only.keeps(row))
-            && (search.is_empty()
-                || row.name.to_lowercase().contains(&search)
-                || row.title().to_lowercase().contains(&search)
-                || self.file_matches.contains(&row.name))
+        move |row, marks| {
+            (self.tab == Tab::All || flagged(row, marks))
+                && self.only.is_none_or(|only| only.keeps(row))
+                && (search.is_empty()
+                    || row.name.to_lowercase().contains(&search)
+                    || row.title().to_lowercase().contains(&search)
+                    || self.file_matches.contains(&row.name))
+        }
     }
 }
 
@@ -107,6 +110,11 @@ impl Marks {
     pub fn flagged(&self) -> bool {
         self.problems + self.warnings > 0
     }
+}
+
+/// Whether the mod of `row` belongs under the tab Issues.
+fn flagged(row: &ModRow, marks: Option<&Marks>) -> bool {
+    row.paused.is_some() || marks.is_some_and(Marks::flagged)
 }
 
 /// The marks of every mod that an issue names. Services with
@@ -286,7 +294,9 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
         .filter(|(_, row)| !row.foundation())
         .collect();
     out.total = mods.len();
-    let group_of = |row: &ModRow| listing.group_of(&row.name).map(str::to_string);
+    let groups = listing.group_names();
+    let group_of = |row: &ModRow| groups.get(row.name.as_str()).copied();
+    let keeps = shape.filter.test();
     let mut at = 0;
     while at < mods.len() {
         let group = group_of(mods[at].1);
@@ -294,14 +304,14 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
             .iter()
             .take_while(|(_, row)| group_of(row) == group)
             .count();
-        let header = group.clone().or_else(|| {
+        let header = group.or_else(|| {
             let after_group = at > 0 && listing.groups.as_ref().is_some_and(|g| !g.is_empty());
-            after_group.then(|| NO_GROUP.to_string())
+            after_group.then_some(NO_GROUP)
         });
         let kept: Vec<(usize, usize)> = (at..at + run)
             .filter(|i| {
                 let (_, row) = mods[*i];
-                shape.filter.keeps(row, shape.marks.get(&row.name))
+                keeps(row, shape.marks.get(&row.name))
             })
             .map(|i| (mods[i].0, i + 1))
             .collect();
@@ -309,9 +319,9 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
         let mut folded = false;
         if let Some(key) = header {
             if !(filtering && kept.is_empty()) {
-                folded = !filtering && shape.folded.contains(&key);
+                folded = !filtering && shape.folded.contains(key);
                 out.lines.push(Line::Group {
-                    key,
+                    key: key.to_string(),
                     first: at,
                     count: run,
                     shown: kept.len(),
@@ -328,6 +338,111 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
         at += run;
     }
     out
+}
+
+/// Everything that the window draws the list from. The window works it out
+/// once for each list, filter and fold, and not again for each frame,
+/// because a profile can have thousands of mods.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub listing: Arc<Listing>,
+    pub filter: Filter,
+    folded: BTreeSet<String>,
+    setup_open: bool,
+    pub marks: HashMap<String, Marks>,
+    pub lines: Lines,
+    /// The mods' names in load order.
+    pub order: Vec<String>,
+    /// How many mods the tab Issues shows without another filter.
+    pub flagged: usize,
+    /// The issues in the order of [`alert_order`].
+    pub alerts: Vec<usize>,
+    /// The keys of the library mods that the profile uses.
+    pub library: HashSet<String>,
+    /// Where each mod is in `listing.mods`.
+    place: HashMap<String, usize>,
+}
+
+impl Layout {
+    pub fn new(
+        listing: Arc<Listing>,
+        filter: &Filter,
+        folded: &BTreeSet<String>,
+        setup_open: bool,
+    ) -> Layout {
+        let marks = marks(&listing);
+        let shape = Shape {
+            filter,
+            folded,
+            setup_open,
+            marks: &marks,
+        };
+        Layout {
+            lines: lines(&listing, shape),
+            order: order(&listing),
+            flagged: (listing.mods())
+                .filter(|row| flagged(row, marks.get(&row.name)))
+                .count(),
+            alerts: alert_order(&listing),
+            library: (listing.mods.iter())
+                .filter_map(|row| row.library.clone())
+                .collect(),
+            place: (listing.mods.iter().enumerate())
+                .map(|(at, row)| (row.name.clone(), at))
+                .collect(),
+            filter: filter.clone(),
+            folded: folded.clone(),
+            setup_open,
+            marks,
+            listing,
+        }
+    }
+
+    /// Whether this layout still shows `listing` with the same filter and
+    /// the same folds. Two lists are the same only when they are one list
+    /// in memory, so the test does not read the mods.
+    pub fn fits(
+        &self,
+        listing: &Arc<Listing>,
+        filter: &Filter,
+        folded: &BTreeSet<String>,
+        setup_open: bool,
+    ) -> bool {
+        Arc::ptr_eq(&self.listing, listing)
+            && self.setup_open == setup_open
+            && self.filter == *filter
+            && self.folded == *folded
+    }
+
+    /// The row of the mod `name`.
+    pub fn row(&self, name: &str) -> Option<&ModRow> {
+        self.listing.mods.get(*self.place.get(name)?)
+    }
+
+    /// The mod whose files kjk uses in `issue`: the one that loads last.
+    pub fn winner<'a>(&self, issue: &'a Issue) -> Option<&'a str> {
+        (issue.mods.iter())
+            .filter_map(|name| Some((self.place.get(name)?, name.as_str())))
+            .max()
+            .map(|(_, name)| name)
+    }
+
+    /// Whether the player can make kjk use the files of the mod `name` in
+    /// `issue`. That works only when another mod replaces whole files, and
+    /// only when kjk can hide a file of that mod. It cannot hide the files
+    /// of a `.kjkmod`.
+    pub fn can_prefer(&self, issue: &Issue, name: &str) -> bool {
+        let winner = self.winner(issue).filter(|winner| *winner != name);
+        ["M202", "M208"].contains(&issue.code.as_str())
+            && (winner.and_then(|winner| self.row(winner)))
+                .is_some_and(|row| ["mod_folder", "tsl_patch"].contains(&row.kind.as_str()))
+    }
+
+    /// The title of the mod `name`, or `name` when the list does not have
+    /// the mod.
+    pub fn title<'a>(&'a self, name: &'a str) -> &'a str {
+        self.row(name).map_or(name, ModRow::title)
+    }
 }
 
 /// The words of a group header: its name, or "No group".
@@ -454,17 +569,21 @@ pub fn each(cmd: &str, names: &[String]) -> Vec<Value> {
 /// Whether turning the mods `names` on or off turns them on: it does when
 /// one of them is off.
 pub fn turns_on(listing: &Listing, names: &[String]) -> bool {
-    names
-        .iter()
-        .any(|name| listing.find(name).is_some_and(|row| !row.enabled))
+    let names = name_set(names);
+    (listing.mods.iter()).any(|row| !row.enabled && names.contains(row.name.as_str()))
 }
 
-/// The commands that turn the mods `names` on or off. A mod that already
-/// is in that state gets no command.
+fn name_set(names: &[String]) -> HashSet<&str> {
+    names.iter().map(String::as_str).collect()
+}
+
+/// The commands that turn the mods `names` on or off, in load order. A mod
+/// that already is in that state gets no command.
 pub fn switch_commands(listing: &Listing, names: &[String], on: bool) -> Vec<Value> {
-    let changing: Vec<String> = (names.iter())
-        .filter(|name| listing.find(name).is_some_and(|row| row.enabled != on))
-        .cloned()
+    let names = name_set(names);
+    let changing: Vec<String> = (listing.mods.iter())
+        .filter(|row| row.enabled != on && names.contains(row.name.as_str()))
+        .map(|row| row.name.clone())
         .collect();
     each(if on { "enable" } else { "disable" }, &changing)
 }
@@ -472,12 +591,11 @@ pub fn switch_commands(listing: &Listing, names: &[String], on: bool) -> Vec<Val
 /// Sets each of `names` on or off in `listing`, as the window shows the
 /// change before the service answers.
 pub fn set_enabled(listing: &mut Listing, names: &[String], on: bool) {
-    for row in listing
-        .mods
-        .iter_mut()
-        .filter(|row| names.contains(&row.name))
-    {
-        row.enabled = on;
+    let names = name_set(names);
+    for row in &mut listing.mods {
+        if names.contains(row.name.as_str()) {
+            row.enabled = on;
+        }
     }
 }
 
@@ -487,7 +605,9 @@ pub fn set_enabled(listing: &mut Listing, names: &[String], on: bool) {
 /// group lists its mods in load order.
 pub fn put_in_group(listing: &mut Listing, group: &str, names: &[String]) {
     take_out_of_groups(listing, names);
-    let order = order(listing);
+    let place: HashMap<&str, usize> = (listing.mods.iter().enumerate())
+        .map(|(at, row)| (row.name.as_str(), at))
+        .collect();
     let groups = listing.groups.get_or_insert_with(Vec::new);
     let index = match groups.iter().position(|g| g.name == group) {
         Some(index) => index,
@@ -501,13 +621,14 @@ pub fn put_in_group(listing: &mut Listing, group: &str, names: &[String]) {
     };
     let mods = &mut groups[index].mods;
     mods.extend(names.iter().cloned());
-    mods.sort_by_key(|name| order.iter().position(|n| n == name));
+    mods.sort_by_key(|name| place.get(name.as_str()).copied());
 }
 
 /// Takes the mods `names` out of their groups.
 pub fn take_out_of_groups(listing: &mut Listing, names: &[String]) {
+    let names = name_set(names);
     for group in listing.groups.iter_mut().flatten() {
-        group.mods.retain(|name| !names.contains(name));
+        group.mods.retain(|name| !names.contains(name.as_str()));
     }
 }
 
@@ -629,12 +750,10 @@ impl Selection {
 
     /// Forgets the mods that `listing` no longer has.
     pub fn retain(&mut self, listing: &Listing) {
-        self.names.retain(|name| listing.find(name).is_some());
+        let listed: HashSet<&str> = listing.mods.iter().map(|row| row.name.as_str()).collect();
+        self.names.retain(|name| listed.contains(name.as_str()));
         for slot in [&mut self.anchor, &mut self.focus] {
-            if slot
-                .as_deref()
-                .is_some_and(|name| listing.find(name).is_none())
-            {
+            if (slot.as_deref()).is_some_and(|name| !listed.contains(name)) {
                 *slot = None;
             }
         }
@@ -693,6 +812,24 @@ pub fn key_action(key: Key, modifiers: Modifiers) -> Option<KeyAction> {
     }
 }
 
+/// What Escape closes on Mods while no menu and no dialog is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topmost {
+    AlertCard,
+    Side,
+    Selection,
+}
+
+/// The topmost of the open things, which is all that one press of Escape
+/// closes: the alert card, then the side panel, then the selection.
+pub fn escape_closes(alert_card: bool, side: bool) -> Topmost {
+    match (alert_card, side) {
+        (true, _) => Topmost::AlertCard,
+        (false, true) => Topmost::Side,
+        (false, false) => Topmost::Selection,
+    }
+}
+
 /// How strong a row's flash is `elapsed` after it started: full for 1.5
 /// seconds, then fading to nothing at 2 seconds.
 pub fn flash_strength(elapsed: Duration) -> f32 {
@@ -710,42 +847,44 @@ pub fn flash_strength(elapsed: Duration) -> f32 {
 /// new, mods whose state changed, and mods that moved. A mod moved when it
 /// is not part of the longest sequence of mods that kept their order.
 pub fn changed(old: &Listing, new: &Listing) -> Vec<String> {
-    let kept = kept_order(&order(old), &order(new));
+    let before: HashMap<&str, (usize, &ModRow)> = (old.mods().enumerate())
+        .map(|(at, row)| (row.name.as_str(), (at, row)))
+        .collect();
+    let places: Vec<usize> = new
+        .mods()
+        .filter_map(|row| before.get(row.name.as_str()).map(|(at, _)| *at))
+        .collect();
+    let kept = rising(&places);
     new.mods()
-        .filter(|row| match old.find(&row.name) {
+        .filter(|row| match before.get(row.name.as_str()) {
             None => true,
-            Some(before) => before != *row || !kept.contains(&row.name),
+            Some((at, before)) => before != row || !kept.contains(at),
         })
         .map(|row| row.name.clone())
         .collect()
 }
 
-/// The longest sequence of names that `old` and `new` both have in the
-/// same order.
-fn kept_order(old: &[String], new: &[String]) -> BTreeSet<String> {
-    let (n, m) = (old.len(), new.len());
-    let mut table = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            table[i][j] = if old[i] == new[j] {
-                table[i + 1][j + 1] + 1
-            } else {
-                table[i + 1][j].max(table[i][j + 1])
-            };
+/// The longest rising sequence in `places`, in which each place occurs
+/// once. It takes time in proportion to the number of places times its
+/// logarithm, so that a list of thousands of mods takes no noticeable time.
+fn rising(places: &[usize]) -> HashSet<usize> {
+    // `ends[n]` is the position in `places` where the rising sequence of
+    // length `n + 1` with the smallest last place ends.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::with_capacity(places.len());
+    for (at, place) in places.iter().enumerate() {
+        let length = ends.partition_point(|end| places[*end] < *place);
+        previous.push(length.checked_sub(1).map(|shorter| ends[shorter]));
+        match ends.get_mut(length) {
+            Some(end) => *end = at,
+            None => ends.push(at),
         }
     }
-    let mut kept = BTreeSet::new();
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if old[i] == new[j] {
-            kept.insert(old[i].clone());
-            i += 1;
-            j += 1;
-        } else if table[i + 1][j] >= table[i][j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
+    let mut kept = HashSet::new();
+    let mut next = ends.last().copied();
+    while let Some(at) = next {
+        kept.insert(places[at]);
+        next = previous[at];
     }
     kept
 }
@@ -778,6 +917,7 @@ pub fn flashed_mods(
     new: &Listing,
 ) -> Vec<String> {
     let mut touched = Vec::new();
+    let mut seen = HashSet::new();
     for change in changes {
         if change.rev <= from || change.rev > to || change.actor == PERSON {
             continue;
@@ -786,7 +926,7 @@ pub fn flashed_mods(
             continue;
         }
         for name in &change.mods {
-            if !touched.contains(name) {
+            if seen.insert(name) {
                 touched.push(name.clone());
             }
         }
