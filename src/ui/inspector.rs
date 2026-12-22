@@ -265,9 +265,10 @@ impl Ready {
 
     /// The folder of a mod that the player can open: a mod in My mods, or
     /// a library mod. It looks on the disk once for each folder and revision,
-    /// and not on each frame.
+    /// and not on each frame. gamescope shows no file manager, so there the
+    /// player can open no folder.
     pub(super) fn mod_folder(&mut self, row: &ModRow) -> Option<PathBuf> {
-        let path = self.folder_path(row)?;
+        let path = self.folder_path(row).filter(|_| !self.gamescope)?;
         let key = (path.clone(), self.service.view().rev);
         let exists = *(self.mods.folder).get(key, |(path, _)| path.is_dir());
         exists.then_some(path)

@@ -130,9 +130,10 @@ impl PathFor {
 
 impl Ready {
     /// Whether the player types every path in the launcher's own dialog: in
-    /// Couch Mode and with `KJK_LAUNCHER_TYPE_PATHS=1`.
+    /// Couch Mode, under gamescope, which shows no dialog of the system, and
+    /// with `KJK_LAUNCHER_TYPE_PATHS=1`.
     pub(super) fn types_paths(&self) -> bool {
-        self.couch || folders::type_paths()
+        self.couch || self.gamescope || folders::type_paths()
     }
 
     /// Asks for a path in the system's dialog and goes on with it. When the

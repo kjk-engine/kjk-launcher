@@ -1611,8 +1611,11 @@ impl Ready {
                     ui.set_width(MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     picked = match &menu.of {
-                        MenuOf::Item(id) => item_menu_items(ui, &frame.layout.listing, id)
-                            .map(|action| MenuAction::Item(id.clone(), action)),
+                        MenuOf::Item(id) => {
+                            let page = !self.gamescope;
+                            item_menu_items(ui, &frame.layout.listing, id, page)
+                                .map(|action| MenuAction::Item(id.clone(), action))
+                        }
                         MenuOf::Row { folder, .. } => {
                             self.row_menu_items(ui, frame, folder.as_deref())
                         }

@@ -465,11 +465,12 @@ impl Ready {
 }
 
 /// The items of the menu of the Steam Workshop item `id`, and which one the
-/// player picked.
+/// player picked. The item's page on Steam is there only with `page`.
 pub(super) fn item_menu_items(
     ui: &mut egui::Ui,
     listing: &Listing,
     id: &str,
+    page: bool,
 ) -> Option<ItemAction> {
     let items = game_setup::items(listing);
     let at = items.iter().position(|item| item.id == id)?;
@@ -491,9 +492,11 @@ pub(super) fn item_menu_items(
             picked = Some(action);
         }
     }
-    menu_line(ui);
-    if menu_item(ui, "Open Steam page", "", false, true).clicked() {
-        picked = Some(ItemAction::Page);
+    if page {
+        menu_line(ui);
+        if menu_item(ui, "Open Steam page", "", false, true).clicked() {
+            picked = Some(ItemAction::Page);
+        }
     }
     picked
 }

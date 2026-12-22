@@ -240,7 +240,7 @@ impl Ready {
             missing_words(folders, profiles.iter().any(|profile| profile.mods > 0))
         });
         let (mut open, mut asked) = (false, None);
-        let typed = self.types_paths();
+        let (typed, gamescope) = (self.types_paths(), self.gamescope);
         widgets::row(
             ui,
             |ui| {
@@ -258,10 +258,12 @@ impl Ready {
                     shown.response.on_disabled_hover_text(why);
                     asked = shown.inner;
                 }
-                open = ui
-                    .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
-                    .inner
-                    .clicked();
+                if !gamescope {
+                    open = ui
+                        .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
+                        .inner
+                        .clicked();
+                }
             },
         );
         if let Some(progress) = self.service.progress_of(Query::Folders).filter(|_| moving) {
@@ -382,19 +384,20 @@ impl Ready {
             *self.looked.editor.get((dir, self.visit), look)
         });
         let mut open = false;
+        let gamescope = self.gamescope;
         widgets::hairline(ui);
         widgets::row(
             ui,
             |ui| {
-                let words = if editor {
-                    "Edit party, items and story flags in your saves."
-                } else {
-                    "The selected version of kjk has no save editor."
+                let words = match editor {
+                    true if gamescope => "The save editor has a window of its own, which Steam Deck Game Mode does not show. Open the editor in Desktop Mode.",
+                    true => "Edit party, items and story flags in your saves.",
+                    false => "The selected version of kjk has no save editor.",
                 };
                 widgets::muted(ui, words);
             },
             |ui| {
-                if editor {
+                if editor && !gamescope {
                     open = widgets::compact_button(ui, "Open editor").clicked();
                 }
             },
