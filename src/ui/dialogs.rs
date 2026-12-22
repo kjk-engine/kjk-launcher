@@ -246,57 +246,6 @@ impl Ready {
         }
         self.refresh();
     }
-
-    /// The dialog for a typed folder path: for a system without a folder
-    /// dialog, such as the Steam Deck's Gaming Mode, and always in Couch Mode.
-    pub(super) fn typed_window(&mut self, ctx: &egui::Context) {
-        let pad_ui = self.show_pad_ui();
-        let Some(typed) = &mut self.typed else { return };
-        let (mut submit, mut cancel) = (false, false);
-        let escape = dialog(ctx, &typed.folder_for.title(), |ui, first| {
-            let field = egui::TextEdit::singleline(&mut typed.text)
-                .font(theme::font(Text::Mono))
-                .desired_width(f32::INFINITY);
-            let field = widgets::add_text_edit(ui, field);
-            if first {
-                field.request_focus();
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if pad_ui {
-                widgets::muted(
-                    ui,
-                    "Type or paste the folder's full path. Press X (or STEAM + X) for the on-screen keyboard, or Down to reach the buttons.",
-                );
-            } else {
-                widgets::muted(ui, "Type or paste the folder's full path.");
-            }
-            if let Some(problem) = &typed.problem {
-                ui.label(widgets::text(problem, Text::Body, theme::ERROR));
-            }
-            ui.add_space(theme::SPACE_3);
-            ui.horizontal(|ui| {
-                submit |= widgets::primary_button(ui, "Use this folder").clicked();
-                cancel = widgets::secondary_button(ui, "Cancel").clicked();
-            });
-        });
-        if cancel || escape {
-            self.typed = None;
-            return;
-        }
-        if !submit {
-            return;
-        }
-        match folders::typed_folder(&typed.text, dirs::home_dir().as_deref()) {
-            Ok(folder) => {
-                let folder_for = typed.folder_for;
-                self.typed = None;
-                self.folder_chosen(ctx, folder_for, folder);
-            }
-            Err(why) => typed.problem = Some(why),
-        }
-    }
 }
 
 impl Ready {

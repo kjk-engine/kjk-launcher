@@ -324,7 +324,7 @@ impl Ready {
             "Choose folder"
         };
         let checking = self.folder_check.as_ref().map(|check| check.game);
-        let (mut pick, mut typed) = (false, false);
+        let mut asked = None;
         let couch = self.couch;
         widgets::row(
             ui,
@@ -345,7 +345,7 @@ impl Ready {
                 }
             },
             |ui| {
-                (pick, typed) = folder_buttons(ui, label, checking.is_none(), couch);
+                asked = folder_buttons(ui, label, checking.is_none(), couch).inner;
                 ui.add_space(theme::SPACE_4);
                 if checking == Some(game) {
                     ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
@@ -355,18 +355,8 @@ impl Ready {
                 }
             },
         );
-        if pick {
-            self.choose_game_folder(ui.ctx(), game);
-        }
-        if typed {
-            self.type_folder(FolderFor::Game(game));
-        }
-    }
-
-    /// Asks for a game's folder.
-    pub(super) fn choose_game_folder(&mut self, ctx: &egui::Context, game: Game) {
-        if let Some(folder) = self.ask_folder(FolderFor::Game(game)) {
-            self.game_folder_chosen(ctx, game, folder);
+        if let Some(ask) = asked {
+            self.ask_folder(ui.ctx(), PathFor::Game(game), ask);
         }
     }
 
@@ -680,7 +670,7 @@ impl Ready {
                     })
                     .inner;
                 if choose.clicked() {
-                    self.choose_game_folder(ctx, Game::Ja);
+                    self.choose_path(ctx, PathFor::Game(Game::Ja));
                 }
                 if widgets::secondary_button(ui, "Dismiss").clicked() {
                     self.config.ja_notice_dismissed = true;

@@ -57,10 +57,10 @@ pub(super) struct ModsView {
     /// Whether the alert card is open, and which issue it shows.
     pub(super) alert_open: bool,
     alert_page: usize,
-    /// Whether a menu of a button was open when the frame began. egui closes
-    /// it on Escape before the list reads the keys, and that key press must
-    /// not close anything else.
-    popup_open: bool,
+    /// Whether a menu of a button was open when the frame began, except for
+    /// the version menu. egui closes it on Escape before the list reads the
+    /// keys, and that key press must not close anything else.
+    pub(super) popup_open: bool,
     drag: Option<Drag>,
     menu: Option<Menu>,
     /// The open profile dialog.
@@ -82,6 +82,8 @@ pub(super) struct ModsView {
     pub(super) focus_search: bool,
     /// A mod whose row the list scrolls into view.
     pub(super) scroll_to: Option<String>,
+    /// The mod whose row has the focus of a controller.
+    pad_row: Option<String>,
     /// The list's scroll offset and height on the last frame.
     scrolled: (f32, f32),
     /// The top of the list's first line on the last frame, on the screen.
@@ -248,11 +250,10 @@ pub(super) enum RowEvent {
     Item(String, ItemAction),
     ItemMenu(ItemMenu),
     ItemDrag(String),
-    /// Asks for the folder of a missing Jedi Academy. `typed` asks for a
-    /// typed path.
-    AcademyFolder {
-        typed: bool,
-    },
+    /// Asks for the folder of a missing Jedi Academy.
+    AcademyFolder(paths::Ask),
+    /// The row has the focus of a controller.
+    Focused(String),
     AddMod,
 }
 
@@ -362,7 +363,6 @@ impl Ready {
     /// The Mods tab while the service answers: the header, then the list.
     pub(super) fn mods_view(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        self.mods.popup_open = egui::Popup::is_any_open(ui.ctx());
         self.mods_header(ui);
         let Some(listing) = self.service.view().listing.clone() else {
             self.mods_without_list(ui);
@@ -568,7 +568,7 @@ impl Ready {
     fn filter_menu(&mut self, ui: &mut egui::Ui) {
         let response = menu_button(ui, "Filter", theme::INK_FAINT);
         widgets::menu(&response).width(MENU_WIDTH).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+            widgets::start_menu(ui);
             for only in list::Only::ALL {
                 let on = self.mods.filter.only == Some(only);
                 if menu_item(ui, only.label(), "", on, true).clicked() {
@@ -676,7 +676,7 @@ impl Ready {
         // kjk has no command that finds a missing Jedi Academy, so the card
         // adds the button for its folder to the service's fixes.
         let folder = waits && game_setup::academy_missing(listing);
-        let (mut pick, mut typed) = (false, false);
+        let mut asked = None;
         let mut fix = None;
         let mut keep = None;
         let mut ignore = None;
@@ -726,7 +726,7 @@ impl Ready {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_2;
                     if folder {
                         let idle = self.folder_check.is_none();
-                        (pick, typed) = folder_buttons(ui, "Choose folder", idle, self.couch);
+                        asked = folder_buttons(ui, "Choose folder", idle, self.couch).inner;
                     }
                     for each in fixes {
                         if fix_button(ui, &each.label).clicked() {
@@ -736,7 +736,7 @@ impl Ready {
                     if !keeps.is_empty() || can_ignore {
                         let more = menu_button(ui, "More", theme::INK);
                         widgets::menu(&more).width(MENU_WIDTH).show(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                            widgets::start_menu(ui);
                             if let Some(each) = keeps.first() {
                                 if menu_item(ui, "Keep order", "", false, true).clicked() {
                                     keep = Some(each.commands.clone());
@@ -756,8 +756,8 @@ impl Ready {
                 });
             });
         });
-        if pick || typed {
-            self.choose_academy(&ui.ctx().clone(), typed);
+        if let Some(ask) = asked {
+            self.ask_folder(ui.ctx(), PathFor::Game(Game::Ja), ask);
         } else if let Some(lines) = fix.or(keep) {
             self.do_fix(lines);
         } else if let Some(command) = ignore {
@@ -866,6 +866,7 @@ impl Ready {
             self.drop_line(ui, frame);
         });
         self.mods.scrolled = (output.state.clamped_offset().y, output.inner_rect.height());
+        self.keep_focus(ui.ctx(), output.inner_rect);
         events
     }
 
@@ -891,7 +892,15 @@ impl Ready {
             self.drop_area(ui, &mut events);
         });
         self.mods.scrolled = (output.state.clamped_offset().y, output.inner_rect.height());
+        self.keep_focus(ui.ctx(), output.inner_rect);
         events
+    }
+
+    /// With a controller, the focus stays on a row that the player sees.
+    fn keep_focus(&self, ctx: &egui::Context, view: egui::Rect) {
+        if self.show_pad_ui() {
+            self.nav.keep_in_view(ctx, view);
+        }
     }
 
     /// The box of a profile without mods where the player can drop files.
@@ -932,7 +941,14 @@ impl Ready {
         events: &mut Vec<RowEvent>,
     ) {
         let line = &frame.layout.lines.lines[at];
-        let id = ui.scope_id().with(("mod line", at));
+        // A row of a mod keeps its focus when the mod moves in the list.
+        let id = match line {
+            Line::Mod { index, .. } => {
+                let name = &frame.layout.listing.mods[*index].name;
+                ui.scope_id().with(("mod", name))
+            }
+            _ => ui.scope_id().with(("mod line", at)),
+        };
         match line {
             Line::Setup => self.setup_line(ui, rect, id, frame, events),
             Line::Part(part) => self.part_line(ui, rect, id, frame, *part, events),
@@ -964,7 +980,15 @@ impl Ready {
         let name = row.name.as_str();
         // kjk loads no file of a mod that waits for Jedi Academy.
         let waits = game_setup::waits(listing, row);
-        let response = ui.interact(rect, id, egui::Sense::CLICK | egui::Sense::DRAG);
+        // With a controller each row can have the focus. With the mouse and
+        // the keyboard it cannot, because the arrow keys move the selection.
+        let pad = self.show_pad_ui();
+        let sense = if pad {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::CLICK | egui::Sense::DRAG
+        };
+        let response = ui.interact(rect, id, sense);
         widgets::name_check(&response, row.enabled, row.title());
         let hovered = response.hovered() && self.mods.drag.is_none();
         let pointer = response.hover_pos();
@@ -1093,6 +1117,12 @@ impl Ready {
                 .unwrap_or(rect.left_bottom());
             events.push(RowEvent::Menu(name.to_string(), at));
         }
+        if pad {
+            widgets::focus_outline(ui, &response);
+            if nav::is_focused(ui, &response) {
+                events.push(RowEvent::Focused(name.to_string()));
+            }
+        }
     }
 
     /// The replacement counters of a row, such as `▲2 ▼1`, ending at
@@ -1157,8 +1187,16 @@ impl Ready {
     /// Handles what the player did on the rows.
     fn row_events(&mut self, ctx: &egui::Context, frame: &Shown, events: Vec<RowEvent>) {
         let listing = &frame.layout.listing;
+        let mut focused = None;
         for event in events {
             match event {
+                // The row that a controller moved to is selected.
+                RowEvent::Focused(name) => {
+                    if self.mods.pad_row.as_ref() != Some(&name) {
+                        self.mods.selection.click(&name);
+                    }
+                    focused = Some(name);
+                }
                 RowEvent::Click(name, modifiers) => {
                     let selection = &mut self.mods.selection;
                     if modifiers.shift {
@@ -1215,7 +1253,7 @@ impl Ready {
                     }
                 }
                 RowEvent::Setup => self.mods.setup_open = !self.mods.setup_open,
-                RowEvent::AddMod => self.choose_files(),
+                RowEvent::AddMod => self.choose_path(ctx, PathFor::ModFiles),
                 RowEvent::Part(part, on) => self.switch_part(part, on),
                 RowEvent::Items => self.mods.items_open = !self.mods.items_open,
                 RowEvent::Item(id, action) => self.item_action(ctx, listing, &id, action),
@@ -1227,9 +1265,12 @@ impl Ready {
                         before: None,
                     });
                 }
-                RowEvent::AcademyFolder { typed } => self.choose_academy(ctx, typed),
+                RowEvent::AcademyFolder(ask) => {
+                    self.ask_folder(ctx, PathFor::Game(Game::Ja), ask);
+                }
             }
         }
+        self.mods.pad_row = focused;
     }
 
     /// Turns the mods `names` on or off as one revision.
@@ -1238,6 +1279,35 @@ impl Ready {
         self.edit_commands(commands, move |listing| {
             list::set_enabled(listing, &names, on)
         });
+    }
+
+    /// The selected mods, and whether Y on a controller turns them on.
+    /// `None` when Y does nothing: something else has the keys, or neither
+    /// the list nor the panel of the selected mod is on screen.
+    pub(super) fn pad_switch(&self, ctx: &egui::Context) -> Option<(Vec<String>, bool)> {
+        let view = self.service.view();
+        let listing = view.listing.as_ref()?;
+        let ready = view.loaded && self.service.is_ready() && self.current().is_some();
+        let side = (self.mods.side).filter(|_| self.mods.side_over);
+        let hidden = side.is_some_and(|side| side != inspector::Side::Inspector);
+        let typing = ctx
+            .memory(|m| m.focused())
+            .is_some_and(|id| self.nav.is_text_edit(id));
+        let shown = self.tab == Tab::Mods && ready && self.mods.pane.is_none() && !hidden;
+        if !shown || typing || self.keys_taken() {
+            return None;
+        }
+        let names = self.mods.selection.in_order(&self.mods.layout.order);
+        let on = list::turns_on(listing, &names);
+        (!names.is_empty()).then_some((names, on))
+    }
+
+    /// Turns the selected mods on or off when the player pressed Y.
+    pub(super) fn switch_selected(&mut self, ctx: &egui::Context) {
+        let switch = self.pad_switch(ctx);
+        if let (Some((names, on)), Some(listing)) = (switch, self.service.view().listing.clone()) {
+            self.switch_mods(&listing, names, on);
+        }
     }
 
     /// Pins or unpins the mods `names` as one revision.
@@ -1294,7 +1364,7 @@ impl Ready {
             || self.adding.is_some()
     }
 
-    /// Whether something over the Mods tab takes the keys: a dialog, a
+    /// Whether something over the open tab takes the keys: a dialog, a
     /// right-click menu or the menu of a button.
     pub(super) fn keys_taken(&self) -> bool {
         self.dialog_over() || self.mods.menu.is_some() || self.mods.popup_open
@@ -1976,6 +2046,15 @@ fn list_area() -> egui::ScrollArea {
     egui::ScrollArea::vertical()
         .id_salt("mod list")
         .auto_shrink([false, false])
+}
+
+/// What Y on a controller does to the selected mods, for the hint line.
+pub(super) fn switch_words(mods: usize, on: bool) -> String {
+    let turn = if on { "Turn on" } else { "Turn off" };
+    match mods {
+        1 => format!("{turn} mod"),
+        _ => format!("{turn} {}", count(mods, "mod")),
+    }
 }
 
 /// The id of the search field.

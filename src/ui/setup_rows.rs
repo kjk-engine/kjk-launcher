@@ -267,21 +267,10 @@ impl Ready {
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(layout), |ui| {
             folder_buttons(ui, "Choose folder", idle, self.couch)
         });
-        let (pick, typed) = shown.inner;
-        if pick || typed {
-            events.push(RowEvent::AcademyFolder { typed });
+        if let Some(ask) = shown.inner.inner {
+            events.push(RowEvent::AcademyFolder(ask));
         }
         shown.response.rect.left()
-    }
-
-    /// Asks for the folder of Jedi Academy, as Setup on Play does. `typed`
-    /// asks for a typed path.
-    pub(super) fn choose_academy(&mut self, ctx: &egui::Context, typed: bool) {
-        if typed {
-            self.type_folder(FolderFor::Game(Game::Ja));
-        } else {
-            self.choose_game_folder(ctx, Game::Ja);
-        }
     }
 
     /// The Steam Workshop item at `index`: its check box, its title, a note

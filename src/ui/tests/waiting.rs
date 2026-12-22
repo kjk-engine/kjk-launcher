@@ -65,7 +65,7 @@ fn a_switch_that_touches_no_mod_shows_no_notice() {
     window.click("Game setup");
     window.click("Override folder");
     window.sent(r#""part":"override""#);
-    window.wait_until("the answer", |window| !window.ready().service.editing());
+    window.answered();
     assert!(!window.shows("Turned off"), "{:#?}", window.words());
 }
 
@@ -78,8 +78,7 @@ fn the_card_asks_for_the_folder_of_a_missing_jedi_academy() {
     assert!(!window.shows("Turn on Jedi Academy"));
     window.ready().couch = true;
     window.click("Choose folder");
-    let typed = window.ready().typed.as_ref().map(|typed| typed.folder_for);
-    assert!(typed == Some(FolderFor::Game(Game::Ja)));
+    assert_eq!(window.typed_for(), Some(PathFor::Game(Game::Ja)));
 }
 
 #[test]

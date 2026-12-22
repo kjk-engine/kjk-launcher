@@ -58,8 +58,7 @@ fn jedi_academy_turns_off_and_on_at_once_and_in_the_service() {
         window.sent(&format!(
             r#"{{"cmd":"foundation","on":{state},"part":"ja"}}"#
         ));
-        window.wait_until("the answer", |window| !window.ready().service.editing());
-        run_for(&mut window.harness, QUIET);
+        window.answered();
         assert!(window.shows(summary) && window.shows(line));
     }
 }
@@ -101,8 +100,7 @@ fn a_missing_jedi_academy_asks_for_its_folder() {
     // launcher's own one, as Couch Mode does.
     window.ready().couch = true;
     window.click("Choose folder");
-    let typed = window.ready().typed.as_ref().map(|typed| typed.folder_for);
-    assert!(typed == Some(FolderFor::Game(Game::Ja)));
+    assert_eq!(window.typed_for(), Some(PathFor::Game(Game::Ja)));
     window.click("Cancel");
     window.ready().couch = false;
     // kjk refuses the folder, and Mods says why.
@@ -143,8 +141,7 @@ fn a_workshop_item_moves_with_its_menu() {
         window.click(pick);
         assert_eq!(item_rows(&window), expected, "{item} {pick}");
         window.sent(&format!(r#""to":{to}}}"#));
-        window.wait_until("the answer", |window| !window.ready().service.editing());
-        run_for(&mut window.harness, QUIET);
+        window.answered();
         assert_eq!(item_rows(&window), expected, "{item} {pick}, answered");
     }
     // The first item cannot go further up.

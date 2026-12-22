@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// How long a check may take before it is stopped.
-#[cfg(not(test))]
-pub const TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-pub const TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a check may take before it is stopped. The tests wait for this
+/// time to pass, so they use a shorter one.
+pub const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 10 });
 
 /// What `program` printed when it ran with `args` and exited with success.
 /// `None` when it could not start, failed, or ran longer than `TIMEOUT`.

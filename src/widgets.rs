@@ -37,6 +37,13 @@ pub fn menu(button: &egui::Response) -> egui::Popup<'_> {
         .gap(theme::SPACE_1)
 }
 
+/// Starts the content of a menu. The rows of a menu touch, and a controller
+/// stays in the menu while it is open.
+pub fn start_menu(ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    crate::ui::nav::set_active_layer(ui.ctx(), ui.layer_id());
+}
+
 /// A search field, `width` wide and `COMPACT` high, with a clear button
 /// while it has words. It takes the keyboard when `focus` is true.
 pub fn search_field(

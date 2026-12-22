@@ -17,6 +17,7 @@ pub mod nav;
 #[cfg(test)]
 mod offscreen;
 mod panes;
+mod paths;
 mod play;
 mod settings;
 mod setup_rows;
@@ -48,6 +49,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+
+use paths::{folder_buttons, PathFor, TypedPath};
 
 /// Opens the window. `steam` carries the reason when `--play` could not
 /// start kjk at once. `cli_couch` is an explicit `--couch` or `--desktop`
@@ -230,28 +233,6 @@ enum Notice {
     },
 }
 
-/// What a folder is being chosen for.
-#[derive(Clone, Copy, PartialEq)]
-enum FolderFor {
-    Game(Game),
-    InstallDir,
-    KjkFolder,
-    /// The library of the mods.
-    Library,
-}
-
-impl FolderFor {
-    /// The title of the folder dialog and of the dialog for a typed path.
-    fn title(self) -> String {
-        match self {
-            FolderFor::Game(game) => format!("Choose the {} folder", game.name()),
-            FolderFor::InstallDir => "Choose the folder for kjk's versions".into(),
-            FolderFor::KjkFolder => "Choose the new place for the kjk folder".into(),
-            FolderFor::Library => "Choose the new library folder".into(),
-        }
-    }
-}
-
 /// The open dialog that adds a build of the player's own.
 struct AddBuild {
     /// The path of the program, as chosen or typed.
@@ -297,19 +278,6 @@ impl AddBuild {
         self.problem = None;
     }
 }
-
-/// The open dialog for a typed folder path.
-struct TypedPath {
-    folder_for: FolderFor,
-    text: String,
-    /// Why the typed path cannot be used.
-    problem: Option<String>,
-}
-
-/// A system folder dialog that closes faster than this opened nothing: no
-/// dialog program is there, as in the Steam Deck's Gaming Mode. Nobody
-/// presses Cancel this fast.
-const NO_DIALOG: Duration = Duration::from_millis(300);
 
 /// A game folder kjk is checking on a background thread.
 struct FolderCheck {
@@ -593,11 +561,8 @@ impl App {
                     close_version_menu: false,
                     kjk_running: false,
                 };
-                ready.typed = shot::typed_open().map(|text| TypedPath {
-                    folder_for: FolderFor::KjkFolder,
-                    text,
-                    problem: None,
-                });
+                ready.typed =
+                    shot::typed_open().map(|text| TypedPath::new(PathFor::KjkFolder, text));
                 ready.refresh();
                 ready.notice = steam_sentence
                     .map(Notice::Warn)
@@ -938,7 +903,7 @@ impl Ready {
             self.nav.reset_column();
         }
 
-        let mut incoming: Vec<(PadKind, PadAction)> = Vec::new();
+        let mut incoming: Vec<PadAction> = Vec::new();
         let mut saw_pad_activity: Option<PadKind> = None;
 
         // 1. Hardware poller events (subject to soft focus gate & stale drop).
@@ -952,7 +917,7 @@ impl Ready {
                     PollerMsg::Action { at, kind, action } => {
                         if !gate_blocked && now.saturating_duration_since(at) <= STALE_EVENT_AGE {
                             saw_pad_activity = Some(kind);
-                            incoming.push((kind, action));
+                            incoming.push(action);
                         }
                     }
                     PollerMsg::Scroll { at, kind, velocity } => {
@@ -981,23 +946,35 @@ impl Ready {
             }
             for action in actions {
                 saw_pad_activity = Some(script_kind);
-                incoming.push((script_kind, action));
+                incoming.push(action);
             }
         }
 
         if let Some(kind) = saw_pad_activity {
-            if matches!(self.input_mode, InputMode::Pointer) {
-                // Clear stale hover highlights and tooltips from the resting pointer.
-                raw.events.push(egui::Event::PointerGone);
-            }
-            self.input_mode = InputMode::Pad(kind);
-            self.focus_start = false;
+            self.take_pad_actions(kind, incoming, raw);
         }
+    }
+
+    /// Switches to the controller `kind`. Its A and B buttons become keys in
+    /// `raw` where egui has to see them. Every other action waits for
+    /// `handle_pad_actions`.
+    fn take_pad_actions(
+        &mut self,
+        kind: PadKind,
+        actions: Vec<PadAction>,
+        raw: &mut egui::RawInput,
+    ) {
+        if matches!(self.input_mode, InputMode::Pointer) {
+            // Clear stale hover highlights and tooltips from the resting pointer.
+            raw.events.push(egui::Event::PointerGone);
+        }
+        self.input_mode = InputMode::Pad(kind);
+        self.focus_start = false;
 
         // B closes what Escape closes: a dialog, or a menu of the Mods tab.
         let modal_open = self.keys_taken();
 
-        for (_kind, action) in incoming {
+        for action in actions {
             match action {
                 PadAction::Confirm => {
                     inject_key(raw, egui::Key::Enter);
@@ -1012,63 +989,6 @@ impl Ready {
                     self.pending_pad_actions.push(other);
                 }
             }
-        }
-    }
-
-    /// Asks for a folder in the system's folder dialog. In Couch Mode or when
-    /// `KJK_LAUNCHER_TYPE_PATHS=1` is set (or when the OS dialog closes too
-    /// fast to have opened), opens the launcher's typed-path dialog instead.
-    fn ask_folder(&mut self, folder_for: FolderFor) -> Option<PathBuf> {
-        if !self.couch && !folders::type_paths() {
-            let start = match folder_for {
-                FolderFor::InstallDir => Some(self.paths.versions.clone()),
-                FolderFor::KjkFolder => self
-                    .paths
-                    .kjk_data
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                    .map(std::path::Path::to_path_buf),
-                FolderFor::Game(_) | FolderFor::Library => None,
-            };
-            let mut dialog = rfd::FileDialog::new().set_title(folder_for.title());
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            let opened = std::time::Instant::now();
-            let picked = dialog.pick_folder();
-            self.drain_stale_pad();
-            if picked.is_some() || opened.elapsed() >= NO_DIALOG {
-                return picked;
-            }
-        }
-        self.type_folder(folder_for);
-        None
-    }
-
-    /// Opens the launcher's dialog for a typed folder path.
-    fn type_folder(&mut self, folder_for: FolderFor) {
-        self.typed = Some(TypedPath {
-            folder_for,
-            text: String::new(),
-            problem: None,
-        });
-    }
-
-    /// Goes on with a folder the player picked or typed, with the same
-    /// checks for both.
-    fn folder_chosen(&mut self, ctx: &egui::Context, folder_for: FolderFor, folder: PathBuf) {
-        match folder_for {
-            FolderFor::Game(game) => self.game_folder_chosen(ctx, game, folder),
-            FolderFor::InstallDir => self.install_dir_chosen(folder),
-            FolderFor::KjkFolder => self.kjk_folder_chosen(folder),
-            FolderFor::Library => self.move_library_to(folder, false),
-        }
-    }
-
-    /// Asks for a new place for kjk's folder, and asks to move it there.
-    fn pick_kjk_folder(&mut self) {
-        if let Some(to) = self.ask_folder(FolderFor::KjkFolder) {
-            self.kjk_folder_chosen(to);
         }
     }
 
@@ -1175,12 +1095,6 @@ impl Ready {
                 self.mods.folders.forget_move();
             }
             Err(e) => self.notice = Some(Notice::Error(e)),
-        }
-    }
-
-    fn pick_install_dir(&mut self) {
-        if let Some(dir) = self.ask_folder(FolderFor::InstallDir) {
-            self.install_dir_chosen(dir);
         }
     }
 
@@ -1334,6 +1248,7 @@ impl Ready {
                 )
             })
         });
+        self.mods.popup_open = egui::Popup::is_any_open(ctx) && !self.was_version_menu_open;
         // An open dialog takes the focus instead.
         let dialog = self.dialog_over();
         if pressed || dialog {
@@ -1487,7 +1402,7 @@ impl Ready {
     /// Dispatches high-level controller actions queued during `raw_input_hook`.
     fn handle_pad_actions(&mut self, ctx: &egui::Context, dialog: bool) {
         let actions = std::mem::take(&mut self.pending_pad_actions);
-        let overlay = dialog || self.was_version_menu_open;
+        let overlay = self.keys_taken() || self.was_version_menu_open;
         for action in actions {
             match action {
                 PadAction::PrevTab if !overlay => {
@@ -1509,11 +1424,13 @@ impl Ready {
                         ctx.request_repaint();
                     }
                 }
-                PadAction::VersionMenu
-                    if !dialog && self.tab == Tab::Play && self.current().is_some() =>
-                {
-                    self.toggle_version_menu = true;
-                }
+                PadAction::ActionY => match self.tab {
+                    Tab::Play if !dialog && self.current().is_some() => {
+                        self.toggle_version_menu = true;
+                    }
+                    Tab::Mods => self.switch_selected(ctx),
+                    _ => {}
+                },
                 PadAction::Keyboard => {
                     let focused = ctx.memory(|m| m.focused());
                     if focused.is_some_and(|id| self.nav.is_text_edit(id)) {
@@ -1568,8 +1485,16 @@ impl Ready {
                 }
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            } else if self.keys_taken() {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
             } else {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                if let Some((names, on)) = self.pad_switch(ui.ctx()) {
+                    let words = mods_list::switch_words(names.len(), on);
+                    glyphs::hint(ui, kind, glyphs::Glyph::ActionY, &words);
+                }
                 glyphs::hint(ui, kind, glyphs::Glyph::Back, "Play");
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
@@ -1844,7 +1769,7 @@ impl Ready {
         let folder = self.paths.versions.display().to_string();
         let idle = self.job.is_none();
         let couch = self.couch;
-        let (mut pick, mut typed) = (false, false);
+        let mut asked = None;
         widgets::row(
             ui,
             |ui| {
@@ -1852,14 +1777,11 @@ impl Ready {
                 widgets::wrapped_mono(ui, &folder, theme::INK_MUTED);
             },
             |ui| {
-                (pick, typed) = folder_buttons(ui, "Change", idle, couch);
+                asked = folder_buttons(ui, "Change", idle, couch).inner;
             },
         );
-        if pick {
-            self.pick_install_dir();
-        }
-        if typed {
-            self.type_folder(FolderFor::InstallDir);
+        if let Some(ask) = asked {
+            self.ask_folder(ui.ctx(), PathFor::InstallDir, ask);
         }
     }
 }
@@ -1884,19 +1806,4 @@ fn inject_key(raw: &mut egui::RawInput, key: egui::Key) {
             modifiers: egui::Modifiers::NONE,
         });
     }
-}
-
-/// A button that opens the system's folder dialog and, on Linux outside Couch
-/// Mode, a "Type a path" text button beside it. In Couch Mode the main button
-/// already opens the typed-path dialog directly. Call it in a right-to-left
-/// layout.
-fn folder_buttons(ui: &mut egui::Ui, label: &str, enabled: bool, couch: bool) -> (bool, bool) {
-    ui.add_enabled_ui(enabled, |ui| {
-        let pick = widgets::compact_button(ui, label).clicked();
-        let typed = !couch
-            && cfg!(target_os = "linux")
-            && widgets::text_button(ui, "Type a path").clicked();
-        (pick, typed)
-    })
-    .inner
 }

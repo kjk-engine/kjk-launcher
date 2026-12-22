@@ -18,7 +18,7 @@ use std::path::Path;
 const SHEET_WIDTH: f32 = 560.0;
 
 /// The file kinds that the file picker offers.
-const KINDS: [&str; 4] = ["zip", "7z", "rar", "kjkmod"];
+pub(super) const KINDS: [&str; 4] = ["zip", "7z", "rar", "kjkmod"];
 
 /// One file of the sheet and what kjk found in it.
 pub(super) struct Item {
@@ -329,7 +329,7 @@ impl Ready {
             .width(240.0)
             .align(egui::RectAlign::BOTTOM_END)
             .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+                widgets::start_menu(ui);
                 if mods_list::menu_item(ui, "Choose file", "Or drop here", false, true).clicked() {
                     picked = Some(0);
                 }
@@ -341,30 +341,18 @@ impl Ready {
                 }
             });
         match picked {
-            Some(0) => self.choose_files(),
-            Some(1) => self.choose_folder(),
+            Some(0) => self.choose_path(ui.ctx(), PathFor::ModFiles),
+            Some(1) => self.choose_path(ui.ctx(), PathFor::ModFolder),
             Some(2) => self.open_pane(panes::Pane::Library),
             _ => {}
         }
     }
 
-    /// Opens the system's file picker, and the sheet with the files picked.
-    pub(super) fn choose_files(&mut self) {
-        let files = rfd::FileDialog::new()
-            .set_title("Choose mod files")
-            .add_filter("Mod archives", &KINDS)
-            .pick_files()
-            .unwrap_or_default();
-        self.add_files(files);
-    }
-
-    /// Opens the system's folder picker, and the sheet with the folder.
-    pub(super) fn choose_folder(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Choose a mod folder")
-            .pick_folder()
-        {
-            self.add_files(vec![folder]);
+    /// Reads the unpacked `folder` in place of the file that the sheet shows.
+    pub(super) fn unpacked_chosen(&mut self, folder: PathBuf) {
+        if let Some(sheet) = &mut self.mods.sheet {
+            sheet.read_again(|item| item.file = folder);
+            self.inspect_current();
         }
     }
 
@@ -670,11 +658,11 @@ impl Ready {
             acts.push(Act::Cancel);
         }
         for act in acts {
-            self.sheet_act(act);
+            self.sheet_act(ctx, act);
         }
     }
 
-    fn sheet_act(&mut self, act: Act) {
+    fn sheet_act(&mut self, ctx: &egui::Context, act: Act) {
         let Some(sheet) = &mut self.mods.sheet else {
             return;
         };
@@ -701,13 +689,7 @@ impl Ready {
                 }
             }
             Act::Remedy(Remedy::ChooseFolder) => {
-                let folder = rfd::FileDialog::new()
-                    .set_title("Choose the unpacked mod folder")
-                    .pick_folder();
-                if let Some(folder) = folder {
-                    sheet.read_again(|item| item.file = folder);
-                    self.inspect_current();
-                }
+                self.choose_path(ctx, PathFor::Unpacked);
             }
             Act::Remedy(Remedy::OtherGame) => {
                 sheet.read_again(|item| item.game = adding::other_game(&item.game).to_string());

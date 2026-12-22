@@ -181,8 +181,10 @@ on Steam Deck and PlayStation) badges appear around the tabs.
 - **A (Cross / South):** press a button, toggle a setting, or pick a version.
 - **B (Circle / East):** close the open dialog or version menu, collapse
   Setup details, or go back to Play.
-- **LB / RB (L1 / R1):** switch between Play, Versions and Settings.
+- **LB / RB (L1 / R1):** switch between Play, Mods and Settings.
 - **Y (Triangle / North):** open or close the version menu on the Play page.
+  On the Mods page it turns the selected mods on or off. The mod whose row
+  has the focus is selected.
 - **X (Square / West):** open Steam's on-screen keyboard while a text field
   is focused.
 - **Right stick:** scroll release notes, the Versions list, Settings, or the
@@ -202,8 +204,9 @@ automatically opens in **Couch Mode**:
 - Stays running quietly in the background while `kjk` plays (releasing the
   gamepad while `kjk` runs), then exits with `kjk` when you finish so Steam
   keeps tracking your session.
-- Folder buttons open the launcher's in-window path dialog with Steam's
-  on-screen keyboard instead of a desktop file dialog, and desktop-only
+- The buttons that choose a game folder, a mod, a profile file or the mod
+  library open the launcher's in-window path dialog with Steam's on-screen
+  keyboard instead of a desktop file dialog, and desktop-only
   external windows are hidden under gamescope.
 
 You can also force Couch Mode on any computer with `kjk-launcher --couch`

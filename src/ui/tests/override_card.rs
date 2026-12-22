@@ -13,12 +13,6 @@ fn remembered(window: &mut Window) -> Vec<String> {
     config.override_answered.into_iter().collect()
 }
 
-/// Waits for the reply to the change that the player made.
-fn answered_by_service(window: &mut Window) {
-    window.wait_until("the reply", |window| !window.ready().service.editing());
-    window.settle();
-}
-
 #[test]
 fn the_card_shows_until_the_player_answers_it_for_that_game() {
     for (name, game, answered, shows) in [
@@ -55,13 +49,13 @@ fn skip_override_turns_the_folder_off_in_the_profile_on_screen() {
     let request = window.log();
     let request = request.lines().find(|line| line.contains(SKIP)).unwrap();
     assert!(request.contains(r#""profile":"default-tsl""#), "{request}");
-    answered_by_service(&mut window);
+    window.answered();
     assert_eq!(remembered(&mut window), [TSL]);
     // The card stays answered when the player turns the folder on again.
     window.click("Game setup");
     assert_eq!(window.checked("Override folder"), Some(false));
     window.click("Override folder");
-    answered_by_service(&mut window);
+    window.answered();
     assert_eq!(window.checked("Override folder"), Some(true));
     assert!(!window.shows(CARD));
 }
@@ -81,11 +75,11 @@ fn only_the_check_box_of_the_folder_answers_the_card() {
     window.click("Game setup");
     window.click("Jedi Academy");
     window.sent(r#""part":"ja""#);
-    answered_by_service(&mut window);
+    window.answered();
     assert!(remembered(&mut window).is_empty() && window.shows(CARD));
     window.click("Override folder");
     window.sent(SKIP);
-    answered_by_service(&mut window);
+    window.answered();
     assert_eq!(remembered(&mut window), [TSL]);
 }
 

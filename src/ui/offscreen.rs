@@ -19,6 +19,8 @@
 //! - `hover <words>` moves the pointer over a control, and `leave` moves it
 //!   away.
 //! - `key <key>` presses a key, written as in `KJK_LAUNCHER_KEYS`.
+//! - `pad <buttons>` presses buttons of a controller, written as in
+//!   `KJK_LAUNCHER_PAD`.
 //! - `type <text>` types into the field with the keyboard focus.
 //! - `drop <path> | <path>` drops files or folders on the window.
 //! - `over <x> <y>` moves the pointer to a place, and `scroll <points>` turns
@@ -36,6 +38,7 @@
 //! because that dialog is a real window.
 
 use super::*;
+use crate::pad::emulate::{self, PadScript};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 use std::time::Instant;
@@ -158,6 +161,36 @@ pub(super) fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egu
     }
 }
 
+/// Does what the buttons of an Xbox controller do. The harness does not call
+/// `raw_input_hook`, where the launcher reads a real controller.
+pub(super) fn pad(harness: &mut Harness<'_, App>, actions: Vec<PadAction>) {
+    let mut raw = egui::RawInput::default();
+    if let App::Ready(ready) = harness.state_mut() {
+        ready.take_pad_actions(PadKind::Xbox, actions, &mut raw);
+    }
+    for event in raw.events {
+        harness.event(event);
+    }
+}
+
+/// Presses `buttons`, written as in `KJK_LAUNCHER_PAD`, and calls `each` after
+/// every frame.
+pub(super) fn play_pad(
+    harness: &mut Harness<'_, App>,
+    buttons: &str,
+    mut each: impl FnMut(&mut Harness<'_, App>),
+) {
+    let mut script = PadScript::new(PadKind::Xbox, emulate::parse(buttons));
+    while !script.finished() {
+        let (actions, ..) = script.advance();
+        if !actions.is_empty() {
+            pad(harness, actions);
+        }
+        harness.step();
+        each(harness);
+    }
+}
+
 fn pair(rest: &str, between: char) -> egui::Vec2 {
     let (a, b) = rest.split_once(between).expect("two numbers");
     let number = |text: &str| text.trim().parse().expect("a number");
@@ -212,6 +245,7 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
             let (key, modifiers) = shot::key(rest).expect("a key");
             harness.key_press_modifiers(modifiers, key);
         }
+        "pad" => play_pad(harness, rest, |_| {}),
         "type" => harness.event(egui::Event::Text(rest.to_string())),
         "drop" => {
             for path in rest.split(" | ") {

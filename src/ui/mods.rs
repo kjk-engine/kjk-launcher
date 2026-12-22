@@ -58,7 +58,7 @@ pub(super) enum NameDialog {
 const NAME_MAX: usize = 64;
 
 /// The ending of the file that kjk exports a profile to.
-const PROFILE_FILE: &str = "kjkprofile";
+pub(super) const PROFILE_FILE: &str = "kjkprofile";
 
 /// The hover text of a menu item that needs an active profile that kjk can
 /// read.
@@ -141,7 +141,7 @@ impl Ready {
                 .open_memory(command)
                 .width(PROFILE_MENU)
                 .show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    widgets::start_menu(ui);
                     let readable = line.name.is_some();
                     action = profile_menu(ui, &profiles, readable, locked, can_export_import);
                 });
@@ -152,7 +152,12 @@ impl Ready {
                 ui.label(widgets::text("Checking", Text::Label, theme::INK_FAINT))
                     .on_hover_text("kjk checks the mods against the game's own files.");
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // These buttons keep their ids when the words before them come
+            // or go. Otherwise an open menu closes and a click is lost.
+            let buttons = egui::UiBuilder::new()
+                .scope_id(ui.scope_id().with("header buttons"))
+                .layout(egui::Layout::right_to_left(egui::Align::Center));
+            ui.scope_builder(buttons, |ui| {
                 self.add_menu(ui);
                 play = self.play_game_button(ui, game);
                 self.activity_button(ui);
@@ -183,8 +188,8 @@ impl Ready {
                 self.mods.dialog = Some(NameDialog::Delete { slug: active, name });
             }
             Some(ProfileAction::History) => self.open_pane(panes::Pane::History),
-            Some(ProfileAction::Export) => self.export_profile(&active),
-            Some(ProfileAction::Import) => self.import_profile(game),
+            Some(ProfileAction::Export) => self.choose_path(ui.ctx(), PathFor::Export(active)),
+            Some(ProfileAction::Import) => self.choose_path(ui.ctx(), PathFor::Import(game)),
             Some(ProfileAction::Lock(on)) => {
                 let command = json!({ "cmd": "lock", "on": on });
                 self.service
@@ -381,35 +386,16 @@ impl Ready {
             .clicked()
     }
 
-    /// Exports the active profile to a `.kjkprofile` file chosen by the
-    /// player.
-    fn export_profile(&mut self, slug: &str) {
-        let Some(chosen) = rfd::FileDialog::new()
-            .set_title("Export profile")
-            .add_filter("kjk profile", &[PROFILE_FILE])
-            .set_file_name(format!("{slug}.{PROFILE_FILE}"))
-            .save_file()
-        else {
-            return;
-        };
-        match export_path(chosen) {
-            Ok(path) => self.service.query(
-                Query::ProfileExport,
-                json!({ "op": "profile_export", "profile": slug, "path": path }),
-            ),
-            Err(why) => self.notice = Some(Notice::Error(why)),
-        }
+    /// Exports the profile `slug` to the `.kjkprofile` file `path`.
+    pub(super) fn export_profile(&mut self, slug: &str, path: &Path) {
+        self.service.query(
+            Query::ProfileExport,
+            json!({ "op": "profile_export", "profile": slug, "path": path }),
+        );
     }
 
-    /// Imports a `.kjkprofile` file as a new profile for `game`.
-    fn import_profile(&mut self, game: Game) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Import profile")
-            .add_filter("kjk profile", &[PROFILE_FILE])
-            .pick_file()
-        else {
-            return;
-        };
+    /// Imports the `.kjkprofile` file `path` as a new profile for `game`.
+    pub(super) fn import_profile(&mut self, game: Game, path: &Path) {
         self.service.apply_query(
             Query::ProfileImport,
             json!({ "game": game.key() }),
@@ -790,7 +776,7 @@ impl Ready {
             if profiles.len() >= 2 {
                 let pill = widgets::pill(ui, line.profile_words(), None, true);
                 widgets::menu(&pill).width(PROFILE_MENU).show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    widgets::start_menu(ui);
                     widgets::section_label(ui, &format!("{} profiles", game.name()));
                     for profile in &profiles {
                         let row = menu_item(ui, &profile.name, "", profile.active, true);
@@ -1021,26 +1007,34 @@ fn profile_import_notice(value: &serde_json::Value) -> String {
     }
 }
 
+/// Whether the name of `path` ends in `.kjkprofile`.
+pub(super) fn is_profile_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case(PROFILE_FILE))
+}
+
 /// The file that kjk exports a profile to, when the player chose `chosen`.
 /// kjk writes only files that end in `.kjkprofile`, so a name without that
-/// ending gets it. The system's dialog did not ask about replacing that
-/// other file, so the launcher does not replace it.
-fn export_path(chosen: PathBuf) -> Result<PathBuf, String> {
-    let ends = |path: &Path| {
-        path.extension()
-            .is_some_and(|end| end.eq_ignore_ascii_case(PROFILE_FILE))
-    };
-    if ends(&chosen) {
-        return Ok(chosen);
-    }
+/// ending gets it. The launcher replaces a file only when the player already
+/// agreed to that. The system's dialog asks about the exact name that the
+/// player chose. Nothing asks about a name with an added ending, or about a
+/// `typed` path.
+pub(super) fn export_path(chosen: PathBuf, typed: bool) -> Result<PathBuf, String> {
+    let ends = is_profile_file(&chosen);
     let mut name = chosen.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{PROFILE_FILE}"));
+    if !ends {
+        name.push(format!(".{PROFILE_FILE}"));
+    }
     let path = chosen.with_file_name(&name);
-    if path.exists() {
-        return Err(format!(
-            "The file {} already exists. Export the profile again and choose another name.",
-            quoted(&name.to_string_lossy())
-        ));
+    let agreed = ends && !typed;
+    if path.exists() && !agreed {
+        let next = if typed {
+            "Type another name."
+        } else {
+            "Export the profile again and choose another name."
+        };
+        let name = quoted(&name.to_string_lossy());
+        return Err(format!("The file {name} already exists. {next}"));
     }
     Ok(path)
 }
@@ -1061,19 +1055,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kjk-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("taken.kjkprofile"), "").unwrap();
+        let taken = Some("taken.kjkprofile");
+        let same = |name| (Some(name), Some(name));
+        // Each name, with the file after the system's dialog and the file
+        // after the player typed the path.
         let cases = [
-            ("main", Some("main.kjkprofile")),
-            ("main.kjkprofile", Some("main.kjkprofile")),
-            ("main.KJKPROFILE", Some("main.KJKPROFILE")),
-            ("main 1.2", Some("main 1.2.kjkprofile")),
-            ("main.txt", Some("main.txt.kjkprofile")),
-            // The system's dialog asked about this file.
-            ("taken.kjkprofile", Some("taken.kjkprofile")),
-            ("taken", None),
+            ("main", same("main.kjkprofile")),
+            ("main.kjkprofile", same("main.kjkprofile")),
+            ("main.KJKPROFILE", same("main.KJKPROFILE")),
+            ("main 1.2", same("main 1.2.kjkprofile")),
+            ("main.txt", same("main.txt.kjkprofile")),
+            // Only the system's dialog asked about this file.
+            ("taken.kjkprofile", (taken, None)),
+            ("taken", (None, None)),
         ];
-        for (chosen, expected) in cases {
-            let path = export_path(dir.join(chosen)).ok();
-            assert_eq!(path, expected.map(|name| dir.join(name)), "{chosen}");
+        for (chosen, (picked, typed)) in cases {
+            for (is_typed, expected) in [(false, picked), (true, typed)] {
+                let path = export_path(dir.join(chosen), is_typed).ok();
+                let expected = expected.map(|name| dir.join(name));
+                assert_eq!(path, expected, "{chosen}, typed: {is_typed}");
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

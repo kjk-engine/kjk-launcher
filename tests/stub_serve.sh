@@ -35,7 +35,8 @@
 # `list` answers for the game that it names. The profile of KOTOR II has 60
 # Override files, three Steam Workshop items, and two mods that need Jedi
 # Academy. An edit of these parts shows in the next `list`, and the mods that
-# it pauses or brings back are in the reply. `inspect` names a mod by its
+# it pauses or brings back are in the reply. A mod of KOTOR that is turned on
+# or off also shows so in the next `list`. `inspect` names a mod by its
 # path: a path with "broken" in it is a damaged archive, ".rar" is a RAR
 # archive, "secret" is a locked archive, "tsl" is a mod for KOTOR II, and
 # "duel" is a mod for KOTOR II that needs Jedi Academy. "hk-voice" is the mod
@@ -83,6 +84,9 @@ broken=""
 target=restored
 # Whether the files of the mod hk-voice are there.
 voice_there=false
+
+# The mods of KOTOR's profile that are off, between spaces.
+mods_off=" robes "
 
 # The parts of the profile of KOTOR II. `items` has the Steam Workshop items
 # in load order, and `items_off` the ones that are off, between spaces.
@@ -196,15 +200,25 @@ setup() {
   echo "{\"game\":{\"game\":\"$1\",\"installed\":true,\"combat_mode\":null},\"jedi_academy\":{\"installed\":$ja_there,\"on\":$ja_on,\"state\":\"$(ja_state)\",\"mods\":[$2]},\"override\":{\"on\":$override_on,\"files\":$3},\"workshop\":$workshop}"
 }
 
-# Makes the change of the request or the command line $1 to the parts of the
-# profile of KOTOR II. `effects` gets the mods that the change pauses or
+# The list $1 of the names that are off, after the change turned $2 on or
+# off.
+switched() {
+  left=" "
+  for each in $1; do
+    if [ "$each" != "$2" ]; then left="$left$each "; fi
+  done
+  if [ "$on" = false ]; then left="$left$2 "; fi
+  echo "$left"
+}
+
+# Makes the change of the command $1 to the parts of the profile of KOTOR II
+# or to the mods of KOTOR. `effects` gets the mods that the change pauses or
 # brings back, as fields of the reply. The change of a refused edit is not
 # made.
-change_setup() {
-  effects=
+make_change() {
   if [ "$mode" = conflict ]; then return; fi
   on=true
-  case "$1" in *'"on":false'*|*' off"'*) on=false ;; esac
+  case "$1" in *'"on":false'*|*' off"'*|*'"cmd":"disable"'*) on=false ;; esac
   case "$1" in
     *'"part":"ja"'*|*'foundation ja '*)
       before=$(ja_state)
@@ -215,14 +229,10 @@ change_setup() {
       esac ;;
     *'"part":"override"'*) override_on=$on ;;
     *'"part":"workshop"'*) workshop_on=$on ;;
+    *'"cmd":"enable"'*|*'"cmd":"disable"'*)
+      mods_off=$(switched "$mods_off" "$(field "$1" name)") ;;
     *'"cmd":"workshop_item"'*)
-      item=$(field "$1" item)
-      left=" "
-      for each in $items_off; do
-        if [ "$each" != "$item" ]; then left="$left$each "; fi
-      done
-      items_off=$left
-      if [ "$on" = false ]; then items_off="$items_off$item "; fi ;;
+      items_off=$(switched "$items_off" "$(field "$1" item)") ;;
     *'"cmd":"workshop_move"'*)
       item=$(field "$1" item)
       after=top
@@ -237,20 +247,37 @@ change_setup() {
   esac
 }
 
+# Makes the change of each command in the request $1.
+make_changes() {
+  effects=
+  todo=$1
+  while case "$todo" in *'{"cmd":'*) true ;; *) false ;; esac; do
+    todo=${todo#*'{"cmd":'}
+    make_change "{\"cmd\":${todo%%'{"cmd":'*}"
+  done
+}
+
 # The problem of the mod hk-voice while its files are missing.
 voice_missing() {
   echo "{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":$(theirs '"title":"Files of hk-voice are missing","body":"kjk pauses hk-voice, because its folder is gone.","path":"/kjk/mods/library/hk-voice/1.0"')}"
 }
 
+# A mod of KOTOR: the arguments of `layer` without the one for on and off.
+mod_of_k1() {
+  on=true
+  case "$mods_off" in *" $1 "*) on=false ;; esac
+  layer "$1" "$2" "$on" "$3" "$4"
+}
+
 list_k1() {
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
-  mods="$mods,$(layer k1cp tsl_patch true ',"pinned":true,"library":"k1cp@1.10.0"' '"title":"K1 Community Patch","path":"/kjk/mods/library/k1cp/1.10.0","option":"Full install"')"
-  mods="$mods,$(layer bigger-blasters mod_folder true "" '"title":"Bigger Blasters","path":"/kjk/mods/library/bigger-blasters/1.0"')"
+  mods="$mods,$(mod_of_k1 k1cp tsl_patch ',"pinned":true,"library":"k1cp@1.10.0"' '"title":"K1 Community Patch","path":"/kjk/mods/library/k1cp/1.10.0","option":"Full install"')"
+  mods="$mods,$(mod_of_k1 bigger-blasters mod_folder "" '"title":"Bigger Blasters","path":"/kjk/mods/library/bigger-blasters/1.0"')"
   paused=',"paused":"M109"'
   if [ "$voice_there" = true ]; then paused=; fi
-  mods="$mods,$(layer hk-voice mod_folder true "$paused" '"title":"HK Voice","path":"/kjk/mods/library/hk-voice/1.0"')"
-  mods="$mods,$(layer robes mod_folder false "" '"title":"Robes","path":"/kjk/mods/library/robes/2"')"
+  mods="$mods,$(mod_of_k1 hk-voice mod_folder "$paused" '"title":"HK Voice","path":"/kjk/mods/library/hk-voice/1.0"')"
+  mods="$mods,$(mod_of_k1 robes mod_folder "" '"title":"Robes","path":"/kjk/mods/library/robes/2"')"
   missing=
   if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
@@ -401,7 +428,7 @@ while IFS= read -r line; do
         *'"cmd":"profile_import"'*)
           edit "$id" ',"results":[{"changed":true,"profile":"imported","name":"Imported","game":"k1","matched":[{"layer":"k1cp","library":"k1cp@1.10.0"}],"missing":[]}]' ;;
         *)
-          change_setup "$line"
+          make_changes "$line"
           edit "$id" "$effects" ;;
       esac ;;
     *:library)
@@ -467,7 +494,7 @@ while IFS= read -r line; do
           broken=yes
           refuse "$id" BAD_REQUEST "broken is not a command." ;;
         *)
-          change_setup "$line"
+          make_change "$line"
           reply "$id" '{"queued":1}' ;;
       esac ;;
     *:end)

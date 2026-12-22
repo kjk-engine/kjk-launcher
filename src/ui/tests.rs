@@ -3,7 +3,7 @@
 //! draws it into memory. It clicks and presses keys as a player does, and
 //! checks the words on screen and the requests that the service received.
 
-use super::offscreen::{click, find, labels, run_for};
+use super::offscreen::{click, find, labels, pad, run_for};
 use super::*;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
@@ -40,15 +40,7 @@ impl Window {
             config.mods_game = Some(game.to_string());
             config.override_answered = answered.iter().map(|game| game.to_string()).collect();
         });
-        window.wait_until("Game setup", |window| {
-            // A check of kjk may take one second in the tests. On a busy
-            // computer the stub needs longer, and the launcher asks again.
-            let ready = window.ready();
-            if matches!(ready.games, Games::Known(_, None)) {
-                ready.games = Games::Stale;
-            }
-            window.shows("Game setup")
-        });
+        window.wait_for("Game setup");
         window
     }
 
@@ -91,6 +83,7 @@ impl Window {
     }
 
     /// Runs the launcher until `done`, and fails when that takes too long.
+    #[track_caller]
     fn wait_until(&mut self, what: &str, done: impl Fn(&mut Window) -> bool) {
         let end = Instant::now() + PATIENCE;
         while !done(self) {
@@ -112,8 +105,12 @@ impl Window {
         self.words().iter().any(|label| label.contains(words))
     }
 
+    /// Waits for `words`. A dialog that changes its height moves its controls
+    /// one frame later, so the launcher draws a few more frames.
+    #[track_caller]
     fn wait_for(&mut self, words: &str) {
         self.wait_until(words, |window| window.shows(words));
+        self.settle();
     }
 
     /// Whether the check box named `name` is on, or `None` when it does not
@@ -147,6 +144,34 @@ impl Window {
     fn key(&mut self, key: egui::Key) {
         self.harness.key_press(key);
         self.settle();
+    }
+
+    /// Presses a button of a controller.
+    fn pad(&mut self, action: PadAction) {
+        pad(&mut self.harness, vec![action]);
+        self.settle();
+    }
+
+    /// Types into the field that has the focus.
+    fn type_text(&mut self, text: &str) {
+        self.harness.event(egui::Event::Text(text.to_string()));
+        self.settle();
+    }
+
+    /// The titles of the selected mods.
+    fn selected(&mut self) -> Vec<String> {
+        let mods = &self.ready().mods;
+        let listing = mods.seen.clone().unwrap();
+        (listing.mods.iter())
+            .filter(|row| mods.selection.contains(&row.name))
+            .map(|row| row.title().to_string())
+            .collect()
+    }
+
+    /// What the open dialog for a typed path asks for.
+    fn typed_for(&mut self) -> Option<PathFor> {
+        let typed = self.ready().typed.as_ref();
+        typed.map(|typed| typed.path_for.clone())
     }
 
     /// Lets the launcher draw what a click or a key changed.
@@ -185,6 +210,18 @@ impl Window {
         self.wait_until(part, |window| window.log().contains(part));
     }
 
+    /// Waits until the service answered every change and the list on screen
+    /// is its own.
+    fn answered(&mut self) {
+        self.wait_until("the list of the service", |window| {
+            let service = &window.ready().service;
+            let view = service.view();
+            let listed = |rev| view.listing.as_ref().is_some_and(|l| l.rev >= rev);
+            !service.editing() && listed(view.shown)
+        });
+        self.settle();
+    }
+
     /// Fails when the service received `part`, now or a moment later.
     fn never_sent(&mut self, part: &str) {
         run_for(&mut self.harness, QUIET);
@@ -220,6 +257,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
     program
 }
 
+mod controller;
 mod library;
 mod override_card;
 mod setup;

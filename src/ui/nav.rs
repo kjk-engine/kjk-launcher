@@ -8,6 +8,7 @@
 //! control in the active layer (modal, version popup, or page) is reachable.
 
 use crate::pad::NavDir;
+use crate::theme;
 use eframe::egui;
 
 /// Priority role used to pick the landing control when a screen opens or
@@ -77,9 +78,16 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
     if !response.enabled() {
         return;
     }
+    // A row that is cut by the edge of its list is where its visible part
+    // is, and not beside the buttons below the list.
+    let visible = response.rect.intersect(ui.clip_rect());
     let entry = Entry {
         id: response.id,
-        rect: response.rect,
+        rect: if visible.is_positive() {
+            visible
+        } else {
+            response.rect
+        },
         layer_id: response.layer_id,
         role,
         is_text_edit,
@@ -107,6 +115,12 @@ pub fn set_active_layer(ctx: &egui::Context, layer_id: egui::LayerId) {
     });
 }
 
+/// The layer of the menu or the dialog that is open this frame.
+fn active_layer(ctx: &egui::Context) -> Option<egui::LayerId> {
+    ctx.data(|data| data.get_temp::<Option<egui::LayerId>>(top_layer_id()))
+        .flatten()
+}
+
 /// Clears per-frame ring collection at the beginning of a frame.
 pub fn begin_frame(ctx: &egui::Context) {
     ctx.data_mut(|data| {
@@ -119,15 +133,9 @@ pub fn begin_frame(ctx: &egui::Context) {
 /// and ordering entries top-to-bottom (then left-to-right) so bottom-panel
 /// controls such as the Couch Mode Exit button never precede page content.
 pub fn finish_frame(ctx: &egui::Context) -> Vec<Entry> {
-    let (raw, explicit_top) = ctx.data_mut(|data| {
-        let entries = data
-            .get_temp::<Vec<Entry>>(next_ring_id())
-            .unwrap_or_default();
-        let top = data
-            .get_temp::<Option<egui::LayerId>>(top_layer_id())
-            .flatten();
-        (entries, top)
-    });
+    let raw = ctx.data(|data| data.get_temp::<Vec<Entry>>(next_ring_id()));
+    let raw = raw.unwrap_or_default();
+    let explicit_top = active_layer(ctx);
     let mut filtered = if let Some(top) = explicit_top {
         let scoped: Vec<Entry> = raw.iter().filter(|e| e.layer_id == top).cloned().collect();
         if !scoped.is_empty() {
@@ -163,6 +171,8 @@ pub struct FocusNav {
     last_focused: Option<egui::Id>,
     /// Focus ID to restore after a popup or dialog closes.
     pub return_focus: Option<egui::Id>,
+    /// Whether a menu or a dialog was open on the last frame.
+    covered: bool,
     /// Whether to request landing focus on the next frame (e.g. after a tab switch).
     pub want_landing: bool,
     /// When true, prefer `Role::UpdateOffer` over `Role::Landing` on initial focus
@@ -239,24 +249,60 @@ impl FocusNav {
         }
     }
 
+    /// Keeps the focus in a list that scrolls in `view`. When the focused
+    /// row scrolled out of `view` or left the list, the nearest row gets the
+    /// focus. That row is so far inside `view` that the list does not scroll
+    /// back for it. Call this after the rows are drawn.
+    pub fn keep_in_view(&self, ctx: &egui::Context, view: egui::Rect) {
+        let focused = ctx.memory(|m| m.focused());
+        let was = (self.prev.iter())
+            .find(|entry| Some(entry.id) == focused && view.contains(entry.rect.center()));
+        let Some(was) = was else { return };
+        let drawn = ctx.data(|data| data.get_temp::<Vec<Entry>>(next_ring_id()));
+        let drawn = drawn.unwrap_or_default();
+        if (drawn.iter()).any(|entry| entry.id == was.id && view.intersects(entry.rect)) {
+            return;
+        }
+        let inner = view.shrink2(egui::vec2(0.0, theme::SPACE_6)).y_range();
+        let away = |entry: &Entry| (entry.rect.center() - was.rect.center()).abs();
+        let nearest = (drawn.iter())
+            .filter(|entry| entry.layer_id == was.layer_id)
+            .filter(|entry| inner.contains(entry.rect.top()) && inner.contains(entry.rect.bottom()))
+            .min_by(|a, b| {
+                let (a, b) = (away(a), away(b));
+                a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+            });
+        if let Some(entry) = nearest {
+            ctx.memory_mut(|m| m.request_focus(entry.id));
+        }
+    }
+
     /// Commits the finished frame's ring and ensures focus is valid when
     /// `pad_mode` is active. Returns `true` if a `TextEdit` newly gained focus.
     pub fn end_frame(&mut self, ctx: &egui::Context, pad_mode: bool) -> bool {
         let current_ring = finish_frame(ctx);
         let mut focused = ctx.memory(|m| m.focused());
+        let in_ring = |id: egui::Id| current_ring.iter().any(|e| e.id == id);
+
+        // The control that had the focus when a menu or a dialog opened gets
+        // it back after the menu or the dialog closes.
+        let covered = active_layer(ctx).is_some();
+        if covered && !self.covered {
+            self.return_focus = self.last_focused;
+        }
+        self.covered = covered;
 
         if pad_mode {
-            let valid = focused.is_some_and(|id| current_ring.iter().any(|e| e.id == id));
-            if self.want_landing || !valid {
-                let target = if !self.want_landing {
-                    self.return_focus
-                        .take()
-                        .filter(|id| current_ring.iter().any(|e| e.id == *id))
-                        .or_else(|| pick_landing(&current_ring, self.prefer_update))
-                } else {
+            if self.want_landing || !focused.is_some_and(in_ring) {
+                let back = self.return_focus.filter(|id| in_ring(*id));
+                let target = back
+                    .filter(|_| !self.want_landing)
+                    .or_else(|| pick_landing(&current_ring, self.prefer_update));
+                // On the frame that closes a dialog no control works yet, so
+                // the launcher still needs `return_focus` on the next frame.
+                if self.want_landing || (!covered && target.is_some()) {
                     self.return_focus = None;
-                    pick_landing(&current_ring, self.prefer_update)
-                };
+                }
                 self.want_landing = false;
                 if let Some(id) = target {
                     ctx.memory_mut(|m| m.request_focus(id));

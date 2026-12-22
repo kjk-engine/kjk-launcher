@@ -234,7 +234,8 @@ impl Ready {
             let profiles = &self.service.view().profiles;
             missing_words(folders, profiles.iter().any(|profile| profile.mods > 0))
         });
-        let (mut open, mut change) = (false, false);
+        let (mut open, mut asked) = (false, None);
+        let couch = self.couch;
         widgets::row(
             ui,
             |ui| {
@@ -243,17 +244,14 @@ impl Ready {
             },
             |ui| {
                 if folders.is_some() {
-                    change = ui
-                        .add_enabled_ui(!changing && !running, |ui| {
-                            widgets::compact_button(ui, "Change")
-                        })
-                        .inner
-                        .on_disabled_hover_text(if running {
-                            "kjk cannot move the library while the game runs."
-                        } else {
-                            "kjk is changing the folders now."
-                        })
-                        .clicked();
+                    let why = if running {
+                        "kjk cannot move the library while the game runs."
+                    } else {
+                        "kjk is changing the folders now."
+                    };
+                    let shown = folder_buttons(ui, "Change", !changing && !running, couch);
+                    shown.response.on_disabled_hover_text(why);
+                    asked = shown.inner;
                 }
                 open = ui
                     .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
@@ -286,8 +284,8 @@ impl Ready {
         if open {
             launch::open_folder(&library);
         }
-        if change {
-            self.move_library();
+        if let Some(ask) = asked {
+            self.ask_folder(ui.ctx(), PathFor::Library, ask);
         }
         let Some(folders) = folders else {
             return;
@@ -342,14 +340,6 @@ impl Ready {
                 .query(Query::Folders, json!({ "op": "folders" }));
         }
         known
-    }
-
-    /// Asks for a new library folder, and asks kjk to move the library
-    /// there.
-    fn move_library(&mut self) {
-        if let Some(folder) = self.ask_folder(FolderFor::Library) {
-            self.move_library_to(folder, false);
-        }
     }
 
     /// Asks kjk to move the library to `folder`. `without_files` moves it
@@ -545,7 +535,7 @@ impl Ready {
             let look =
                 |_: &u64| config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
             let default = self.looked.default_folder.get(self.visit, look).clone();
-            let (mut back, mut pick, mut typed) = (false, false, false);
+            let (mut back, mut asked) = (false, None);
             let couch = self.couch;
             let gamescope = self.gamescope;
             widgets::hairline(ui);
@@ -573,17 +563,14 @@ impl Ready {
                     }
                 },
                 |ui| {
-                    (pick, typed) = folder_buttons(ui, "Move", movable, couch);
+                    asked = folder_buttons(ui, "Move", movable, couch).inner;
                     if !gamescope && widgets::compact_button(ui, "Open").clicked() {
                         launch::open_folder(&dir);
                     }
                 },
             );
-            if pick {
-                self.pick_kjk_folder();
-            }
-            if typed {
-                self.type_folder(FolderFor::KjkFolder);
+            if let Some(ask) = asked {
+                self.ask_folder(ui.ctx(), PathFor::KjkFolder, ask);
             }
             if let Some(default) = default.filter(|_| back) {
                 self.confirm = Some(Confirm::MoveKjk(default));

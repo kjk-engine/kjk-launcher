@@ -117,16 +117,28 @@ pub fn refuse_move(from: &Path, to: &Path) -> Option<String> {
     None
 }
 
-/// Whether `KJK_LAUNCHER_TYPE_PATHS=1` asks for folders to be typed in the
-/// launcher instead of chosen in the system's folder dialog.
+/// Whether `KJK_LAUNCHER_TYPE_PATHS=1` asks for paths to be typed in the
+/// launcher instead of chosen in the system's dialog.
 pub fn type_paths() -> bool {
     std::env::var("KJK_LAUNCHER_TYPE_PATHS").is_ok_and(|v| v == "1")
 }
 
-/// The folder a player typed or pasted: surrounding spaces and quotes are
-/// dropped, and a leading `~` stands for `home`. It must be a full path to
-/// a folder that exists, as a folder picked in the system's dialog is.
-pub fn typed_folder(typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+/// What a typed path has to name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Takes {
+    Folder,
+    File,
+    FileOrFolder,
+    /// A new file in a folder that exists. A file may already be there. The
+    /// caller says whether it is replaced.
+    NewFile,
+}
+
+/// The path a player typed or pasted: surrounding spaces and quotes are
+/// dropped, and a leading `~` stands for `home`. It must be a full path, and
+/// it must name what the launcher `takes`, as a path picked in the system's
+/// dialog does.
+pub fn typed_path(typed: &str, home: Option<&Path>, takes: Takes) -> Result<PathBuf, String> {
     let typed = typed.trim().trim_matches(|c| c == '"' || c == '\'');
     let path = match (typed.strip_prefix('~'), home) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
@@ -135,12 +147,23 @@ pub fn typed_folder(typed: &str, home: Option<&Path>) -> Result<PathBuf, String>
         _ => PathBuf::from(typed),
     };
     if typed.is_empty() || !path.is_absolute() {
-        return Err("Type the folder's full path.".into());
+        return Err("Type the full path.".into());
     }
-    if !path.is_dir() {
-        return Err(format!("There is no folder at {}.", path.display()));
+    let nothing = |what: &str, at: &Path| Err(format!("There is no {what} at {}.", at.display()));
+    match takes {
+        Takes::Folder if !path.is_dir() => nothing("folder", &path),
+        Takes::File if !path.is_file() => nothing("file", &path),
+        Takes::FileOrFolder if !path.exists() => nothing("file or folder", &path),
+        Takes::NewFile if path.is_dir() => Err(format!(
+            "{} is a folder. Add a name for the file to the path.",
+            path.display()
+        )),
+        Takes::NewFile => match path.parent() {
+            Some(folder) if !folder.is_dir() => nothing("folder", folder),
+            _ => Ok(path),
+        },
+        _ => Ok(path),
     }
-    Ok(path)
 }
 
 /// Whether `dir` already is a kjk folder: it has kjk's settings or saves.
@@ -383,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_folders() {
+    fn typed_paths() {
         let dir = scratch("typed");
         let games = dir.join("Games");
         fs::create_dir_all(&games).unwrap();
@@ -396,21 +419,67 @@ mod tests {
             "~/Games".to_string(),
         ];
         for typed in &ok {
-            assert_eq!(typed_folder(typed, home), Ok(games.clone()), "{typed}");
+            let path = typed_path(typed, home, Takes::Folder);
+            assert_eq!(path, Ok(games.clone()), "{typed}");
         }
-        assert_eq!(typed_folder("~", home), Ok(dir.clone()));
+        assert_eq!(typed_path("~", home, Takes::Folder), Ok(dir.clone()));
         for typed in ["", "   ", "Games", "~/Games"] {
             let home = if typed.starts_with('~') { None } else { home };
             assert_eq!(
-                typed_folder(typed, home),
-                Err("Type the folder's full path.".to_string()),
+                typed_path(typed, home, Takes::Folder),
+                Err("Type the full path.".to_string()),
                 "{typed}"
             );
         }
-        let missing = dir.join("Missing");
+    }
+
+    #[test]
+    fn a_typed_path_must_name_what_the_launcher_takes() {
+        let dir = scratch("typed-takes");
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("a.zip"), "").unwrap();
+        // What the launcher takes, the typed name, and the start and the
+        // folder of the refusal.
+        let cases = [
+            (Takes::Folder, "mods", None),
+            (Takes::Folder, "a.zip", Some(("folder", "a.zip"))),
+            (Takes::Folder, "none", Some(("folder", "none"))),
+            (Takes::File, "a.zip", None),
+            (Takes::File, "mods", Some(("file", "mods"))),
+            (Takes::File, "none", Some(("file", "none"))),
+            (Takes::FileOrFolder, "a.zip", None),
+            (Takes::FileOrFolder, "mods", None),
+            (
+                Takes::FileOrFolder,
+                "none",
+                Some(("file or folder", "none")),
+            ),
+            (Takes::NewFile, "new", None),
+            (Takes::NewFile, "mods/new", None),
+            (Takes::NewFile, "a.zip", None),
+            (Takes::NewFile, "none/new", Some(("folder", "none"))),
+        ];
+        let at = |name: &str| dir.join(name);
+        for (takes, name, nothing) in cases {
+            let expected = match nothing {
+                None => Ok(at(name)),
+                Some((what, place)) => {
+                    Err(format!("There is no {what} at {}.", at(place).display()))
+                }
+            };
+            let typed = at(name).display().to_string();
+            assert_eq!(
+                typed_path(&typed, None, takes),
+                expected,
+                "{takes:?} {name}"
+            );
+        }
+        let mods = at("mods").display().to_string();
         assert_eq!(
-            typed_folder(&missing.display().to_string(), home),
-            Err(format!("There is no folder at {}.", missing.display()))
+            typed_path(&mods, None, Takes::NewFile),
+            Err(format!(
+                "{mods} is a folder. Add a name for the file to the path."
+            ))
         );
     }
 
