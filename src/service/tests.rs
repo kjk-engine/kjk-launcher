@@ -889,9 +889,11 @@ fn the_reply_to_a_full_check_can_come_after_later_replies() {
 
 #[test]
 fn a_full_check_ends_with_the_service() {
-    let (target, mut client) = listing("check-stopped", "slow_check");
+    let (target, mut client) = quiet("check-stopped", "slow_check");
     client.check_shown(Instant::now());
     assert!(client.checking());
+    let check = r#""op":"check""#;
+    wait_until(&mut client, "the request", |_| sent(&target, check) == 1);
     client.restart();
     wait_until(&mut client, "the second run", |c| {
         settled(c) && c.view().listing.is_some()
@@ -899,7 +901,7 @@ fn a_full_check_ends_with_the_service() {
     assert!(!client.checking());
     // It counts as a check that failed, so the launcher does not ask again.
     frames(&mut client, Duration::from_millis(200), Instant::now);
-    assert_eq!(sent(&target, r#""op":"check""#), 1);
+    assert_eq!(sent(&target, check), 1);
 }
 
 #[test]
