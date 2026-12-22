@@ -323,6 +323,39 @@ fn the_filter_keeps_issues_off_mods_my_mods_and_search_matches() {
 }
 
 #[test]
+fn the_layout_finds_the_issues_and_the_first_mod_without_a_search() {
+    let mut list = listing("cab");
+    list.issues = vec![
+        issue("M202", "ab"),
+        issue("M109", "c"),
+        issue("M203", "a"),
+        issue("M204", "bd"),
+    ];
+    let layout = Layout::new(Arc::new(list), &Filter::default(), &BTreeSet::new(), FOLDED);
+    for (name, expected) in [
+        ("a", &["M202", "M203"][..]),
+        ("b", &["M202", "M204"]),
+        ("c", &["M109"]),
+        ("override", &[]),
+        ("gone", &[]),
+    ] {
+        let codes: Vec<&str> = (layout.issues_of(name))
+            .map(|issue| issue.code.as_str())
+            .collect();
+        assert_eq!(codes, expected, "{name}");
+    }
+    // The mods load in the order c, a, b, and d is not in the list.
+    for (selected, first) in [
+        ("abcd", Some("c")),
+        ("bad", Some("a")),
+        ("d", None),
+        ("", None),
+    ] {
+        assert_eq!(layout.first_of(&set(selected)), first, "{selected}");
+    }
+}
+
+#[test]
 fn replacement_warnings_count_mods_and_tint_partners_by_their_place() {
     let mut list = listing("abcd");
     // The service sends one warning for each file, and names the earlier

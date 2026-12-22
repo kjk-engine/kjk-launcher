@@ -259,6 +259,8 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
 
 mod controller;
 mod library;
+mod list;
 mod override_card;
+mod settings_general;
 mod setup;
 mod waiting;

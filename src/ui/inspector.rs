@@ -76,14 +76,6 @@ pub(super) fn kind_words(row: &ModRow) -> &'static str {
     }
 }
 
-/// The issues of `listing` that name the mod `name`.
-pub(super) fn issues_of<'a>(
-    listing: &'a Listing,
-    name: &'a str,
-) -> impl Iterator<Item = &'a Issue> {
-    (listing.issues.iter()).filter(move |issue| issue.mods.iter().any(|m| m == name))
-}
-
 /// The history lines that touched the mod `name`.
 pub(super) fn history_of<'a>(
     history: &'a [HistoryLine],
@@ -162,9 +154,8 @@ impl Ready {
     fn inspector(&mut self, ui: &mut egui::Ui, layout: &Layout, back: bool) {
         let listing = &layout.listing;
         let selected = &self.mods.selection;
-        let focus = (selected.focus().map(str::to_string))
-            .or_else(|| selected.in_order(&layout.order).into_iter().next());
-        let row = focus.and_then(|name| layout.row(&name).cloned());
+        let focus = (selected.focus()).or_else(|| layout.first_of(selected.names()));
+        let row = focus.and_then(|name| layout.row(name).cloned());
         let Some(row) = row else {
             if side_header(ui, "Details", "", back) {
                 self.close_side();
@@ -193,9 +184,7 @@ impl Ready {
             .as_ref()
             .map(LibraryEntry::options)
             .unwrap_or_default();
-        let warnings = issues_of(listing, &row.name)
-            .filter(|i| !i.is_problem())
-            .count();
+        let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
         let folder = self.known_folder(&row);
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
@@ -240,7 +229,7 @@ impl Ready {
             .show(ui, |ui| {
                 pad(ui, |ui| match open {
                     InspectorTab::Overview => {
-                        overview(ui, listing, &row, entry.as_ref(), folder, &mut acts)
+                        overview(ui, layout, &row, entry.as_ref(), folder, &mut acts)
                     }
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
                     InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
@@ -358,7 +347,7 @@ impl Ready {
 /// What the mod is, what it needs and where it came from, then its buttons.
 fn overview(
     ui: &mut egui::Ui,
-    listing: &Listing,
+    layout: &Layout,
     row: &ModRow,
     entry: Option<&LibraryEntry>,
     folder: Option<PathBuf>,
@@ -369,8 +358,8 @@ fn overview(
         let size = crate::size::size(entry.bytes);
         fact(ui, "Size", &[format!("{files}, {size}")]);
     }
-    let mut needs = vec![format!("{} is installed.", game_name(&listing.game))];
-    let problems = issues_of(listing, &row.name).filter(|issue| issue.is_problem());
+    let mut needs = vec![format!("{} is installed.", game_name(&layout.listing.game))];
+    let problems = (layout.issues_of(&row.name)).filter(|issue| issue.is_problem());
     needs.extend(problems.map(|issue| sentence_of(issue.title())));
     fact(ui, "Needs", &needs);
     let unknown = "kjk does not know where this mod came from.";
@@ -435,7 +424,7 @@ fn conflicts_tab(
     cards: usize,
     acts: &mut Vec<Act>,
 ) {
-    let issues: Vec<&Issue> = issues_of(&layout.listing, &row.name).collect();
+    let issues: Vec<&Issue> = layout.issues_of(&row.name).collect();
     if issues.is_empty() {
         widgets::muted(
             ui,

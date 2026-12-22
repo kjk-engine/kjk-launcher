@@ -100,6 +100,8 @@ impl Filter {
 pub struct Marks {
     pub problems: usize,
     pub warnings: usize,
+    /// The places in `Listing::issues` of the issues that name the mod.
+    issues: Vec<usize>,
     /// The earlier mods whose files this mod replaces.
     pub replaces: BTreeSet<String>,
     /// The later mods that replace files of this mod.
@@ -127,9 +129,10 @@ pub fn marks(listing: &Listing) -> HashMap<String, Marks> {
         .map(|(at, row)| (row.name.as_str(), at))
         .collect();
     let mut marks: HashMap<String, Marks> = HashMap::new();
-    for issue in &listing.issues {
+    for (at, issue) in listing.issues.iter().enumerate() {
         for name in &issue.mods {
             let mark = marks.entry(name.clone()).or_default();
+            mark.issues.push(at);
             if issue.is_problem() {
                 mark.problems += 1;
             } else {
@@ -413,6 +416,21 @@ impl Layout {
     /// The row of the mod `name`.
     pub fn row(&self, name: &str) -> Option<&ModRow> {
         self.listing.mods.get(*self.place.get(name)?)
+    }
+
+    /// The mod of `names` that loads first.
+    pub fn first_of<'a>(&self, names: &'a BTreeSet<String>) -> Option<&'a str> {
+        (names.iter())
+            .filter_map(|name| Some((self.place.get(name)?, name.as_str())))
+            .min()
+            .map(|(_, name)| name)
+    }
+
+    /// The issues that name the mod `name`, in the order of the list.
+    pub fn issues_of(&self, name: &str) -> impl Iterator<Item = &Issue> {
+        (self.marks.get(name).into_iter())
+            .flat_map(|marks| &marks.issues)
+            .filter_map(|at| self.listing.issues.get(*at))
     }
 
     /// Whether the switch of the group header `line` turns the group's mods

@@ -593,12 +593,13 @@ impl Ready {
             ui,
             "Steam can also count the time you play kjk under KOTOR or KOTOR II. Open that game's Properties in Steam and paste this line into Launch options.",
         );
-        let launcher = std::env::current_exe().unwrap_or_default();
-        let line = crate::args::steam_line(&launcher);
+        let line = self.looked.steam_line.get((), |()| {
+            crate::args::steam_line(&std::env::current_exe().unwrap_or_default())
+        });
         let mut copy = false;
         widgets::row(
             ui,
-            |ui| widgets::wrapped_mono(ui, &line, theme::INK),
+            |ui| widgets::wrapped_mono(ui, line, theme::INK),
             |ui| copy = widgets::compact_button(ui, "Copy").clicked(),
         );
         if copy {
@@ -623,6 +624,9 @@ pub(super) struct Looked {
     pub(super) skill: Kept<(PathBuf, u64), Option<PathBuf>>,
     /// The default kjk folder, when the player moved kjk's folder.
     default_folder: Kept<u64, Option<PathBuf>>,
+    /// The line for Steam's launch options. It names the launcher's own
+    /// program, which stays the same while the launcher runs.
+    pub(super) steam_line: Kept<(), String>,
     /// The programs of the player's own builds that are gone.
     pub(super) own_gone: Kept<u64, HashSet<PathBuf>>,
 }
