@@ -1092,6 +1092,9 @@ impl Client {
         if same_profile && listing.rev < self.view.shown {
             return;
         }
+        if !self.has("game_setup") {
+            listing.setup = None;
+        }
         self.view.shown = listing.rev;
         self.view.names = Names::new(&self.view.library, Some(&listing));
         self.view.name_issues(&mut listing.issues);

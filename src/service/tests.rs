@@ -715,10 +715,12 @@ fn a_library_move_reports_its_progress_and_what_moved() {
 }
 
 /// Plays the frames of the window for `time`: it reads the service and asks
-/// for the full check when that is due at the time `now` tells.
+/// for the full check when that is due at the time `now` tells. On a busy
+/// computer it goes on until the service answered everything.
 fn frames(client: &mut Client, time: Duration, now: impl Fn() -> Instant) {
-    let deadline = Instant::now() + time;
-    while Instant::now() < deadline {
+    let start = Instant::now();
+    let waits = |client: &Client| !client.asked.is_empty() && start.elapsed() < 20 * time;
+    while start.elapsed() < time || waits(client) {
         client.poll();
         client.check_shown(now());
         std::thread::sleep(Duration::from_millis(5));

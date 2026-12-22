@@ -512,6 +512,9 @@ pub struct Listing {
     /// The profile's groups. kjk's M2 service does not send them yet, and
     /// then the list shows no groups.
     pub groups: Option<Vec<Group>>,
+    /// The parts of the game that the profile uses. Only a service with the
+    /// feature `game_setup` sends them.
+    pub setup: Option<Setup>,
 }
 
 impl Listing {
@@ -531,6 +534,100 @@ impl Listing {
         (groups.iter())
             .flat_map(|group| (group.mods.iter()).map(|m| (m.as_str(), group.name.as_str())))
             .collect()
+    }
+}
+
+/// The parts of the game that a profile uses (`setup` in the reply to
+/// `list`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub game: GameSetup,
+    pub jedi_academy: AcademySetup,
+    #[serde(rename = "override")]
+    pub override_folder: OverrideSetup,
+    pub workshop: WorkshopSetup,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GameSetup {
+    /// The profile's own combat mode: `ja`, `advanced` or the ID of a mod.
+    /// Without one, the game's settings choose the mode.
+    pub combat_mode: Option<String>,
+}
+
+/// Jedi Academy in a profile.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AcademySetup {
+    /// Whether the profile has Jedi Academy on. It can be on while kjk does
+    /// not find Jedi Academy.
+    pub on: bool,
+    pub state: AcademyState,
+    /// The mods that wait while Jedi Academy is off or missing. The service
+    /// lists them while it is on, too.
+    pub mods: Vec<String>,
+}
+
+/// Whether a session of the profile uses Jedi Academy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AcademyState {
+    #[default]
+    On,
+    Off,
+    /// kjk does not find Jedi Academy on this computer.
+    #[serde(other)]
+    Missing,
+}
+
+/// The game's Override folder in a profile.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OverrideSetup {
+    pub on: bool,
+    pub files: usize,
+}
+
+/// The Steam Workshop in a profile.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WorkshopSetup {
+    /// Whether the game reads Steam Workshop items. KOTOR does not.
+    pub supported: bool,
+    pub on: bool,
+    /// The installed items in load order. The last one wins.
+    pub items: Vec<WorkshopItem>,
+}
+
+/// One installed Steam Workshop item.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WorkshopItem {
+    pub id: String,
+    /// The item's title, when kjk knows it.
+    pub title: Option<String>,
+    pub on: bool,
+    /// Whether the game loads the item.
+    pub loads: bool,
+}
+
+impl WorkshopItem {
+    /// The words of the item's row.
+    pub fn title(&self) -> String {
+        match &self.title {
+            Some(title) => title.clone(),
+            None => format!("Workshop item {}", self.id),
+        }
+    }
+
+    /// The item's page on Steam.
+    pub fn page(&self) -> String {
+        format!(
+            "https://steamcommunity.com/sharedfiles/filedetails/?id={}",
+            self.id
+        )
     }
 }
 
@@ -945,6 +1042,15 @@ fn options_of(metadata: &Value) -> Vec<ModOption> {
     (metadata.get("options").cloned())
         .and_then(|options| serde_json::from_value(options).ok())
         .unwrap_or_default()
+}
+
+/// `n` with a comma before each group of three digits, such as "1,204".
+pub fn number(n: usize) -> String {
+    let digits = n.to_string();
+    let groups: Vec<&str> = (digits.as_bytes().rchunks(3).rev())
+        .map(|group| std::str::from_utf8(group).unwrap_or_default())
+        .collect();
+    groups.join(",")
 }
 
 /// "1 change" or "3 changes".

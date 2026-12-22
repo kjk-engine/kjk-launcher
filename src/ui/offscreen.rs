@@ -60,7 +60,7 @@ impl egui::DroppedFile for Dropped {
 }
 
 /// Runs the launcher for `time`.
-fn run_for(harness: &mut Harness<'_, App>, time: Duration) {
+pub(super) fn run_for(harness: &mut Harness<'_, App>, time: Duration) {
     let end = Instant::now() + time;
     while Instant::now() < end {
         harness.step();
@@ -69,23 +69,26 @@ fn run_for(harness: &mut Harness<'_, App>, time: Duration) {
 }
 
 /// The words of each visible label, with the middle of its control and
-/// whether it can be clicked, from the top.
-fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, bool)> {
+/// whether it can be clicked, from the top. The description of a control
+/// follows its label.
+pub(super) fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, bool)> {
     let window = harness.ctx.content_rect();
     let mut found: Vec<(String, egui::Pos2, bool)> = harness
         .query_all(egui_kittest::kittest::by().recursive(true))
-        .filter_map(|node| {
+        // egui lists each line of a wrapped text once more.
+        .filter(|node| node.accesskit_node().role() != egui::Role::TextRun)
+        .flat_map(|node| {
             let inner = node.accesskit_node();
-            // egui lists each line of a wrapped text once more.
-            if inner.role() == egui::Role::TextRun {
-                return None;
-            }
-            let words = inner.label().or(inner.value())?.trim().to_string();
-            let rect = node.rect();
             // Plain text that the player can select takes clicks as well.
             let clicks = inner.role() != egui::Role::Label
                 && inner.data().supports_action(egui::accesskit::Action::Click);
-            (!words.is_empty() && window.intersects(rect)).then_some((words, rect.center(), clicks))
+            [inner.label().or(inner.value()), inner.description()]
+                .into_iter()
+                .flatten()
+                .map(|words| words.trim().to_string())
+                .filter(|words| !words.is_empty() && window.intersects(node.rect()))
+                .map(|words| (words, node.rect().center(), clicks))
+                .collect::<Vec<_>>()
         })
         .collect();
     found.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
@@ -94,7 +97,7 @@ fn labels(harness: &Harness<'_, App>) -> Vec<(String, egui::Pos2, bool)> {
 
 /// The place of the control a step names: a label with exactly those words,
 /// or else one that contains them. Controls that take clicks come first.
-fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
+pub(super) fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
     let (words, nth) = match target.rsplit_once(" @") {
         Some((words, n)) if n.parse::<usize>().is_ok() => (words, n.parse().unwrap_or(1)),
         _ => (target, 1),
@@ -118,7 +121,7 @@ fn find(harness: &Harness<'_, App>, target: &str) -> egui::Pos2 {
     panic!("nothing on screen is labelled {target:?}. On screen: {seen:#?}");
 }
 
-fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
+pub(super) fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
     harness.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {

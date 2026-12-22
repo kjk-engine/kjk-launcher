@@ -420,6 +420,13 @@ impl Ready {
                 self.service.game_folder_changed();
             }
             FolderChecked::Refused(why) => {
+                // Setup on Play has a line for the reason, and Mods has not.
+                if self.tab == Tab::Mods {
+                    self.notice = Some(Notice::Error(format!(
+                        "kjk does not find {} in that folder (\"{why}\").",
+                        game.name()
+                    )));
+                }
                 self.folder_problems.insert(game.key(), why);
             }
             FolderChecked::CannotCheck => {

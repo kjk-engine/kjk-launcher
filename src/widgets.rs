@@ -496,6 +496,13 @@ pub fn name_check(response: &egui::Response, on: bool, words: &str) {
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words));
 }
 
+/// Adds the other words of a row drawn by hand to its name, such as its tag,
+/// for screen readers and for the scripts of `ui/offscreen.rs`. The row must
+/// have a name.
+pub fn describe(ui: &egui::Ui, response: &egui::Response, words: &str) {
+    (ui.ctx()).accesskit_node_builder(response.id, |node| node.set_description(words));
+}
+
 /// The focus outline of `add`, for a control drawn by hand. A control that
 /// gets the focus from the keyboard is scrolled into view. The outline may
 /// reach past the edge of a scrolling list, so it is drawn a little outside

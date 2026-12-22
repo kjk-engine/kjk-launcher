@@ -11,6 +11,7 @@ pub mod cli;
 pub mod config;
 pub mod couch;
 pub mod folders;
+pub mod game_setup;
 pub mod github;
 pub mod install;
 pub mod kept;

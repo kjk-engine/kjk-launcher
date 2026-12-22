@@ -4,6 +4,12 @@
 use super::*;
 use crate::service::view::{Group, Issue};
 
+/// Game setup as one row.
+const FOLDED: Unfolded = Unfolded {
+    parts: false,
+    items: false,
+};
+
 /// The names of a word's letters, such as `["a", "b"]` for "ab".
 fn names(word: &str) -> Vec<String> {
     word.chars().map(|c| c.to_string()).collect()
@@ -64,17 +70,17 @@ fn group(name: &str, mods: &str) -> Group {
 
 /// The lines of `listing` as one short word each, such as "setup", "1a",
 /// "[Fixes 2]" or "[No group 1]+" for a folded header.
-fn shown(
-    listing: &Listing,
-    filter: &Filter,
-    folded: &BTreeSet<String>,
-    setup_open: bool,
-) -> String {
-    let lines = Layout::new(Arc::new(listing.clone()), filter, folded, setup_open).lines;
+fn shown(listing: &Listing, filter: &Filter, folded: &BTreeSet<String>, parts: bool) -> String {
+    let open = Unfolded {
+        parts,
+        items: false,
+    };
+    let lines = Layout::new(Arc::new(listing.clone()), filter, folded, open).lines;
     (lines.lines.iter())
         .map(|line| match line {
             Line::Setup => "setup".to_string(),
-            Line::Part(index) => listing.mods[*index].name.clone(),
+            Line::Part(part) => part.title("install").to_string(),
+            Line::Item(index) => format!("item {index}"),
             Line::Group {
                 key, shown, folded, ..
             } => format!(
@@ -90,7 +96,7 @@ fn shown(
 
 /// The lines of `listing` with `filter` and nothing folded.
 fn filtered(listing: &Listing, filter: &Filter) -> Lines {
-    Layout::new(Arc::new(listing.clone()), filter, &BTreeSet::new(), false).lines
+    Layout::new(Arc::new(listing.clone()), filter, &BTreeSet::new(), FOLDED).lines
 }
 
 /// Plays `commands` on `order` the way kjk's service does: `top` puts a
@@ -202,6 +208,20 @@ fn the_first_moved_mod_goes_to_the_top_and_the_others_after_their_neighbour() {
 }
 
 #[test]
+fn a_workshop_item_moves_with_one_command() {
+    for (new, to) in [
+        ("cab", json!("top")),
+        ("acb", json!({ "after": "a" })),
+        ("abc", json!({ "after": "b" })),
+    ] {
+        assert_eq!(
+            move_item(&names(new), "c"),
+            [json!({ "cmd": "workshop_move", "item": "c", "to": to })]
+        );
+    }
+}
+
+#[test]
 fn a_reorder_keeps_the_parts_of_the_game_first() {
     let mut list = listing("abc");
     reorder(&mut list, &names("cab"));
@@ -241,7 +261,7 @@ fn groups_head_each_run_and_fold() {
     let plain = listing("ab");
     assert_eq!(
         shown(&plain, &all, &none, true),
-        "setup install override 1a 2b"
+        "setup install Override folder 1a 2b"
     );
 }
 
@@ -261,7 +281,7 @@ fn a_group_header_names_the_mods_of_its_run() {
         .find(|row| row.name == "c")
         .unwrap()
         .enabled = false;
-    let layout = Layout::new(Arc::new(list), &Filter::default(), &BTreeSet::new(), false);
+    let layout = Layout::new(Arc::new(list), &Filter::default(), &BTreeSet::new(), FOLDED);
     let on: Vec<bool> = (layout.lines.lines.iter())
         .filter(|line| matches!(line, Line::Group { .. }))
         .map(|line| layout.turns_group_on(line))
@@ -514,16 +534,6 @@ fn the_alert_bar_shows_problems_before_warnings() {
 }
 
 #[test]
-fn game_setup_names_the_parts_that_are_on() {
-    let mut list = listing("a");
-    assert_eq!(setup_summary(&list, "KOTOR"), "KOTOR, Override folder");
-    list.mods[1].enabled = false;
-    assert_eq!(setup_summary(&list, "KOTOR"), "KOTOR");
-    assert_eq!(part_key(&list.mods[1]), Some("override"));
-    assert_eq!(part_key(&list.mods[0]), None);
-}
-
-#[test]
 fn chips_name_missing_files_and_other_pauses() {
     let cases = [
         (None, None),
@@ -591,7 +601,7 @@ fn a_list_of_forty_thousand_mods_lays_out_in_time() {
         ..Filter::default()
     };
     for filter in [&Filter::default(), &filter] {
-        let layout = Layout::new(list.clone(), filter, &BTreeSet::new(), false);
+        let layout = Layout::new(list.clone(), filter, &BTreeSet::new(), FOLDED);
         assert_eq!(layout.lines.shown, 40_000);
         assert_eq!(layout.alerts.len(), 39_999);
         assert!(layout.row("mod-39999").is_some());
@@ -615,22 +625,31 @@ fn a_list_of_forty_thousand_mods_lays_out_in_time() {
 fn a_layout_stays_until_the_list_the_filter_or_a_fold_changes() {
     let list = Arc::new(big(20));
     let (filter, folded) = (Filter::default(), BTreeSet::new());
-    let layout = Layout::new(list.clone(), &filter, &folded, false);
+    let layout = Layout::new(list.clone(), &filter, &folded, FOLDED);
     let search = Filter {
         search: "1".into(),
         ..Filter::default()
     };
     let fold = BTreeSet::from(["Group 0".to_string()]);
     let same_mods = Arc::new((*list).clone());
+    let parts = Unfolded {
+        parts: true,
+        items: false,
+    };
+    let items = Unfolded {
+        parts: false,
+        items: true,
+    };
     let cases = [
-        (&list, &filter, &folded, false, true),
-        (&same_mods, &filter, &folded, false, false),
-        (&list, &search, &folded, false, false),
-        (&list, &filter, &fold, false, false),
-        (&list, &filter, &folded, true, false),
+        (&list, &filter, &folded, FOLDED, true),
+        (&same_mods, &filter, &folded, FOLDED, false),
+        (&list, &search, &folded, FOLDED, false),
+        (&list, &filter, &fold, FOLDED, false),
+        (&list, &filter, &folded, parts, false),
+        (&list, &filter, &folded, items, false),
     ];
-    for (list, filter, folded, setup_open, expected) in cases {
-        assert_eq!(layout.fits(list, filter, folded, setup_open), expected);
+    for (list, filter, folded, setup, expected) in cases {
+        assert_eq!(layout.fits(list, filter, folded, setup), expected);
     }
     assert_eq!(layout.title("mod-00003"), "mod-00003");
     assert_eq!(layout.row("gone"), None);
@@ -710,7 +729,7 @@ fn a_file_can_be_preferred_only_where_kjk_can_hide_the_other_mods_file() {
         }
         // The issue can name the mods in any order.
         let issue = issue(code, "ba");
-        let layout = Layout::new(Arc::new(listing), &Filter::default(), &set(""), false);
+        let layout = Layout::new(Arc::new(listing), &Filter::default(), &set(""), FOLDED);
         assert_eq!(layout.winner(&issue), Some("b"));
         let offered: Vec<String> = (names("ab").into_iter())
             .filter(|name| layout.can_prefer(&issue, name))

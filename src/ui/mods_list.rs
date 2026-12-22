@@ -6,7 +6,9 @@
 
 use super::ask::Held;
 use super::mods::NameDialog;
+use super::setup_rows::{item_menu_items, ItemAction, ItemMenu};
 use super::*;
+use crate::game_setup::{self, Part, Unfolded};
 use crate::kept::Kept;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
 use crate::service::names::quoted;
@@ -41,6 +43,8 @@ pub(super) struct ModsView {
     pub(super) selection: list::Selection,
     /// Whether Game setup shows each part of the game.
     setup_open: bool,
+    /// Whether the Steam Workshop shows each item.
+    pub(super) items_open: bool,
     flashes: list::Flashes,
     /// The list as the window showed it last, to find the rows that a new
     /// list changes.
@@ -137,6 +141,20 @@ impl ModsView {
         }
     }
 
+    /// How far Game setup is unfolded. It shows the parts of the game while
+    /// the game cannot start.
+    pub(super) fn unfolded(&self, listing: &Listing) -> Unfolded {
+        Unfolded {
+            parts: self.setup_open || listing.health.cant_start(),
+            items: self.items_open,
+        }
+    }
+
+    /// Whether the player drags a mod or a Steam Workshop item.
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Whether a dialog or the add sheet is open over the tab.
     pub(super) fn dialog_open(&self) -> bool {
         self.dialog.is_some()
@@ -167,11 +185,32 @@ impl ModsView {
     }
 }
 
-/// Mods dragged with the pointer.
+/// Mods or a Steam Workshop item dragged with the pointer.
 struct Drag {
+    what: Dragged,
+    /// The names of the mods, or the ID of the item.
     names: BTreeSet<String>,
-    /// The mod above which they would go, or `None` for the bottom.
+    /// The mod or the item above which they would go, or `None` for the
+    /// bottom.
     before: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dragged {
+    Mods,
+    Item,
+}
+
+impl Dragged {
+    /// The name of the mod or of the item in `line`, when the dragged rows
+    /// can go next to it.
+    fn name_in<'a>(self, listing: &'a Listing, line: &Line) -> Option<&'a str> {
+        match (self, line) {
+            (Dragged::Mods, Line::Mod { index, .. }) => Some(&listing.mods[*index].name),
+            (Dragged::Item, Line::Item(index)) => Some(&game_setup::items(listing)[*index].id),
+            _ => None,
+        }
+    }
 }
 
 /// An open right-click menu: where it opened, and for which mods. A group's
@@ -189,10 +228,11 @@ enum Menu {
         key: String,
         mods: Vec<String>,
     },
+    Item(ItemMenu),
 }
 
 /// What the player did on a row, handled after the list is drawn.
-enum RowEvent {
+pub(super) enum RowEvent {
     Click(String, egui::Modifiers),
     Menu(String, egui::Pos2),
     Check(String),
@@ -202,14 +242,24 @@ enum RowEvent {
     GroupSwitch(Line, bool),
     GroupMenu(Line, egui::Pos2),
     Setup,
-    Part(&'static str, bool),
+    Part(Part, bool),
+    /// Folds or unfolds the Steam Workshop items.
+    Items,
+    Item(String, ItemAction),
+    ItemMenu(ItemMenu),
+    ItemDrag(String),
+    /// Asks for the folder of a missing Jedi Academy. `typed` asks for a
+    /// typed path.
+    AcademyFolder {
+        typed: bool,
+    },
     AddMod,
 }
 
 /// What the list draws with, worked out once per frame.
-struct Shown<'a> {
-    layout: &'a list::Layout,
-    game: &'a str,
+pub(super) struct Shown<'a> {
+    pub(super) layout: &'a list::Layout,
+    pub(super) game: &'a str,
     filtering: bool,
     now: Instant,
 }
@@ -358,7 +408,7 @@ impl Ready {
         let none = BTreeSet::new();
         let folded = (self.config.mods_folded.get(&listing.profile)).unwrap_or(&none);
         let mods = &mut self.mods;
-        let open = mods.setup_open || listing.health.cant_start();
+        let open = mods.unfolded(listing);
         if !mods.layout.fits(listing, &mods.filter, folded, open) {
             mods.layout = Arc::new(list::Layout::new(
                 listing.clone(),
@@ -751,9 +801,7 @@ impl Ready {
     /// The rows of a profile with mods, in a list that draws only the rows
     /// in view.
     fn list_rows(&mut self, ui: &mut egui::Ui, frame: &Shown) -> Vec<RowEvent> {
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt("mod list")
-            .auto_shrink([false, false]);
+        let mut area = list_area();
         if let Some(name) = self.mods.scroll_to.take() {
             if let Some(at) = frame.layout.lines.row_of(&frame.layout.listing, &name) {
                 let top = at as f32 * theme::MOD_ROW;
@@ -789,13 +837,33 @@ impl Ready {
         events
     }
 
-    /// Game setup and the drop area of a profile without mods.
+    /// Game setup and the drop area of a profile without mods. They scroll,
+    /// because the Steam Workshop can have many items.
     fn empty_list(&mut self, ui: &mut egui::Ui, frame: &Shown) -> Vec<RowEvent> {
         let mut events = Vec::new();
-        for at in 0..frame.layout.lines.lines.len() {
-            let rect = row_rect(ui);
-            self.line(ui, rect, frame, at, &mut events);
+        let mut area = list_area();
+        if let Some(offset) = self.mods.drag_scroll.take() {
+            area = area.vertical_scroll_offset(offset);
         }
+        let scroll = self.pending_scroll_delta;
+        let output = area.show(ui, |ui| {
+            nav::apply_scroll(ui, scroll);
+            for at in 0..frame.layout.lines.lines.len() {
+                let rect = row_rect(ui);
+                if at == 0 {
+                    self.mods.list_top = rect.top();
+                }
+                self.line(ui, rect, frame, at, &mut events);
+            }
+            self.drop_line(ui, frame);
+            self.drop_area(ui, &mut events);
+        });
+        self.mods.scrolled = (output.state.clamped_offset().y, output.inner_rect.height());
+        events
+    }
+
+    /// The box of a profile without mods where the player can drop files.
+    fn drop_area(&mut self, ui: &mut egui::Ui, events: &mut Vec<RowEvent>) {
         ui.add_space(theme::SPACE_2);
         let width = ui.available_width() - 2.0 * LIST_LEFT;
         ui.horizontal(|ui| {
@@ -820,7 +888,6 @@ impl Ready {
                 },
             );
         });
-        events
     }
 
     /// One line of the list in `rect`.
@@ -836,77 +903,14 @@ impl Ready {
         let id = ui.scope_id().with(("mod line", at));
         match line {
             Line::Setup => self.setup_line(ui, rect, id, frame, events),
-            Line::Part(index) => part_line(
-                ui,
-                rect,
-                id,
-                frame,
-                &frame.layout.listing.mods[*index],
-                events,
-            ),
+            Line::Part(part) => self.part_line(ui, rect, id, frame, *part, events),
+            Line::Item(index) => self.item_line(ui, rect, id, frame, *index, events),
             Line::Group {
                 key, shown, folded, ..
             } => group_line(ui, rect, id, frame, line, key, *shown, *folded, events),
             Line::Mod { index, number } => {
                 self.mod_line(ui, rect, id, frame, *index, *number, events)
             }
-        }
-    }
-
-    /// The Game setup row: a chevron, "Game setup", the parts of the game
-    /// that are on, and the profile's state.
-    fn setup_line(
-        &mut self,
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        id: egui::Id,
-        frame: &Shown,
-        events: &mut Vec<RowEvent>,
-    ) {
-        let response = ui
-            .interact(rect, id, egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let painter = ui.painter();
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(theme::RADIUS_SM),
-            theme::SURFACE,
-        );
-        let middle = rect.center().y;
-        let open = self.mods.setup_open || frame.layout.listing.health.cant_start();
-        let chevron = rect.left() + theme::SPACE_2 + theme::MOD_NUMBER - theme::SIGN / 2.0;
-        widgets::paint_fold(painter, egui::pos2(chevron, middle), open, theme::INK_FAINT);
-        let left = rect.left() + theme::SPACE_2 + theme::MOD_NUMBER + theme::SPACE_2;
-        let title = widgets::paint_centred(
-            ui,
-            "Game setup",
-            Text::Label,
-            theme::INK_MUTED,
-            left,
-            middle,
-        );
-        let (state, color) = if frame.layout.listing.health.cant_start() {
-            ("Can't start", theme::ERROR)
-        } else {
-            ("Ready", theme::OK)
-        };
-        let end = rect.right() - theme::SPACE_2;
-        let state = widgets::paint_centred_to(ui, state, Text::Label, color, end, middle);
-        let summary = list::setup_summary(&frame.layout.listing, frame.game);
-        let from = title.right() + theme::SPACE_3;
-        widgets::paint_centred_within(
-            ui,
-            &summary,
-            Text::Label,
-            theme::INK_FAINT,
-            from,
-            middle,
-            state.left() - from - theme::SPACE_3,
-        );
-        widgets::focus_outline(ui, &response);
-        widgets::name(&response, "Game setup");
-        if response.clicked() {
-            events.push(RowEvent::Setup);
         }
     }
 
@@ -1090,9 +1094,15 @@ impl Ready {
         let Some(drag) = &self.mods.drag else {
             return;
         };
-        let at = match &drag.before {
-            Some(name) => frame.layout.lines.row_of(&frame.layout.listing, name),
-            None => Some(frame.layout.lines.lines.len()),
+        let lines = &frame.layout.lines.lines;
+        let name_in = |line: &Line| drag.what.name_in(&frame.layout.listing, line);
+        let at = match (&drag.before, drag.what) {
+            (Some(name), _) => lines.iter().position(|line| name_in(line) == Some(name)),
+            (None, Dragged::Mods) => Some(lines.len()),
+            // The items end above the mods.
+            (None, Dragged::Item) => (lines.iter())
+                .rposition(|line| name_in(line).is_some())
+                .map(|last| last + 1),
         };
         let Some(at) = at else {
             return;
@@ -1145,6 +1155,7 @@ impl Ready {
                     }
                     let names = self.mods.selection.names().clone();
                     self.mods.drag = Some(Drag {
+                        what: Dragged::Mods,
                         names,
                         before: None,
                     });
@@ -1165,15 +1176,18 @@ impl Ready {
                 }
                 RowEvent::Setup => self.mods.setup_open = !self.mods.setup_open,
                 RowEvent::AddMod => self.choose_files(),
-                RowEvent::Part(part, on) => {
-                    let command = json!({ "cmd": "foundation", "part": part, "on": on });
-                    let kind = part.to_string();
-                    self.edit_commands(vec![command], move |listing| {
-                        for row in listing.mods.iter_mut().filter(|row| row.kind == kind) {
-                            row.enabled = on;
-                        }
+                RowEvent::Part(part, on) => self.switch_part(part, on),
+                RowEvent::Items => self.mods.items_open = !self.mods.items_open,
+                RowEvent::Item(id, action) => self.item_action(ctx, listing, &id, action),
+                RowEvent::ItemMenu(menu) => self.mods.menu = Some(Menu::Item(menu)),
+                RowEvent::ItemDrag(id) => {
+                    self.mods.drag = Some(Drag {
+                        what: Dragged::Item,
+                        names: BTreeSet::from([id]),
+                        before: None,
                     });
                 }
+                RowEvent::AcademyFolder { typed } => self.choose_academy(ctx, typed),
             }
         }
     }
@@ -1368,10 +1382,18 @@ impl Ready {
                 self.mods.menu = None;
                 return;
             }
+            // The item left Steam while its menu was open.
+            Some(Menu::Item(menu)) if !has_item(&frame.layout.listing, &menu.id) => {
+                self.mods.menu = None;
+                return;
+            }
             Some(Menu::Row { at, .. } | Menu::Group { at, .. }) => *at,
+            Some(Menu::Item(menu)) => menu.at,
             None => return,
         };
         let mut picked: Option<MenuAction> = None;
+        // The menu goes back when it stays open.
+        let mut menu = self.mods.menu.take();
         let area = egui::Area::new(egui::Id::unique("mods row menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
@@ -1380,8 +1402,12 @@ impl Ready {
                 widgets::raised_frame().show(ui, |ui| {
                     ui.set_width(MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    picked = match &self.mods.menu {
+                    picked = match &mut menu {
                         None => None,
+                        Some(Menu::Item(menu)) => {
+                            let action = item_menu_items(ui, &frame.layout.listing, menu);
+                            action.map(|action| MenuAction::Item(menu.id.clone(), action))
+                        }
                         Some(Menu::Row { folder, .. }) => {
                             self.row_menu_items(ui, frame, folder.as_deref())
                         }
@@ -1403,11 +1429,18 @@ impl Ready {
                     .is_some_and(|at| !area.response.rect.contains(at))
         });
         let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if picked.is_some() || outside || escape {
-            self.mods.menu = None;
+        if !(picked.is_some() || outside || escape) {
+            nav::set_active_layer(ctx, area.response.layer_id);
+            self.mods.menu = menu;
+        } else if let Some(Menu::Item(ItemMenu {
+            opener: Some(opener),
+            ..
+        })) = menu
+        {
+            ctx.memory_mut(|m| m.request_focus(opener));
         }
         if let Some(action) = picked {
-            self.menu_action(frame, action);
+            self.menu_action(ctx, frame, action);
         }
     }
 
@@ -1476,7 +1509,7 @@ impl Ready {
         picked
     }
 
-    fn menu_action(&mut self, frame: &Shown, action: MenuAction) {
+    fn menu_action(&mut self, ctx: &egui::Context, frame: &Shown, action: MenuAction) {
         let listing = &frame.layout.listing;
         let order = &frame.layout.order;
         let selected = self.mods.selection.in_order(order);
@@ -1517,6 +1550,7 @@ impl Ready {
                 self.mods.dialog = Some(NameDialog::RenameGroup { from, name });
             }
             MenuAction::GroupSwitch(names, on) => self.switch_mods(listing, names, on),
+            MenuAction::Item(id, action) => self.item_action(ctx, listing, &id, action),
             MenuAction::FoldAll(fold) => {
                 let keys: BTreeSet<String> = (frame.layout.lines.lines.iter())
                     .filter_map(|line| match line {
@@ -1551,12 +1585,9 @@ impl Ready {
             let boundary = ((at.y - self.mods.list_top) / theme::MOD_ROW)
                 .round()
                 .max(0.0) as usize;
-            drag.before = (frame.layout.lines.lines.iter().enumerate().skip(boundary)).find_map(
-                |(_, line)| match line {
-                    Line::Mod { index, .. } => Some(frame.layout.listing.mods[*index].name.clone()),
-                    _ => None,
-                },
-            );
+            drag.before = (frame.layout.lines.lines.iter().skip(boundary))
+                .find_map(|line| drag.what.name_in(&frame.layout.listing, line))
+                .map(str::to_string);
             let (offset, height) = self.mods.scrolled;
             let top = self.mods.list_top + offset;
             let edge = if at.y < top + DRAG_EDGE {
@@ -1579,9 +1610,15 @@ impl Ready {
         let Some(drag) = self.mods.drag.take() else {
             return;
         };
-        let order = &frame.layout.order;
-        let new = list::drop_at(order, &drag.names, drag.before.as_deref());
-        self.move_mods(&frame.layout.listing, new);
+        let listing = &frame.layout.listing;
+        let dropped = |order: &[String]| list::drop_at(order, &drag.names, drag.before.as_deref());
+        match (drag.what, drag.names.first()) {
+            (Dragged::Item, Some(id)) => {
+                let order = game_setup::item_order(listing);
+                self.move_item(&order, id, dropped(&order));
+            }
+            _ => self.move_mods(listing, dropped(&frame.layout.order)),
+        }
     }
 }
 
@@ -1601,6 +1638,13 @@ enum MenuAction {
     RenameGroup(String),
     GroupSwitch(Vec<String>, bool),
     FoldAll(bool),
+    /// A Steam Workshop item, and what the player does with it.
+    Item(String, ItemAction),
+}
+
+/// Whether the Steam Workshop item `id` is installed.
+fn has_item(listing: &Listing, id: &str) -> bool {
+    game_setup::items(listing).iter().any(|item| item.id == id)
 }
 
 /// The items of a group header's menu. `mods` are the mods that the group
@@ -1735,70 +1779,9 @@ fn group_line(
     }
 }
 
-/// A part of the game while Game setup is unfolded: a lock for the game,
-/// which is always on, or a check box for a part that the player can turn
-/// off, then its name.
-fn part_line(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    id: egui::Id,
-    frame: &Shown,
-    row: &ModRow,
-    events: &mut Vec<RowEvent>,
-) {
-    let part = list::part_key(row);
-    let sense = if part.is_some() {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let mut response = ui.interact(rect, id, sense);
-    let middle = rect.center().y;
-    let check = egui::Rect::from_center_size(
-        egui::pos2(
-            rect.left()
-                + theme::SPACE_2
-                + theme::MOD_NUMBER
-                + theme::SPACE_2
-                + theme::MOD_CHECK / 2.0,
-            middle,
-        ),
-        egui::Vec2::splat(theme::MOD_CHECK),
-    );
-    let painter = ui.painter();
-    if part.is_some() {
-        widgets::paint_check(painter, check, row.enabled, response.hovered());
-    } else {
-        widgets::paint_lock(painter, check.center(), theme::INK_FAINT);
-        response = response.on_hover_text("The game is always on.");
-    }
-    let title = list::part_title(row, frame.game);
-    widgets::paint_centred(
-        ui,
-        &title,
-        Text::Body,
-        theme::INK,
-        check.right() + theme::SPACE_2,
-        middle,
-    );
-    if part.is_some() {
-        widgets::name_check(&response, row.enabled, &title);
-    }
-    let tag = match (part, row.enabled) {
-        (None, _) => "Required",
-        (Some(_), true) => "On",
-        (Some(_), false) => "Off",
-    };
-    let end = rect.right() - theme::SPACE_2;
-    widgets::paint_centred_to(ui, tag, Text::Label, theme::INK_FAINT, end, middle);
-    if let Some(part) = part.filter(|_| response.clicked()) {
-        events.push(RowEvent::Part(part, !row.enabled));
-    }
-}
-
 /// What marks a mod row with a tint and a 2-pixel bar at its left edge.
 #[derive(Clone, Copy)]
-enum Mark {
+pub(super) enum Mark {
     None,
     /// Another program changed the mod a moment ago: whether it was an AI,
     /// and how strong the flash still is.
@@ -1812,7 +1795,7 @@ enum Mark {
 
 /// The background of a mod row: selected or under the pointer, with its
 /// mark.
-fn paint_row_back(
+pub(super) fn paint_row_back(
     painter: &egui::Painter,
     rect: egui::Rect,
     selected: bool,
@@ -1942,6 +1925,13 @@ pub(super) fn fix_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     } else {
         button.on_hover_text(label)
     }
+}
+
+/// The area that the list scrolls in.
+fn list_area() -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt("mod list")
+        .auto_shrink([false, false])
 }
 
 /// The id of the search field.

@@ -6,6 +6,7 @@
 //! draws what this module decides, and the tests check the decisions
 //! without a window.
 
+use crate::game_setup::{self, Part, Unfolded};
 use crate::service::view::{Change, Group, Issue, Listing, ModRow, PERSON};
 use eframe::egui::{Key, Modifiers};
 use serde_json::{json, Value};
@@ -209,9 +210,11 @@ pub fn partner(marks: &HashMap<String, Marks>, selected: &str, name: &str) -> Op
 pub enum Line {
     /// The Game setup row, folded or unfolded.
     Setup,
-    /// A part of the game while Game setup is unfolded, as its index in
-    /// `Listing::mods`.
-    Part(usize),
+    /// A part of the game while Game setup is unfolded.
+    Part(Part),
+    /// A Steam Workshop item while the items are unfolded, as its index in
+    /// `game_setup::items`.
+    Item(usize),
     /// A group's header. `key` is the group's name, or `NO_GROUP` for mods
     /// after a group that belong to no group. The header stands above
     /// `count` mods, from the mod at place `first` in the load order (the
@@ -266,8 +269,7 @@ pub struct Shape<'a> {
     pub filter: &'a Filter,
     /// The keys of the folded groups.
     pub folded: &'a BTreeSet<String>,
-    /// Whether Game setup shows each part of the game.
-    pub setup_open: bool,
+    pub setup: Unfolded,
     pub marks: &'a HashMap<String, Marks>,
 }
 
@@ -282,13 +284,7 @@ pub fn lines(listing: &Listing, shape: Shape) -> Lines {
         lines: vec![Line::Setup],
         ..Lines::default()
     };
-    if shape.setup_open {
-        out.lines.extend(
-            (listing.mods.iter().enumerate())
-                .filter(|(_, row)| row.foundation())
-                .map(|(index, _)| Line::Part(index)),
-        );
-    }
+    out.lines.extend(game_setup::lines(listing, shape.setup));
     let filtering = shape.filter.active();
     let mods: Vec<(usize, &ModRow)> = (listing.mods.iter().enumerate())
         .filter(|(_, row)| !row.foundation())
@@ -348,7 +344,7 @@ pub struct Layout {
     pub listing: Arc<Listing>,
     pub filter: Filter,
     folded: BTreeSet<String>,
-    setup_open: bool,
+    setup: Unfolded,
     pub marks: HashMap<String, Marks>,
     pub lines: Lines,
     /// The mods' names in load order.
@@ -366,13 +362,13 @@ impl Layout {
         listing: Arc<Listing>,
         filter: &Filter,
         folded: &BTreeSet<String>,
-        setup_open: bool,
+        setup: Unfolded,
     ) -> Layout {
         let marks = marks(&listing);
         let shape = Shape {
             filter,
             folded,
-            setup_open,
+            setup,
             marks: &marks,
         };
         Layout {
@@ -387,7 +383,7 @@ impl Layout {
                 .collect(),
             filter: filter.clone(),
             folded: folded.clone(),
-            setup_open,
+            setup,
             marks,
             listing,
         }
@@ -401,10 +397,10 @@ impl Layout {
         listing: &Arc<Listing>,
         filter: &Filter,
         folded: &BTreeSet<String>,
-        setup_open: bool,
+        setup: Unfolded,
     ) -> bool {
         Arc::ptr_eq(&self.listing, listing)
-            && self.setup_open == setup_open
+            && self.setup == setup
             && self.filter == *filter
             && self.folded == *folded
     }
@@ -535,6 +531,29 @@ pub fn drop_at(order: &[String], selected: &BTreeSet<String>, before: Option<&st
 /// mod gets its command, because a mod that keeps its place among the moved
 /// mods can still need one.
 pub fn move_commands(new: &[String], moved: &BTreeSet<String>) -> Vec<Value> {
+    placed(
+        new,
+        moved,
+        |name, to| json!({ "cmd": "move", "name": name, "to": to }),
+    )
+}
+
+/// The command that puts the Steam Workshop item `id` where `new` has it.
+pub fn move_item(new: &[String], id: &str) -> Vec<Value> {
+    placed(
+        new,
+        &BTreeSet::from([id.to_string()]),
+        |item, to| json!({ "cmd": "workshop_move", "item": item, "to": to }),
+    )
+}
+
+/// A `command` for each name in `moved`, from the top down, with the place
+/// that `new` has for it.
+fn placed(
+    new: &[String],
+    moved: &BTreeSet<String>,
+    command: impl Fn(&str, Value) -> Value,
+) -> Vec<Value> {
     (new.iter().enumerate())
         .filter(|(_, name)| moved.contains(*name))
         .map(|(at, name)| {
@@ -542,7 +561,7 @@ pub fn move_commands(new: &[String], moved: &BTreeSet<String>) -> Vec<Value> {
                 0 => json!("top"),
                 _ => json!({ "after": new[at - 1] }),
             };
-            json!({ "cmd": "move", "name": name, "to": to })
+            command(name, to)
         })
         .collect()
 }
@@ -994,37 +1013,6 @@ pub fn alert_order(listing: &Listing) -> Vec<usize> {
         (0..listing.issues.len()).partition(|at| listing.issues[*at].is_problem());
     problems.extend(warnings);
     problems
-}
-
-/// The name of a part of the game in the Game setup rows.
-pub fn part_title(row: &ModRow, game: &str) -> String {
-    match row.kind.as_str() {
-        "install" => game.to_string(),
-        "override" => "Override folder".into(),
-        "workshop" => "Steam Workshop".into(),
-        "movie_duels" => "Movie Duels".into(),
-        _ => row.name.clone(),
-    }
-}
-
-/// The `part` that the command `foundation` takes for a part of the game
-/// that the player can turn on or off.
-pub fn part_key(row: &ModRow) -> Option<&'static str> {
-    match row.kind.as_str() {
-        "override" => Some("override"),
-        "workshop" => Some("workshop"),
-        _ => None,
-    }
-}
-
-/// The folded Game setup row's summary: the parts of the game that are on,
-/// such as "KOTOR, Override folder".
-pub fn setup_summary(listing: &Listing, game: &str) -> String {
-    (listing.mods.iter())
-        .filter(|row| row.foundation() && row.enabled)
-        .map(|row| part_title(row, game))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]

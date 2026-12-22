@@ -19,6 +19,9 @@ mod offscreen;
 mod panes;
 mod play;
 mod settings;
+mod setup_rows;
+#[cfg(all(test, unix))]
+mod tests;
 mod versions;
 
 use crate::backup::{self, Backup};
@@ -455,9 +458,21 @@ impl App {
         steam: Option<SteamReason>,
         cli_couch: Option<bool>,
     ) -> App {
+        App::open(ctx, config::open_noting(), args, steam, cli_couch)
+    }
+
+    /// The launcher with the folders and the settings in `opened`, and the
+    /// words of a problem with its folder.
+    fn open(
+        ctx: &egui::Context,
+        opened: Result<(Paths, Config, Option<String>), String>,
+        args: Vec<String>,
+        steam: Option<SteamReason>,
+        cli_couch: Option<bool>,
+    ) -> App {
         theme::install(ctx);
         frame::start(ctx);
-        match config::open_noting() {
+        match opened {
             Ok((paths, config, moved)) => {
                 let paths_launcher_cache = paths.launcher_cache_file.clone();
                 install::clean_leftovers(&paths);

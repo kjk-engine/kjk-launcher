@@ -1,0 +1,216 @@
+//! The launcher's window against `tests/stub_serve.sh`, a stand-in for the
+//! mod service. Each test opens the launcher in a folder of its own and
+//! draws it into memory. It clicks and presses keys as a player does, and
+//! checks the words on screen and the requests that the service received.
+
+use super::offscreen::{click, find, labels, run_for};
+use super::*;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::Harness;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// How long a test waits for the words or the request that it expects.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long a test lets the launcher run before it says that nothing came.
+const QUIET: Duration = Duration::from_millis(400);
+
+const K1: &str = "k1";
+const TSL: &str = "tsl";
+
+struct Window {
+    harness: Harness<'static, App>,
+    dir: PathBuf,
+}
+
+impl Window {
+    /// The Mods tab with the mods of `game`, once its list shows. `name` is
+    /// the name of the test's folder, and `mode` is how the stand-in service
+    /// behaves.
+    fn mods(name: &str, mode: &str, game: &str) -> Window {
+        let mut window = Window::open(name, mode, |config| {
+            config.mods_game = Some(game.to_string());
+        });
+        window.wait_until("Game setup", |window| {
+            // A check of kjk may take one second in the tests. On a busy
+            // computer the stub needs longer, and the launcher asks again.
+            let ready = window.ready();
+            if matches!(ready.games, Games::Known(_, None)) {
+                ready.games = Games::Stale;
+            }
+            window.shows("Game setup")
+        });
+        window
+    }
+
+    /// The launcher on the Mods tab, with `change` made to its settings.
+    fn open(name: &str, mode: &str, change: impl FnOnce(&mut Config)) -> Window {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("kjk-launcher-ui-{name}-{id}"));
+        let _ = fs::remove_dir_all(&dir);
+        let program = stub(&dir, mode);
+        let mut paths = Paths::at(dir.join("launcher"));
+        // Nothing of the player's own kjk folder is read or changed.
+        paths.kjk_data = Some(dir.join("kjk"));
+        fs::create_dir_all(dir.join("kjk")).unwrap();
+        fs::create_dir_all(&paths.root).unwrap();
+        let mut config = Config {
+            current: Some(crate::own::add(&paths, "stub", &program).unwrap()),
+            check_on_start: false,
+            ..Config::default()
+        };
+        change(&mut config);
+        let mut harness = Harness::builder()
+            .with_size(theme::WINDOW)
+            .build_eframe(|cc| {
+                let opened = Ok((paths, config, None));
+                let mut app = App::open(&cc.egui_ctx, opened, Vec::new(), None, None);
+                if let App::Ready(ready) = &mut app {
+                    ready.tab = Tab::Mods;
+                }
+                app
+            });
+        harness.step();
+        Window { harness, dir }
+    }
+
+    fn ready(&mut self) -> &mut Ready {
+        match self.harness.state_mut() {
+            App::Ready(ready) => ready,
+            App::Broken(why) => panic!("{why}"),
+        }
+    }
+
+    /// Runs the launcher until `done`, and fails when that takes too long.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&mut Window) -> bool) {
+        let end = Instant::now() + PATIENCE;
+        while !done(self) {
+            let words = self.words();
+            assert!(Instant::now() < end, "timed out: {what}. {words:#?}");
+            run_for(&mut self.harness, Duration::from_millis(30));
+        }
+    }
+
+    /// The words on screen, from the top.
+    fn words(&self) -> Vec<String> {
+        labels(&self.harness)
+            .into_iter()
+            .map(|(words, ..)| words)
+            .collect()
+    }
+
+    fn shows(&self, words: &str) -> bool {
+        self.words().iter().any(|label| label.contains(words))
+    }
+
+    fn wait_for(&mut self, words: &str) {
+        self.wait_until(words, |window| window.shows(words));
+    }
+
+    /// Whether the check box named `name` is on, or `None` when it does not
+    /// work.
+    fn checked(&self, name: &str) -> Option<bool> {
+        let found = (self.harness)
+            .query_all(egui_kittest::kittest::by().recursive(true))
+            .find(|node| {
+                let node = node.accesskit_node();
+                node.role() == egui::Role::CheckBox && node.label().as_deref() == Some(name)
+            });
+        let node = found.unwrap_or_else(|| panic!("no check box {name}: {:#?}", self.words()));
+        let node = node.accesskit_node();
+        (!node.is_disabled()).then(|| node.toggled() == Some(egui::accesskit::Toggled::True))
+    }
+
+    fn click(&mut self, words: &str) {
+        self.press(words, egui::PointerButton::Primary);
+    }
+
+    fn right_click(&mut self, words: &str) {
+        self.press(words, egui::PointerButton::Secondary);
+    }
+
+    fn press(&mut self, words: &str, button: egui::PointerButton) {
+        let at = find(&self.harness, words);
+        click(&mut self.harness, at, button);
+        self.settle();
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        self.harness.key_press(key);
+        self.settle();
+    }
+
+    /// Lets the launcher draw what a click or a key changed.
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.harness.step();
+        }
+    }
+
+    /// Drags from the control `from` to `to` in steps, as a hand does.
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.harness.event(egui::Event::PointerMoved(from));
+        self.harness.event(button(from, true));
+        self.harness.step();
+        for step in 1..=4 {
+            let at = from.lerp(to, step as f32 / 4.0);
+            self.harness.event(egui::Event::PointerMoved(at));
+            self.harness.step();
+        }
+        self.harness.event(button(to, false));
+        self.settle();
+    }
+
+    /// The requests that the service received, one on each line.
+    fn log(&self) -> String {
+        fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+    }
+
+    fn sent(&mut self, part: &str) {
+        self.wait_until(part, |window| window.log().contains(part));
+    }
+
+    /// Fails when the service received `part`, now or a moment later.
+    fn never_sent(&mut self, part: &str) {
+        run_for(&mut self.harness, QUIET);
+        assert!(!self.log().contains(part), "{}", self.log());
+    }
+}
+
+impl Drop for Window {
+    /// Stops the service, so that no process stays behind.
+    fn drop(&mut self) {
+        if let App::Ready(ready) = self.harness.state_mut() {
+            ready.leave();
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A kjk program in `dir` that reports its games with `tests/stub_kjk.sh`
+/// and runs the stand-in service in `mode`.
+fn stub(dir: &Path, mode: &str) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = installs ]; then exec '{kjk}' \"$@\"; fi\nSTUB_SERVE_MODE={mode} STUB_SERVE_LOG='{log}' STUB_SERVE_RUNS='{runs}' exec '{serve}' \"$@\"\n",
+        kjk = tests.join("stub_kjk.sh").display(),
+        serve = tests.join("stub_serve.sh").display(),
+        log = dir.join("log").display(),
+        runs = dir.join("runs").display(),
+    );
+    let program = dir.join("kjk-stub");
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+mod setup;

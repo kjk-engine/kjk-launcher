@@ -550,7 +550,12 @@ mod tests {
             ..Listing::default()
         };
         let none = BTreeSet::new();
-        let layout = Layout::new(Arc::new(listing), &Filter::default(), &none, false);
+        let layout = Layout::new(
+            Arc::new(listing),
+            &Filter::default(),
+            &none,
+            Default::default(),
+        );
         let cases = [
             (entry("robes", Some("k1"), true), RowAction::InProfile),
             (entry("music", Some("k1"), false), RowAction::Add),

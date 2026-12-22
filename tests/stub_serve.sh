@@ -9,6 +9,9 @@
 #   old         is a kjk without `mod serve`: refuses the command, exit 2
 #   newer       says hello with protocol 2
 #   plain       as ok, and is a kjk whose hello names no features
+#   m3          as ok, and is a kjk whose hello does not name `game_setup`
+#   ja_off      as ok, but the profile of KOTOR II has Jedi Academy off
+#   ja_missing  as ok, but kjk cannot find Jedi Academy
 #   refuse      refuses the launcher's hello
 #   crash       says hello, reads the launcher's hello and exits with 1
 #   crash_once  crashes on its first start only, then acts as ok
@@ -25,7 +28,10 @@
 #   damaged     as ok, but kjk cannot read the active profile of KOTOR
 #   slow_end    as ok, but needs half a second to stop
 #   stuck_end   as ok, but does not stop by itself
-# `list` answers for the game that it names. `inspect` names a mod by its
+# `list` answers for the game that it names. The profile of KOTOR II has 60
+# Override files, three Steam Workshop items, and two mods that need Jedi
+# Academy. An edit of these parts shows in the next `list`, and the mods that
+# it pauses or brings back are in the reply. `inspect` names a mod by its
 # path: a path with "broken" in it is a damaged archive, ".rar" is a RAR
 # archive, "secret" is a locked archive, and "tsl" is a mod for KOTOR II.
 # `folders` with a new library folder writes two progress messages, waits
@@ -55,6 +61,7 @@ fi
 protocol=1
 if [ "$mode" = "newer" ]; then protocol=2; fi
 features='"touched_profiles","start_error","playing","state","folders","groups","titles","pair_warnings","issue_bodies","file_search","ignore_warnings","touched_mods","profile_export_import","play_game","check"'
+if [ "$mode" != "m3" ]; then features="$features,\"game_setup\""; fi
 if [ "$mode" = "plain" ]; then features=; fi
 
 # The newest revision, the revision of the last full check, and the library
@@ -64,6 +71,19 @@ newest='"actor":"You","ai":false'
 checked=2
 library=/kjk/mods/library
 broken=""
+
+# The parts of the profile of KOTOR II. `items` has the Steam Workshop items
+# in load order, and `items_off` the ones that are off, between spaces.
+ja_on=true
+ja_there=true
+override_on=true
+workshop_on=true
+items="485537937 1834631667 485877875"
+items_off=" "
+case "$mode" in
+  ja_off) ja_on=false ;;
+  ja_missing) ja_there=false ;;
+esac
 
 echo "{\"type\":\"hello\",\"protocol\":$protocol,\"kjk\":\"$kjk\",\"rev\":$rev,\"root\":\"/kjk\",\"features\":[$features]}"
 
@@ -117,6 +137,86 @@ folders() {
   echo "\"library\":\"$library\",\"default_library\":\"/kjk/mods/library\",\"downloads\":\"/kjk/mods/downloads\",\"keep_downloads\":false"
 }
 
+# The text field $2 of the request $1.
+field() {
+  rest=${1#*\"$2\":\"}
+  echo "${rest%%\"*}"
+}
+
+ja_state() {
+  if [ "$ja_there" = false ]; then echo missing
+  elif [ "$ja_on" = true ]; then echo on
+  else echo off
+  fi
+}
+
+workshop_items() {
+  place=0
+  comma=
+  for item in $items; do
+    place=$((place + 1))
+    on=true
+    loads=$workshop_on
+    title=
+    case "$items_off" in *" $item "*) on=false; loads=false ;; esac
+    if [ "$item" = 485537937 ]; then
+      title='"title":"The Sith Lords Restored Content Mod (TSLRCM)",'
+    fi
+    printf '%s' "$comma{\"id\":\"$item\",$title\"on\":$on,\"loads\":$loads,\"place\":$place}"
+    comma=,
+  done
+}
+
+# The block `setup` of a list: the game, the mods that need Jedi Academy, and
+# the number of Override files. KOTOR has no Steam Workshop.
+setup() {
+  if [ "$1" = tsl ]; then
+    workshop="{\"supported\":true,\"on\":$workshop_on,\"items\":[$(workshop_items)]}"
+  else
+    workshop='{"supported":false,"on":true,"items":[]}'
+  fi
+  echo "{\"game\":{\"game\":\"$1\",\"installed\":true,\"combat_mode\":null},\"jedi_academy\":{\"installed\":$ja_there,\"on\":$ja_on,\"state\":\"$(ja_state)\",\"mods\":[$2]},\"override\":{\"on\":$override_on,\"files\":$3},\"workshop\":$workshop}"
+}
+
+# Makes the change of the request or the command line $1 to the parts of the
+# profile of KOTOR II. `effects` gets the mods that the change pauses or
+# brings back, as fields of the reply.
+change_setup() {
+  effects=
+  on=true
+  case "$1" in *'"on":false'*|*' off"'*) on=false ;; esac
+  case "$1" in
+    *'"part":"ja"'*|*'foundation ja '*)
+      before=$(ja_state)
+      ja_on=$on
+      case "$before:$(ja_state)" in
+        on:off) effects=',"pauses":["sabers","hilts"]' ;;
+        off:on) effects=',"resumes":["sabers","hilts"]' ;;
+      esac ;;
+    *'"part":"override"'*) override_on=$on ;;
+    *'"part":"workshop"'*) workshop_on=$on ;;
+    *'"cmd":"workshop_item"'*)
+      item=$(field "$1" item)
+      left=" "
+      for each in $items_off; do
+        if [ "$each" != "$item" ]; then left="$left$each "; fi
+      done
+      items_off=$left
+      if [ "$on" = false ]; then items_off="$items_off$item "; fi ;;
+    *'"cmd":"workshop_move"'*)
+      item=$(field "$1" item)
+      after=top
+      case "$1" in *'"after":'*) after=$(field "$1" after) ;; esac
+      new=
+      if [ "$after" = top ]; then new=$item; fi
+      for each in $items; do
+        if [ "$each" != "$item" ]; then new="$new $each"; fi
+        if [ "$each" = "$after" ]; then new="$new $item"; fi
+      done
+      items=$new ;;
+  esac
+}
+
 list_k1() {
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
@@ -126,13 +226,40 @@ list_k1() {
   mods="$mods,$(layer robes mod_folder false "" '"title":"Robes","path":"/kjk/mods/library/robes/2"')"
   missing="{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":$(theirs '"title":"Files of hk-voice are missing","body":"kjk pauses hk-voice, because its folder is gone.","path":"/kjk/mods/library/hk-voice/1.0"')}"
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
-  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing,$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}]}"
+  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing,$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
+}
+
+# A mod of KOTOR II that needs Jedi Academy: its name and its title.
+needs_ja() {
+  paused=
+  if [ "$(ja_state)" != on ]; then paused=',"paused":"M103"'; fi
+  layer "$1" mod_folder true "$paused" "\"title\":\"$2\",\"path\":\"/kjk/mods/library/$1/1.0\""
+}
+
+# The problem that pauses the mod $1 while Jedi Academy is off or missing.
+waits_for_ja() {
+  off="{\"label\":\"Turn off $1\",\"commands\":[\"disable $1\"]}"
+  if [ "$(ja_state)" = missing ]; then
+    words="\"title\":\"$1 needs Jedi Academy, and kjk cannot find it.\",\"body\":\"kjk pauses $1, and the game starts without it. Install Jedi Academy, or choose its folder in kjk's setup, to use $1.\""
+  else
+    off="{\"label\":\"Turn on Jedi Academy\",\"commands\":[\"foundation ja on\"]},$off"
+    words="\"title\":\"$1 is paused while Jedi Academy is off.\",\"body\":\"kjk pauses $1, and the game starts without it. Turn on Jedi Academy to use $1.\""
+  fi
+  echo "{\"code\":\"M103\",\"severity\":\"problem\",\"mods\":[\"$1\"],\"paused\":\"$1\",\"fixes\":[$off],\"untrusted_metadata\":$(theirs "$words")}"
 }
 
 list_tsl() {
   mods="$(layer install install true "" '"path":"/games/kotor2"')"
-  mods="$mods,$(layer override override true "" '"path":"/games/kotor2/override"')"
-  echo "{\"profile\":\"default-tsl\",\"name\":\"Default\",\"game\":\"tsl\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$ready,\"issues\":[],\"groups\":[]}"
+  mods="$mods,$(layer override override "$override_on" "" '"path":"/games/kotor2/override"')"
+  mods="$mods,$(layer workshop workshop "$workshop_on" "" '"path":null')"
+  mods="$mods,$(needs_ja sabers "Saber Forms Expanded"),$(needs_ja hilts "Dueling Hilts")"
+  issues=
+  health=$ready
+  if [ "$(ja_state)" != on ]; then
+    issues="$(waits_for_ja sabers),$(waits_for_ja hilts)"
+    health='{"state":"ready","problems":2,"warnings":0,"paused":["sabers","hilts"],"install_check":"not_needed","line":"Ready · 2 paused"}'
+  fi
+  echo "{\"profile\":\"default-tsl\",\"name\":\"Default\",\"game\":\"tsl\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$health,\"issues\":[$issues],\"groups\":[],\"setup\":$(setup tsl '"sabers","hilts"' 60)}"
 }
 
 # The waiting plan with the status $1.
@@ -205,7 +332,9 @@ while IFS= read -r line; do
           reply "$id" "{\"rev\":$rev,\"changed\":true,\"dry_run\":true,\"applies_on_next_start\":false,\"issues_added\":[{\"code\":\"M202\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"new-mod\"],\"file_count\":1,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"new-mod replaces a conversation of k1cp"')}],\"issues_solved\":[]}" ;;
         *'"cmd":"profile_import"'*)
           edit "$id" ',"results":[{"changed":true,"profile":"imported","name":"Imported","game":"k1","matched":[{"layer":"k1cp","library":"k1cp@1.10.0"}],"missing":[]}]' ;;
-        *) edit "$id" ;;
+        *)
+          change_setup "$line"
+          edit "$id" "$effects" ;;
       esac ;;
     *:library)
       reply "$id" "[{\"id\":\"k1cp\",\"version\":\"1.10.0\",\"layer_kind\":\"tsl_patch\",\"game\":\"k1\",\"files\":214,\"bytes\":52428800,\"added\":1,\"used_by\":[\"restored\"],\"untrusted_metadata\":$(theirs '"name":"K1 Community Patch","source":"k1cp-1.10.0.zip","options":[{"name":"Full install","description":"Every fix"},{"name":"Minimal","description":"Bug fixes only"}]')},{\"id\":\"robes\",\"version\":\"2\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":2,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Robes","source":"robes.zip"')}]" ;;
@@ -246,19 +375,22 @@ while IFS= read -r line; do
       reply "$id" "{$(folders)$moved}" ;;
     *:begin)
       broken=""
+      effects=
       reply "$id" '{"batch":true}' ;;
     *:run)
       case "$line" in
         *broken*)
           broken=yes
           refuse "$id" BAD_REQUEST "broken is not a command." ;;
-        *) reply "$id" '{"queued":1}' ;;
+        *)
+          change_setup "$line"
+          reply "$id" '{"queued":1}' ;;
       esac ;;
     *:end)
       if [ -n "$broken" ]; then
         refuse "$id" BAD_REQUEST "The batch applies nothing, because one of its requests failed."
       else
-        edit "$id"
+        edit "$id" "$effects"
       fi ;;
     *)
       refuse "$id" BAD_REQUEST "$op is not a request" ;;
