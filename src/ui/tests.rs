@@ -28,10 +28,17 @@ struct Window {
 impl Window {
     /// The Mods tab with the mods of `game`, once its list shows. `name` is
     /// the name of the test's folder, and `mode` is how the stand-in service
-    /// behaves.
+    /// behaves. The player has answered the card about the Override folder.
     fn mods(name: &str, mode: &str, game: &str) -> Window {
+        Window::visit(name, mode, game, &[K1, TSL])
+    }
+
+    /// As `mods`, for a player who answered the card about the Override
+    /// folder only for the games `answered`.
+    fn visit(name: &str, mode: &str, game: &str, answered: &[&str]) -> Window {
         let mut window = Window::open(name, mode, |config| {
             config.mods_game = Some(game.to_string());
+            config.override_answered = answered.iter().map(|game| game.to_string()).collect();
         });
         window.wait_until("Game setup", |window| {
             // A check of kjk may take one second in the tests. On a busy
@@ -213,5 +220,6 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
     program
 }
 
+mod override_card;
 mod setup;
 mod waiting;

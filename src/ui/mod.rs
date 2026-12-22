@@ -220,7 +220,7 @@ enum Notice {
     /// the list shows another state of Jedi Academy or another profile.
     Academy {
         words: String,
-        switch: mod_link::AcademySwitch,
+        switch: mod_link::PartSwitch,
     },
 }
 

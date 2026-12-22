@@ -590,9 +590,10 @@ impl Ready {
         widgets::search_field(ui, search_id(), theme::SEARCH_WIDTH, hint, words, focus);
     }
 
-    /// The slot above the list: the open alert card, the card about changes
-    /// made while the launcher was closed, the line about kjk running, or
-    /// the alert bar. One of them shows at a time.
+    /// The slot above the list: the open alert card, the banner of a plan,
+    /// the card about changes made while the launcher was closed, the card
+    /// about the Override folder, the line about kjk running, or the alert
+    /// bar. One of them shows at a time.
     fn alert_slot(&mut self, ui: &mut egui::Ui, frame: &Shown) {
         let (listing, order) = (&frame.layout.listing, &frame.layout.alerts);
         self.mods.alert_open &= !order.is_empty();
@@ -603,6 +604,8 @@ impl Ready {
             self.approval_banner(ui, listing);
         } else if !open && missed {
             self.catch_up_banner(ui, listing);
+        } else if let Some(question) = self.override_question(listing).filter(|_| !open) {
+            slot(ui, |ui| self.override_card(ui, listing, &question));
         } else if !open && self.game_running() {
             let words = self.running_words(Some(self.mods_game()));
             slot(ui, |ui| {

@@ -3,12 +3,12 @@
 //! what each row says, and how the window shows the player's change before
 //! the service answers.
 
+use crate::adding::game_name;
 use crate::mod_list::Line;
 use crate::service::view::{
-    count, number, AcademyState, Issue, Listing, ModRow, OverrideSetup, Setup, WorkshopItem,
-    WorkshopSetup,
+    count, AcademyState, Issue, Listing, ModRow, OverrideSetup, Setup, WorkshopItem, WorkshopSetup,
 };
-use crate::service::AcademySwitch;
+use crate::service::PartSwitch;
 use std::collections::HashMap;
 
 /// How many Steam Workshop items KOTOR II loads.
@@ -156,7 +156,10 @@ pub fn academy_on(listing: &Listing) -> bool {
 /// The notice after the player turned Jedi Academy on or off, such as
 /// `Turned off Jedi Academy. 2 mods are paused.` Without a mod that it
 /// pauses or brings back, there is none.
-pub fn switch_words(switch: &AcademySwitch) -> Option<String> {
+pub fn switch_words(switch: &PartSwitch) -> Option<String> {
+    if Some(switch.part.as_str()) != Part::JediAcademy.key() {
+        return None;
+    }
     let (did, mods, now) = if switch.on {
         ("Turned on", switch.resumes, "back")
     } else {
@@ -279,9 +282,24 @@ fn academy_tag(listing: &Listing, setup: &Setup) -> String {
 fn override_line(folder: &OverrideSetup) -> String {
     match folder.files {
         0 => "No files".into(),
-        1 => "1 file".into(),
-        files => format!("{} files", number(files)),
+        files => count(files, "file"),
     }
+}
+
+/// The two sentences of the card that asks the player once what to do with
+/// the Override files of their game folder. `None` when there is nothing to
+/// ask, because the folder is empty or off, or because kjk is older.
+pub fn override_question(listing: &Listing) -> Option<[String; 2]> {
+    let folder = &listing.setup.as_ref()?.override_folder;
+    if !folder.on || folder.files == 0 {
+        return None;
+    }
+    let game = game_name(&listing.game);
+    let files = count(folder.files, "Override file");
+    Some([
+        format!("Your {game} folder has {files}."),
+        format!("kjk can load these files or leave them out. It never changes or deletes files in your {game} folder."),
+    ])
 }
 
 /// How many Steam Workshop items there are and how many of them are off,

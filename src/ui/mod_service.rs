@@ -3,7 +3,7 @@
 //! closed, and the game that Play started while the launcher stays open.
 
 use super::*;
-use crate::game_setup;
+use crate::game_setup::{self, Part};
 
 /// How often the launcher asks whether a game that started elsewhere still
 /// runs, for a service without `state` messages, which does not say when
@@ -51,7 +51,7 @@ impl Ready {
                 "kjk is running. Your change applies the next time kjk starts.".into(),
             ));
         }
-        self.academy_notice();
+        self.part_switched();
         self.look_for_catch_up();
         self.activate_new_profile();
         self.offer_undo();
@@ -72,9 +72,17 @@ impl Ready {
     }
 
     /// Says which mods a switch of Jedi Academy paused or brought back, for
-    /// as long as the list shows what the player switched to.
-    fn academy_notice(&mut self) {
-        if let Some(switch) = self.service.take_academy_switch() {
+    /// as long as the list shows what the player switched to. A player who
+    /// turned the Override folder on or off has answered its card.
+    fn part_switched(&mut self) {
+        for switch in self.service.take_switches() {
+            if Some(switch.part.as_str()) == Part::Override.key() {
+                let profiles = &self.service.view().profiles;
+                let profile = profiles.iter().find(|p| p.slug == switch.profile);
+                if let Some(game) = profile.map(|profile| profile.game.clone()) {
+                    self.answer_override(game);
+                }
+            }
             if let Some(words) = game_setup::switch_words(&switch) {
                 self.notice = Some(Notice::Academy { words, switch });
             }

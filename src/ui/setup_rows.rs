@@ -3,7 +3,8 @@
 //! part of the game, and one for each Steam Workshop item.
 //! `crate::game_setup` decides which rows there are and what they say.
 
-use super::mods_list::{menu_item, menu_line, paint_row_back, Mark, RowEvent, Shown};
+use super::activity_panel::buttons;
+use super::mods_list::{bordered, menu_item, menu_line, paint_row_back, Mark, RowEvent, Shown};
 use super::*;
 use crate::game_setup::{self, Part, State};
 use crate::mod_list as list;
@@ -384,6 +385,53 @@ impl Ready {
                 opener: pointer.is_none().then_some(from.id),
                 focus: pointer.is_none(),
             }));
+        }
+    }
+
+    /// What the card about the Override folder says, until the player
+    /// answered it for the game of `listing`.
+    pub(super) fn override_question(&self, listing: &Listing) -> Option<[String; 2]> {
+        let answered = self.config.override_answered.contains(&listing.game);
+        (!answered).then(|| game_setup::override_question(listing))?
+    }
+
+    /// The card that asks once for each game whether kjk loads the files
+    /// that were in the Override folder before.
+    pub(super) fn override_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        listing: &Listing,
+        question: &[String; 2],
+    ) {
+        let [files, choice] = question;
+        let (mut load, mut skip) = (false, false);
+        bordered(ui, theme::SURFACE, theme::LINE, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(theme::SPACE_3 as i8, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+                    widgets::wrapped(ui, files, Text::Body, theme::INK_BRIGHT);
+                    widgets::wrapped(ui, choice, Text::Label, theme::INK_MUTED);
+                    buttons(ui, |ui| {
+                        load = widgets::compact_primary(ui, "Use Override").clicked();
+                        skip = widgets::compact_button(ui, "Skip Override").clicked();
+                    });
+                });
+        });
+        if load {
+            self.answer_override(listing.game.clone());
+        } else if skip {
+            // The card is answered once the service turned the folder off.
+            self.switch_part(Part::Override, false);
+        }
+    }
+
+    /// Remembers that the player answered the card about the Override
+    /// folder of `game`.
+    pub(super) fn answer_override(&mut self, game: String) {
+        if self.config.override_answered.insert(game) {
+            self.save();
         }
     }
 

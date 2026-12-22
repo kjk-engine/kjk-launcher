@@ -298,23 +298,24 @@ pub enum Edit {
 }
 
 impl Edit {
-    /// Whether the edit turns Jedi Academy on or off, or `None` when it
-    /// leaves Jedi Academy as it is.
-    fn academy(&self) -> Option<bool> {
+    /// The part of the game that the edit turns on or off, such as `ja`,
+    /// and whether it is on after the edit.
+    fn part(&self) -> Option<(String, bool)> {
         let Edit::Commands(commands) = self else {
             return None;
         };
-        (commands.iter())
-            .find(|command| command["cmd"] == "foundation" && command["part"] == "ja")
-            .and_then(|command| command["on"].as_bool())
+        let command = (commands.iter()).find(|command| command["cmd"] == "foundation")?;
+        Some((command["part"].as_str()?.into(), command["on"].as_bool()?))
     }
 }
 
-/// What a change of the launcher that turned Jedi Academy on or off did to
-/// the mods of `profile`.
+/// What a change of the launcher that turned a part of the game on or off
+/// did to the mods of `profile`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AcademySwitch {
+pub struct PartSwitch {
     pub profile: String,
+    /// `ja`, `override` or `workshop`.
+    pub part: String,
     pub on: bool,
     /// How many mods kjk pauses because of the change, and how many paused
     /// mods load again after it.
@@ -402,10 +403,10 @@ pub struct Client {
     batch_error: Option<String>,
     /// Whether a change of the launcher waits for the next start of kjk.
     applies_on_next_start: bool,
-    /// Whether the edit that is out turns Jedi Academy on or off, and what
-    /// the last such edit did.
-    switching: Option<bool>,
-    switched: Option<AcademySwitch>,
+    /// The part of the game that the edit that is out turns on or off, and
+    /// what the applied ones of these edits did, oldest first.
+    switching: Option<(String, bool)>,
+    switched: Vec<PartSwitch>,
     /// The service's lines on its standard error, newest last.
     log: Arc<Mutex<VecDeque<String>>>,
     /// How the last run ended.
@@ -450,7 +451,7 @@ impl Client {
             batch_error: None,
             applies_on_next_start: false,
             switching: None,
-            switched: None,
+            switched: Vec::new(),
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
             starts: 0,
@@ -1215,7 +1216,7 @@ impl Client {
                 return;
             }
         };
-        self.switching = edit.academy();
+        self.switching = edit.part();
         match edit {
             Edit::Commands(commands) => {
                 request["op"] = json!("apply");
@@ -1256,11 +1257,12 @@ impl Client {
         self.sending = false;
         self.applies_on_next_start =
             result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
-        if let Some(on) = self.switching.take() {
+        if let Some((part, on)) = self.switching.take() {
             let mods = |key: &str| (result.get(key).and_then(Value::as_array)).map_or(0, Vec::len);
             let profile = result.get("profile").and_then(Value::as_str);
-            self.switched = Some(AcademySwitch {
+            self.switched.push(PartSwitch {
                 profile: profile.unwrap_or_default().to_string(),
+                part,
                 on,
                 pauses: mods("pauses"),
                 resumes: mods("resumes"),
@@ -1344,10 +1346,10 @@ impl Client {
         std::mem::take(&mut self.applies_on_next_start)
     }
 
-    /// What the last change that turned Jedi Academy on or off did, once
-    /// the service applied it since the last call.
-    pub fn take_academy_switch(&mut self) -> Option<AcademySwitch> {
-        self.switched.take()
+    /// What the changes did that turned a part of the game on or off and
+    /// that the service applied since the last call.
+    pub fn take_switches(&mut self) -> Vec<PartSwitch> {
+        std::mem::take(&mut self.switched)
     }
 
     /// A report for a chat or a bug report: the version, the program, how

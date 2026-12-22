@@ -206,6 +206,36 @@ fn the_folders_say_what_is_in_them() {
 }
 
 #[test]
+fn the_card_asks_about_the_files_in_the_override_folder() {
+    let asks = |game: &str, on: bool, files: usize| {
+        let mut list = tsl();
+        list.game = game.into();
+        setup(&mut list).override_folder = OverrideSetup { on, files };
+        override_question(&list)
+    };
+    let shown = [
+        ("tsl", 60, "Your KOTOR II folder has 60 Override files."),
+        ("k1", 1, "Your KOTOR folder has 1 Override file."),
+        (
+            "tsl",
+            1204,
+            "Your KOTOR II folder has 1,204 Override files.",
+        ),
+    ];
+    for (game, files, expected) in shown {
+        let [first, second] = asks(game, true, files).expect("a question");
+        assert_eq!(first, expected);
+        let folder = if game == "k1" { "KOTOR" } else { "KOTOR II" };
+        assert_eq!(second, format!("kjk can load these files or leave them out. It never changes or deletes files in your {folder} folder."));
+    }
+    assert_eq!(asks("tsl", true, 0), None, "an empty folder");
+    assert_eq!(asks("tsl", false, 60), None, "a folder that is off");
+    let mut old = tsl();
+    old.setup = None;
+    assert_eq!(override_question(&old), None, "an older kjk");
+}
+
+#[test]
 fn a_switch_shows_before_the_service_answers() {
     // The mod y is off, so nothing pauses it, and z does not need Jedi
     // Academy.
@@ -357,8 +387,9 @@ fn a_switch_of_jedi_academy_says_how_many_mods_it_touched() {
         (true, 0, 2, Some("Turned on Jedi Academy. 2 mods are back.")),
     ];
     for (on, pauses, resumes, words) in cases {
-        let switch = AcademySwitch {
+        let switch = PartSwitch {
             profile: "default-tsl".into(),
+            part: "ja".into(),
             on,
             pauses,
             resumes,

@@ -1096,9 +1096,9 @@ pub fn number(n: usize) -> String {
     groups.join(",")
 }
 
-/// "1 change" or "3 changes".
+/// "1 change", "3 changes" or "1,204 changes".
 pub fn count(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+    format!("{} {word}{}", number(n), if n == 1 { "" } else { "s" })
 }
 
 /// `words` as a list in a sentence: "a", "a and b" or "a, b and c".

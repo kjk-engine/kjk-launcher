@@ -261,6 +261,14 @@ fn listing(name: &str, mode: &str) -> (Target, Client) {
     (target, client)
 }
 
+/// As `listing`, once the service answered every request. On a busy
+/// computer it could not stop in time with requests left to answer.
+fn quiet(name: &str, mode: &str) -> (Target, Client) {
+    let (target, mut client) = listing(name, mode);
+    wait_until(&mut client, "every answer", |c| c.asked.is_empty());
+    (target, client)
+}
+
 /// Turns `name` off, as the player, in the list and in the service.
 fn turn_off(client: &mut Client, name: &str) {
     let command = json!({ "cmd": "disable", "name": name });
@@ -818,7 +826,7 @@ fn a_change_gets_its_full_check_two_seconds_later() {
 
 #[test]
 fn a_service_that_does_not_stop_in_time_is_killed() {
-    let (target, mut client) = listing("stuck", "stuck_end");
+    let (target, mut client) = quiet("stuck", "stuck_end");
     let started = Instant::now();
     client.shut_down();
     assert!(started.elapsed() < STOP_GRACE + Duration::from_secs(3));
@@ -844,7 +852,7 @@ fn no_service_stays_behind_when_the_launcher_ends() {
         ("drop", drop),
     ];
     for (way, end) in ways {
-        let (target, client) = listing(way, "slow_end");
+        let (target, client) = quiet(way, "slow_end");
         end(client);
         assert!(received(&target).ends_with("stopped\n"), "{way}");
     }

@@ -51,6 +51,9 @@ pub struct Config {
     /// slug. The mods that follow a group and belong to none fold under
     /// the empty name.
     pub mods_folded: BTreeMap<String, BTreeSet<String>>,
+    /// The games whose card about the Override folder the player answered on
+    /// Mods, `k1` or `tsl`.
+    pub override_answered: BTreeSet<String>,
     /// Whether the player left the Mods inspector open. It starts open.
     pub mods_inspector: Option<bool>,
     /// The player dismissed the notice that kjk did not find Jedi Academy.
@@ -77,6 +80,7 @@ impl Default for Config {
             settings_page: None,
             mods_game: None,
             mods_folded: BTreeMap::new(),
+            override_answered: BTreeSet::new(),
             mods_inspector: None,
             ja_notice_dismissed: false,
             couch_mode: crate::couch::CouchMode::Auto,
@@ -410,5 +414,17 @@ mod tests {
         assert_eq!(config.current.as_deref(), Some("v0.19.0"));
         let again = serde_json::to_string(&config).unwrap();
         assert!(!again.contains("background"));
+    }
+
+    #[test]
+    fn a_config_of_0_7_0_has_no_answer_about_override_folders() {
+        let old = r#"{"current":"v0.26.0","mods_game":"tsl","mods_folded":{"restored":["Fixes"]}}"#;
+        let mut config: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(config.mods_game.as_deref(), Some("tsl"));
+        assert!(config.override_answered.is_empty());
+        config.override_answered.insert("tsl".into());
+        let again = serde_json::to_string(&config).unwrap();
+        let again: Config = serde_json::from_str(&again).unwrap();
+        assert_eq!(again.override_answered, config.override_answered);
     }
 }

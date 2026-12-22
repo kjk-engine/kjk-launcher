@@ -192,9 +192,11 @@ setup() {
 
 # Makes the change of the request or the command line $1 to the parts of the
 # profile of KOTOR II. `effects` gets the mods that the change pauses or
-# brings back, as fields of the reply.
+# brings back, as fields of the reply. The change of a refused edit is not
+# made.
 change_setup() {
   effects=
+  if [ "$mode" = conflict ]; then return; fi
   on=true
   case "$1" in *'"on":false'*|*' off"'*) on=false ;; esac
   case "$1" in

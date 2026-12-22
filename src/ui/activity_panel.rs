@@ -496,7 +496,7 @@ fn bar_line_with(ui: &mut egui::Ui, title: &str, end: Option<&str>, toggle: &mut
 }
 
 /// A row of buttons, 10 pixels below the text above it.
-fn buttons(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn buttons(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
