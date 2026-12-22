@@ -716,7 +716,7 @@ pub fn plan_outcome(plan: &Plan, profile: Option<&str>, view: &View) -> String {
     if plan.reason == "saves_need_mod" {
         let saves = plan.saves_count.unwrap_or(0);
         sentences.push(format!(
-            "{} {} a mod that this plan turns off or removes.",
+            "{} {} a mod that this plan turns off, removes or pauses.",
             count(saves, "save"),
             if saves == 1 { "uses" } else { "use" }
         ));

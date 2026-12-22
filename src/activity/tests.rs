@@ -1,8 +1,7 @@
 use super::*;
 use crate::service::names::Names;
-use crate::service::view::{Connected, Health, Listing, Predicted, Profile, PERSON};
+use crate::service::view::{Connected, Health, ItemTitles, Predicted, Profile, PERSON};
 use serde_json::json;
-use std::sync::Arc;
 
 /// A history line: `rev` by `actor` with `summary`, in `session` when an
 /// AI made it.
@@ -307,13 +306,6 @@ fn the_ai_dot_shows_for_a_connected_ai_a_waiting_plan_or_a_recent_change() {
     assert_eq!(ai_names(Some(&ai)), [C]);
 }
 
-/// A list with two Steam Workshop items, of which only the first has a
-/// title.
-fn two_items() -> Listing {
-    let workshop = json!({ "items": [{ "id": "11", "title": "TSLRCM" }, { "id": "22" }] });
-    serde_json::from_value(json!({ "setup": { "workshop": workshop } })).unwrap()
-}
-
 /// Every command of kjk, as a sentence and as kjk's command line takes it.
 #[test]
 fn plan_commands_read_as_sentences_and_as_command_lines() {
@@ -324,7 +316,7 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
             name: "Default".into(),
             ..Profile::default()
         }],
-        listing: Some(Arc::new(two_items())),
+        items: ItemTitles::of([("11", "TSLRCM")]),
         ..View::default()
     };
     let k1cp = "\"K1 Community Patch\"";
@@ -699,7 +691,7 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
             needs_mod(plan(1, health("cant_start", 1, 2, &[]), &[], &[])),
             name,
             "Claude Code wants to make a change",
-            "After this change, \"Default\" cannot start. It still has 1 problem and 2 warnings. 12 saves use a mod that this plan turns off or removes.",
+            "After this change, \"Default\" cannot start. It still has 1 problem and 2 warnings. 12 saves use a mod that this plan turns off, removes or pauses.",
         ),
         (
             plan(2, None, &[], &[]),

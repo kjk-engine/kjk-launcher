@@ -28,7 +28,9 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use view::{Access, Change, GameLine, HistoryLine, Issue, Listing, Mode, Playing, Profile, View};
+use view::{
+    Access, Change, GameLine, HistoryLine, Issue, Library, Listing, Mode, Playing, Profile, View,
+};
 
 /// The protocol versions this launcher knows.
 pub const PROTOCOLS: [u32; 1] = [1];
@@ -837,13 +839,9 @@ impl Client {
                 }
                 Ask::History => {
                     let mut history = read::<Vec<HistoryLine>>(Some(&result));
-                    let listing = self.view.listing.as_ref();
-                    let setup = listing.and_then(|listing| listing.setup.as_ref());
                     for line in &mut history {
                         line.name_mods(&self.view.names);
-                        if let Some(setup) = setup {
-                            line.name_items(&setup.workshop);
-                        }
+                        line.name_items(&self.view.items);
                     }
                     self.view.history = history;
                 }
@@ -854,7 +852,7 @@ impl Client {
                     Err(why) => push_log(&self.log, &format!("The list did not read: {why}")),
                 },
                 Ask::Library => {
-                    self.view.library = Arc::new(read(Some(&result)));
+                    self.view.library = Arc::new(Library::new(read(Some(&result))));
                     self.name_mods();
                 }
                 Ask::Pending => {
@@ -910,6 +908,11 @@ impl Client {
         } else if let (Query::Folders, Ok(result)) = (query, &answer) {
             let folders = read::<view::Folders>(Some(result));
             self.library_is(&folders.library);
+            // The next `state` message comes only a moment later, and
+            // Settings shows the folders of the last one.
+            if let Some(live) = &mut self.view.live {
+                live.folders = folders;
+            }
         }
         if self.queries.get(&query).copied() != id {
             return;
@@ -927,14 +930,23 @@ impl Client {
     }
 
     /// What happens to the requests that wait behind a refused one. After a
-    /// conflict they are dropped, because they were made on an old list,
-    /// and everything loads again. After another refusal the next one goes.
+    /// conflict they are dropped, because they were made on an old list.
+    /// After another refusal the next one goes.
     fn after_refusal(&mut self, refusal: &Refusal) {
         if refusal.conflict() {
             self.fail_waiting(refusal);
+        }
+        self.go_on();
+    }
+
+    /// Sends the next request that makes a revision. When none waits,
+    /// everything loads again, because a list that comes while a request is
+    /// out is left out. That holds also after a refusal: the list on screen
+    /// may show an edit that kjk refused.
+    fn go_on(&mut self) {
+        self.send_next();
+        if !self.editing() {
             self.refresh();
-        } else {
-            self.send_next();
         }
     }
 
@@ -1056,9 +1068,9 @@ impl Client {
     }
 
     /// Asks again for everything, after the player chose the folder of a
-    /// game. A full check that failed without that folder runs once more.
+    /// game. The full check runs once more when kjk says that it is old.
     pub fn game_folder_changed(&mut self) {
-        self.checks.retry_failed();
+        self.checks.game_folder_changed();
         self.refresh();
     }
 
@@ -1131,6 +1143,7 @@ impl Client {
     /// brings the service's list. A list older than the one shown is a
     /// refresh that started before an edit, and it is left out too.
     fn listed(&mut self, mut listing: Listing) {
+        self.view.items.learn(&listing);
         if self.editing() || self.list_game.as_deref() != Some(listing.game.as_str()) {
             return;
         }
@@ -1284,10 +1297,7 @@ impl Client {
             self.view.shown = self.view.shown.max(rev);
             self.view.rev = self.view.rev.max(rev);
         }
-        self.send_next();
-        if !self.editing() {
-            self.refresh();
-        }
+        self.go_on();
     }
 
     /// The service refused an edit. The edits after it were made on a list
@@ -1303,7 +1313,6 @@ impl Client {
             self.errors
                 .push(why_batch.unwrap_or_else(|| refusal.sentence()));
         }
-        self.refresh();
     }
 
     /// Picks the AI access mode, as the player.

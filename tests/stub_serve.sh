@@ -21,6 +21,9 @@
 #               as ok
 #   conflict    as ok, but refuses every edit with REV_CONFLICT, as if
 #               another program changed the mods first
+#   gone        as ok, but it refuses a change of a Steam Workshop item, as
+#               if Steam removed the item. It also refuses an `approve` and
+#               the import of a profile.
 #   no_check    as ok, but the full check fails
 #   no_game     as ok, but kjk cannot find the game for the full check
 #   slow_check  as ok, but the reply to the full check takes half a second,
@@ -47,6 +50,9 @@
 # applies (an `apply`, or a batch's `end`) adds one revision, and `list`,
 # `status` and `history` name the newest one. A `run` line with the word
 # "broken" in it fails, and so does the `end` of its batch.
+# After a test makes the file $STUB_SERVE_LOG.new_folder, the full check of
+# KOTOR's profile is missing until the next `check`, as it is after the
+# player chose another game folder.
 # When its input ends, it writes "stopped" into the log and exits.
 if [ "$1" != "mod" ] || [ "$2" != "serve" ]; then
   exit 2
@@ -79,6 +85,7 @@ checked=2
 library=/kjk/mods/library
 library_there=true
 if [ "$mode" = "no_library" ]; then library_there=false; fi
+keep_downloads=false
 broken=""
 # The profile that the last change was for.
 target=restored
@@ -140,6 +147,7 @@ layer() {
 health() {
   state=old
   if [ "$checked" = "$rev" ]; then state=current; fi
+  if [ -e "$log.new_folder" ]; then state=missing; fi
   counts='"problems":1,"warnings":1,"paused":["hk-voice"],"line":"Ready · 1 warning · 1 paused"'
   if [ "$voice_there" = true ]; then
     counts='"problems":0,"warnings":1,"paused":[],"line":"Ready · 1 warning"'
@@ -156,7 +164,7 @@ playing='{"game":"k1","profile":"restored","name":"Restored and fixed","since":1
 folders() {
   exists=
   if [ "$mode" != "m3" ]; then exists="\"library_exists\":$library_there,"; fi
-  echo "\"library\":\"$library\",$exists\"default_library\":\"/kjk/mods/library\",\"downloads\":\"/kjk/mods/downloads\",\"keep_downloads\":false"
+  echo "\"library\":\"$library\",$exists\"default_library\":\"/kjk/mods/library\",\"downloads\":\"/kjk/mods/downloads\",\"keep_downloads\":$keep_downloads"
 }
 
 # The text field $2 of the request $1.
@@ -394,7 +402,7 @@ while IFS= read -r line; do
       if [ "$rev" -gt 3 ]; then
         mine="{\"rev\":$rev,\"time\":2,$newest,\"profiles\":[\"restored\"],\"mods\":[\"robes\"],\"untrusted_metadata\":$(theirs '"summary":"Turned on robes."')},"
       fi
-      reply "$id" "[$mine{\"rev\":3,\"time\":1,\"actor\":\"Claude Code\",\"ai\":true,\"session\":\"mcp-1\",\"profiles\":[\"restored\"],\"mods\":[\"k1cp\"],\"untrusted_metadata\":$(theirs '"summary":"Turned on k1cp."')}]" ;;
+      reply "$id" "[$mine{\"rev\":3,\"time\":1,\"actor\":\"Claude Code\",\"ai\":true,\"session\":\"mcp-1\",\"profiles\":[\"restored\"],\"mods\":[\"k1cp\"],\"untrusted_metadata\":$(theirs '"summary":"Turned on k1cp."')},{\"rev\":2,\"time\":1,\"actor\":\"You\",\"ai\":false,\"profiles\":[\"default-tsl\"],\"mods\":[],\"untrusted_metadata\":$(theirs '"summary":"Turned off the Steam Workshop item 485537937."')}]" ;;
     *:list)
       case "$mode:$line" in
         *'"game":"tsl"'*) reply "$id" "$(list_tsl)" ;;
@@ -407,6 +415,7 @@ while IFS= read -r line; do
       refuse "$id" GAME_NOT_FOUND "kjk cannot find KOTOR, so it cannot check the mods against the game's files." ;;
     *:check)
       checked=$rev
+      rm -f "$log.new_folder"
       if [ "$mode" = "slow_check" ]; then
         (sleep 0.5; reply "$id" "$(checked_health)") &
       else
@@ -417,7 +426,11 @@ while IFS= read -r line; do
     *:profile_export)
       reply "$id" '{"profile":"restored","game":"k1","path":"/tmp/restored.kjkprofile","mods":2,"local_mods":1}' ;;
     *:apply)
-      case "$line" in
+      case "$mode:$line" in
+        gone:*'"cmd":"workshop_'*)
+          refuse "$id" MOD_NOT_FOUND "Steam has no item 485537937 on this computer." ;;
+        gone:*'"cmd":"profile_import"'*)
+          refuse "$id" BAD_REQUEST "The profile file is damaged." ;;
         *'"dry_run":true'*)
           reply "$id" "$(dry_run "$line")" ;;
         *'"cmd":"add"'*hk-voice*)
@@ -437,7 +450,7 @@ while IFS= read -r line; do
       reply "$id" "[$(plan waiting)]" ;;
     *:pending)
       reply "$id" '[]' ;;
-    conflict:approve)
+    conflict:approve|gone:approve)
       refuse "$id" BAD_REQUEST "The plan plan-1 cannot be approved, because the mods changed after the AI proposed it." ;;
     *:approve)
       edit "$id" ;;
@@ -470,6 +483,8 @@ while IFS= read -r line; do
     *:folders)
       moved=
       case "$line" in
+        *'"keep_downloads":true'*) keep_downloads=true ;;
+        *'"keep_downloads":false'*) keep_downloads=false ;;
         *'"library":'*)
           rest=${line#*\"library\":\"}
           to=${rest%%\"*}

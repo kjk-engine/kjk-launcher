@@ -10,7 +10,7 @@ use crate::activity;
 use crate::adding::{self, game_name};
 use crate::mod_list::Layout;
 use crate::service::names::quoted;
-use crate::service::view::{actor_name, count, HistoryLine, LibraryEntry, View};
+use crate::service::view::{actor_name, count, HistoryLine, Library, LibraryEntry, View};
 use crate::service::{Edit, Query};
 use serde_json::json;
 
@@ -37,7 +37,7 @@ pub(super) struct LibraryView {
 /// library can have thousands of mods.
 #[derive(Default)]
 struct LibraryRows {
-    library: Arc<Vec<LibraryEntry>>,
+    library: Arc<Library>,
     unused: bool,
     search: String,
     /// The places of the kept mods in `library`.
@@ -47,7 +47,7 @@ struct LibraryRows {
 }
 
 impl LibraryRows {
-    fn new(library: Arc<Vec<LibraryEntry>>, unused: bool, search: &str) -> LibraryRows {
+    fn new(library: Arc<Library>, unused: bool, search: &str) -> LibraryRows {
         let words = search.trim().to_lowercase();
         let kept = |entry: &LibraryEntry| {
             (!unused || entry.used_by.is_empty())
@@ -67,7 +67,7 @@ impl LibraryRows {
         }
     }
 
-    fn fits(&self, library: &Arc<Vec<LibraryEntry>>, unused: bool, search: &str) -> bool {
+    fn fits(&self, library: &Arc<Library>, unused: bool, search: &str) -> bool {
         Arc::ptr_eq(&self.library, library) && self.unused == unused && self.search == search
     }
 }
@@ -474,11 +474,11 @@ mod tests {
 
     #[test]
     fn the_library_shows_what_the_filter_and_the_search_keep() {
-        let library = Arc::new(vec![
+        let library = Arc::new(Library::new(vec![
             entry("robes", None, true),
             entry("music", None, false),
             entry("textures", None, false),
-        ]);
+        ]));
         let cases: [(bool, &str, &[usize]); 5] = [
             (false, "", &[0, 1, 2]),
             (true, "", &[1, 2]),
@@ -529,12 +529,13 @@ mod tests {
 
     #[test]
     fn the_library_rows_stay_until_the_library_or_the_filter_changes() {
-        let library = Arc::new(vec![entry("robes", None, true)]);
+        let library = Arc::new(Library::new(vec![entry("robes", None, true)]));
         let shown = LibraryRows::new(library.clone(), false, "rob");
         assert!(shown.fits(&library, false, "rob"));
         assert!(!shown.fits(&library, true, "rob"));
         assert!(!shown.fits(&library, false, "robe"));
-        assert!(!shown.fits(&Arc::new(library.to_vec()), false, "rob"));
+        let new = Arc::new(Library::new(library.to_vec()));
+        assert!(!shown.fits(&new, false, "rob"));
     }
 
     #[test]

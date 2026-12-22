@@ -165,10 +165,10 @@ impl Ready {
             });
             return;
         };
-        let entry =
-            (row.library.as_deref()).and_then(|key| self.service.view().entry(key).cloned());
+        let library = self.service.view().library.clone();
+        let entry = (row.library.as_deref()).and_then(|key| library.entry(key));
         let mut meta: Vec<String> = Vec::new();
-        meta.extend((entry.as_ref()).and_then(|e| e.version().map(str::to_string)));
+        meta.extend(entry.and_then(|e| e.version().map(str::to_string)));
         meta.push(kind_words(&row).into());
         if !row.enabled {
             meta.push("Off".into());
@@ -180,10 +180,7 @@ impl Ready {
         if side_header(ui, row.title(), &meta.join(" · "), back) {
             acts.push(Act::Close);
         }
-        let options = entry
-            .as_ref()
-            .map(LibraryEntry::options)
-            .unwrap_or_default();
+        let options = entry.map(LibraryEntry::options).unwrap_or_default();
         let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
         let folder = self.known_folder(&row);
         if self.mods.cards.0 != row.name {
@@ -228,12 +225,10 @@ impl Ready {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 pad(ui, |ui| match open {
-                    InspectorTab::Overview => {
-                        overview(ui, layout, &row, entry.as_ref(), folder, &mut acts)
-                    }
+                    InspectorTab::Overview => overview(ui, layout, &row, entry, folder, &mut acts),
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
                     InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
-                    InspectorTab::Details => self.details(ui, &row, entry.as_ref()),
+                    InspectorTab::Details => self.details(ui, &row, entry),
                 });
             });
         for act in acts {

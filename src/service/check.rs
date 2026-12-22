@@ -92,11 +92,13 @@ impl Checks {
         (self.asked).retain(|check, worked| !*worked && Some(check) != out.as_ref());
     }
 
-    /// The reason why a check failed may be gone, so each check that failed
-    /// may run once more. A check without an answer yet stays asked.
-    pub fn retry_failed(&mut self) {
-        let out = self.out.as_ref();
-        (self.asked).retain(|check, worked| *worked || Some(check) == out);
+    /// The player chose the folder of a game. That makes no revision, but
+    /// the game's own files are other files now, and mods that waited for
+    /// Jedi Academy may be on again. So every check may run once more, also
+    /// one that is still out, because it may have read the old folder.
+    pub fn game_folder_changed(&mut self) {
+        self.asked.clear();
+        self.out = None;
     }
 }
 
@@ -109,14 +111,14 @@ mod tests {
         // What happened, whether the check worked, or `None` when it has
         // no answer yet, and what to do then.
         let moved = Checks::library_changed as fn(&mut Checks);
-        let found = Checks::retry_failed as fn(&mut Checks);
+        let found = Checks::game_folder_changed as fn(&mut Checks);
         let cases = [
             (moved, Some(true), Next::Ask),
             (moved, Some(false), Next::Nothing),
             (moved, None, Next::Ask),
-            (found, Some(true), Next::Nothing),
+            (found, Some(true), Next::Ask),
             (found, Some(false), Next::Ask),
-            (found, None, Next::Nothing),
+            (found, None, Next::Ask),
         ];
         for (happened, worked, expected) in cases {
             let now = Instant::now();

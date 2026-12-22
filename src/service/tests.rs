@@ -492,6 +492,40 @@ fn a_rev_conflict_of_an_add_or_an_import_reloads_and_the_same_button_works_again
     }
 }
 
+/// The edit shows in the list at once, and two more requests wait behind it.
+/// kjk refuses all three. The list that loads after the first refusal comes
+/// while the third request is out, so the list loads again after that one.
+#[test]
+fn the_list_loads_again_after_a_refused_edit_and_refused_queries() {
+    let (_, mut client) = listing("refused-both", "gone");
+    client.show_game(Some("tsl"));
+    wait_until(&mut client, "the list of KOTOR II", |c| {
+        settled(c) && c.view().listing.is_some()
+    });
+    let on = |client: &Client| {
+        let setup = client.view().listing.as_ref().unwrap().setup.clone();
+        setup.unwrap().workshop.items[0].on
+    };
+    let command = json!({ "cmd": "workshop_item", "item": "485537937", "on": false });
+    client.edit(Edit::Commands(vec![command]), |listing| {
+        listing.setup.as_mut().unwrap().workshop.items[0].on = false;
+    });
+    let approve = json!({ "op": "approve", "plan_id": "plan-1" });
+    client.query(Query::Decide, approve);
+    let import = json!({ "cmd": "profile_import", "path": "/old.kjkprofile" });
+    client.apply_query(Query::ProfileImport, json!({ "game": "tsl" }), vec![import]);
+    assert!(!on(&client), "the window shows the edit at once");
+    for query in [Query::Decide, Query::ProfileImport] {
+        assert!(answer(&mut client, query).is_err(), "{query:?}");
+    }
+    wait_until(&mut client, "every answer", |c| c.asked.is_empty());
+    assert!(on(&client), "kjk refused the edit");
+    assert_eq!(
+        client.take_errors(),
+        ["Steam has no item 485537937 on this computer."]
+    );
+}
+
 #[test]
 fn a_second_press_before_the_answer_adds_a_mod_only_once() {
     let (target, mut client) = listing("double-add", "ok");
@@ -613,6 +647,44 @@ fn a_state_message_updates_kjk_the_access_and_the_waiting_plans() {
     assert_eq!(view.library[0].key(), "k1cp@1.10.0");
     assert_eq!(view.library[0].options().len(), 2);
     assert!(view.library[1].used_by.is_empty());
+}
+
+/// Settings shows the folders of the last `state` message, and the next
+/// message comes only a moment after the reply.
+#[test]
+fn the_reply_to_folders_changes_the_folders_of_the_last_state_message() {
+    let (_, mut client) = listing("live-folders", "live");
+    let cases = [
+        (json!({ "keep_downloads": true }), "/kjk/mods/library"),
+        (json!({ "library": "/mods" }), "/mods"),
+    ];
+    for (change, library) in cases {
+        let mut request = change;
+        request["op"] = json!("folders");
+        client.query(Query::Folders, request);
+        answer(&mut client, Query::Folders).unwrap();
+        let live = client.view().live.as_ref().unwrap();
+        assert_eq!(live.folders.library, Path::new(library));
+        assert!(live.folders.keep_downloads, "{library}");
+    }
+}
+
+/// Only the list of KOTOR II has the titles of the Steam Workshop items.
+#[test]
+fn a_steam_workshop_item_keeps_its_title_while_mods_shows_kotor() {
+    let mut client = client();
+    client.want(Some(stub("item-titles", "ok", "0.27.0")));
+    let tslrcm = "\"The Sith Lords Restored Content Mod (TSLRCM)\"";
+    for (game, title) in [("k1", "485537937"), ("tsl", tslrcm), ("k1", tslrcm)] {
+        client.show_game(Some(game));
+        wait_until(&mut client, game, |c| {
+            settled(c) && c.view().listing.is_some()
+        });
+        assert_eq!(client.view().item_in_words("485537937"), title, "{game}");
+        let summary = &client.view().history[1];
+        let expected = format!("Turned off the Steam Workshop item {title}.");
+        assert_eq!(summary.summary(), expected, "{game}");
+    }
 }
 
 /// The answer to `query`, once the service sent it.
@@ -775,6 +847,24 @@ fn a_library_move_asks_for_the_full_check_of_the_same_revision_again() {
         assert_eq!(sent(&target, r#""op":"check""#), 1, "{mode}");
         move_to(&mut client, "/mods");
         assert_eq!(sent(&target, r#""op":"check""#), checks, "{mode}");
+    }
+}
+
+/// The service says that the check is missing after the player chose a new
+/// folder. That makes no revision.
+#[test]
+fn a_new_game_folder_asks_for_the_full_check_of_the_same_revision_again() {
+    for (mode, missing, checks) in [("ok", true, 2), ("ok", false, 1), ("no_check", true, 2)] {
+        let (target, mut client) = listing(&format!("check-folder-{mode}-{missing}"), mode);
+        frames(&mut client, Duration::from_millis(400), Instant::now);
+        assert_eq!(sent(&target, r#""op":"check""#), 1, "{mode}");
+        if missing {
+            fs::write(target.dir.join("log.new_folder"), "").unwrap();
+        }
+        client.game_folder_changed();
+        frames(&mut client, Duration::from_millis(400), Instant::now);
+        let all = sent(&target, r#""op":"check""#);
+        assert_eq!(all, checks, "{mode}, missing: {missing}");
     }
 }
 

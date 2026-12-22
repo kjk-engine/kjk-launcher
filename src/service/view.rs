@@ -83,10 +83,11 @@ pub struct View {
     /// The service's last `state` message, from a service with the feature
     /// `state`.
     pub live: Option<Live>,
-    /// Every mod in the library.
-    pub library: Arc<Vec<LibraryEntry>>,
+    pub library: Arc<Library>,
     /// The names of the mods in the list and in the library.
     pub names: Names,
+    /// The titles of the Steam Workshop items in every list that arrived.
+    pub items: ItemTitles,
     /// The plans that wait for the player, and the ones the service still
     /// keeps after they were decided.
     pub plans: Vec<Plan>,
@@ -109,11 +110,6 @@ impl View {
             .iter()
             .filter_map(|line| line.active.clone())
             .collect()
-    }
-
-    /// The library entry of `key` (`<id>@<version>`).
-    pub fn entry(&self, key: &str) -> Option<&LibraryEntry> {
-        self.library.iter().find(|entry| entry.key() == key)
     }
 
     /// The name of the profile `slug`.
@@ -142,8 +138,7 @@ impl View {
     /// The Steam Workshop item `id` in a sentence: its title in quotes, or
     /// its number when kjk does not know the title.
     pub fn item_in_words(&self, id: &str) -> String {
-        let setup = (self.listing.as_ref()).and_then(|listing| listing.setup.as_ref());
-        match setup.and_then(|setup| setup.workshop.title_of(id)) {
+        match self.items.title_of(id) {
             Some(title) => quoted(title),
             None if id.chars().all(|c| c.is_ascii_digit()) => id.to_string(),
             None => quoted(id),
@@ -471,10 +466,10 @@ impl HistoryLine {
         name_mods(metadata, "summary", names, about.as_deref(), mods);
     }
 
-    /// Puts the titles of the Steam Workshop items in `workshop` in place
-    /// of their numbers, in a summary such as `Turned off the Steam
-    /// Workshop item 1834631667.`
-    pub(super) fn name_items(&mut self, workshop: &WorkshopSetup) {
+    /// Puts the titles of the Steam Workshop items in place of their
+    /// numbers, in a summary such as `Turned off the Steam Workshop item
+    /// 1834631667.`
+    pub(super) fn name_items(&mut self, items: &ItemTitles) {
         let Some(Value::String(text)) = self.untrusted_metadata.get_mut("summary") else {
             return;
         };
@@ -483,7 +478,7 @@ impl HistoryLine {
         }
         let named = text.split(' ').map(|word| {
             let id = word.trim_end_matches('.');
-            match workshop.title_of(id) {
+            match items.title_of(id) {
                 Some(title) => word.replacen(id, &quoted(title), 1),
                 None => word.to_string(),
             }
@@ -632,11 +627,33 @@ pub struct WorkshopSetup {
     pub items: Vec<WorkshopItem>,
 }
 
-impl WorkshopSetup {
+/// The titles of the Steam Workshop items that the launcher knows, by the
+/// item's number. Only the list of KOTOR II has items, but the history, an
+/// undo and an AI's plan also name them while Mods shows KOTOR.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemTitles(HashMap<String, String>);
+
+impl ItemTitles {
+    /// Remembers the titles of the items in `listing`.
+    pub(super) fn learn(&mut self, listing: &Listing) {
+        let items = (listing.setup.iter()).flat_map(|setup| &setup.workshop.items);
+        let known = items.filter_map(|item| Some((item.id.clone(), item.title.clone()?)));
+        self.0.extend(known);
+    }
+
+    #[cfg(test)]
+    pub fn of<'a>(titles: impl IntoIterator<Item = (&'a str, &'a str)>) -> ItemTitles {
+        let titles = titles.into_iter();
+        ItemTitles(
+            titles
+                .map(|(id, title)| (id.into(), title.into()))
+                .collect(),
+        )
+    }
+
     /// The title of the item `id`, when kjk knows it.
     fn title_of(&self, id: &str) -> Option<&str> {
-        let item = self.items.iter().find(|item| item.id == id)?;
-        item.title.as_deref()
+        self.0.get(id).map(String::as_str)
     }
 }
 
@@ -929,6 +946,37 @@ fn plain_version(text: &str) -> Option<&str> {
     let text = text.trim();
     let plain = !text.is_empty() && text.chars().count() <= 24;
     (plain && !text.contains(char::is_whitespace)).then_some(text)
+}
+
+/// Every mod in the library.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Library {
+    entries: Vec<LibraryEntry>,
+    /// The place of each mod in `entries`, by its key. The inspector looks
+    /// for its mod on every frame, and a library can have thousands of mods.
+    places: HashMap<String, usize>,
+}
+
+impl Library {
+    pub fn new(entries: Vec<LibraryEntry>) -> Library {
+        let places = (entries.iter().enumerate())
+            .map(|(at, entry)| (entry.key(), at))
+            .collect();
+        Library { entries, places }
+    }
+
+    /// The mod with the key `key` (`<id>@<version>`).
+    pub fn entry(&self, key: &str) -> Option<&LibraryEntry> {
+        self.entries.get(*self.places.get(key)?)
+    }
+}
+
+impl std::ops::Deref for Library {
+    type Target = [LibraryEntry];
+
+    fn deref(&self) -> &[LibraryEntry] {
+        &self.entries
+    }
 }
 
 /// One mod in the library, in the reply to `library`.
@@ -1446,10 +1494,7 @@ mod tests {
 
     #[test]
     fn a_summary_names_steam_workshop_items_by_their_titles() {
-        let workshop: WorkshopSetup = serde_json::from_value(serde_json::json!({
-            "items": [{ "id": "11", "title": "TSLRCM" }, { "id": "22" }],
-        }))
-        .unwrap();
+        let items = ItemTitles::of([("11", "TSLRCM")]);
         let cases = [
             (
                 "Turned off the Steam Workshop item 11.",
@@ -1470,9 +1515,29 @@ mod tests {
                 untrusted_metadata: serde_json::json!({ "summary": summary }),
                 ..HistoryLine::default()
             };
-            line.name_items(&workshop);
+            line.name_items(&items);
             assert_eq!(line.summary(), expected);
         }
+    }
+
+    #[test]
+    fn a_large_library_finds_each_mod_by_its_key_at_once() {
+        let entries = (0..10_000).map(|n| LibraryEntry {
+            id: format!("mod-{n}"),
+            version: "1.0".into(),
+            files: n,
+            ..LibraryEntry::default()
+        });
+        let library = Library::new(entries.collect());
+        let keys: Vec<String> = library.iter().map(LibraryEntry::key).collect();
+        let start = std::time::Instant::now();
+        for (n, key) in keys.iter().enumerate() {
+            assert_eq!(library.entry(key).unwrap().files, n as u64);
+        }
+        // A walk through the library for each mod takes many seconds.
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        assert!(library.entry("mod-1@2.0").is_none());
     }
 
     #[test]
