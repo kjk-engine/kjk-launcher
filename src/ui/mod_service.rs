@@ -3,6 +3,7 @@
 //! closed, and the game that Play started while the launcher stays open.
 
 use super::*;
+use crate::game_setup;
 
 /// How often the launcher asks whether a game that started elsewhere still
 /// runs, for a service without `state` messages, which does not say when
@@ -50,6 +51,7 @@ impl Ready {
                 "kjk is running. Your change applies the next time kjk starts.".into(),
             ));
         }
+        self.academy_notice();
         self.look_for_catch_up();
         self.activate_new_profile();
         self.offer_undo();
@@ -67,6 +69,24 @@ impl Ready {
         self.library_answers();
         self.folders_answer();
         self.profile_transfer_answers();
+    }
+
+    /// Says which mods a switch of Jedi Academy paused or brought back, for
+    /// as long as the list shows what the player switched to.
+    fn academy_notice(&mut self) {
+        if let Some(switch) = self.service.take_academy_switch() {
+            if let Some(words) = game_setup::switch_words(&switch) {
+                self.notice = Some(Notice::Academy { words, switch });
+            }
+        }
+        let (Some(Notice::Academy { switch, .. }), Some(listing)) =
+            (&self.notice, &self.service.view().listing)
+        else {
+            return;
+        };
+        if listing.profile != switch.profile || game_setup::academy_on(listing) != switch.on {
+            self.notice = None;
+        }
     }
 
     /// Stops the mod service before the launcher ends or hides, and waits

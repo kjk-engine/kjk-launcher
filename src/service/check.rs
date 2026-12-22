@@ -83,11 +83,11 @@ impl Checks {
         }
     }
 
-    /// The library moved. That makes no revision, but every full check is
-    /// old after it, so each check that worked may run once more. A check
-    /// that is still out may have read the old folder, so it counts as one
-    /// that worked.
-    pub fn library_moved(&mut self) {
+    /// The library moved, or kjk put missing files back into it. That makes
+    /// no revision, but every full check is old after it, so each check that
+    /// worked may run once more. A check that is still out may have read the
+    /// files from before, so it counts as one that worked.
+    pub fn library_changed(&mut self) {
         let out = self.out.take();
         (self.asked).retain(|check, worked| !*worked && Some(check) != out.as_ref());
     }
@@ -105,10 +105,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_check_runs_again_only_after_a_library_move_or_a_new_game_folder() {
+    fn a_check_runs_again_only_after_a_new_library_or_a_new_game_folder() {
         // What happened, whether the check worked, or `None` when it has
         // no answer yet, and what to do then.
-        let moved = Checks::library_moved as fn(&mut Checks);
+        let moved = Checks::library_changed as fn(&mut Checks);
         let found = Checks::retry_failed as fn(&mut Checks);
         let cases = [
             (moved, Some(true), Next::Ask),

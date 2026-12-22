@@ -139,6 +139,17 @@ impl View {
         }
     }
 
+    /// The Steam Workshop item `id` in a sentence: its title in quotes, or
+    /// its number when kjk does not know the title.
+    pub fn item_in_words(&self, id: &str) -> String {
+        let setup = (self.listing.as_ref()).and_then(|listing| listing.setup.as_ref());
+        match setup.and_then(|setup| setup.workshop.title_of(id)) {
+            Some(title) => quoted(title),
+            None if id.chars().all(|c| c.is_ascii_digit()) => id.to_string(),
+            None => quoted(id),
+        }
+    }
+
     /// Whether the profile `slug` is locked for a playthrough.
     pub fn locked(&self, slug: &str) -> bool {
         match &self.listing {
@@ -460,6 +471,26 @@ impl HistoryLine {
         name_mods(metadata, "summary", names, about.as_deref(), mods);
     }
 
+    /// Puts the titles of the Steam Workshop items in `workshop` in place
+    /// of their numbers, in a summary such as `Turned off the Steam
+    /// Workshop item 1834631667.`
+    pub(super) fn name_items(&mut self, workshop: &WorkshopSetup) {
+        let Some(Value::String(text)) = self.untrusted_metadata.get_mut("summary") else {
+            return;
+        };
+        if !text.contains("Steam Workshop item ") {
+            return;
+        }
+        let named = text.split(' ').map(|word| {
+            let id = word.trim_end_matches('.');
+            match workshop.title_of(id) {
+                Some(title) => word.replacen(id, &quoted(title), 1),
+                None => word.to_string(),
+            }
+        });
+        *text = named.collect::<Vec<_>>().join(" ");
+    }
+
     /// Whether someone other than the player made the change. kjk cannot
     /// tell a person at the command line from an AI, so every actor but
     /// "You" counts.
@@ -599,6 +630,14 @@ pub struct WorkshopSetup {
     pub on: bool,
     /// The installed items in load order. The last one wins.
     pub items: Vec<WorkshopItem>,
+}
+
+impl WorkshopSetup {
+    /// The title of the item `id`, when kjk knows it.
+    fn title_of(&self, id: &str) -> Option<&str> {
+        let item = self.items.iter().find(|item| item.id == id)?;
+        item.title.as_deref()
+    }
 }
 
 /// One installed Steam Workshop item.
@@ -1031,6 +1070,10 @@ pub struct Predicted {
     pub health: Option<Health>,
     pub issues_added: Vec<Issue>,
     pub issues_solved: Vec<Issue>,
+    /// The mods that kjk pauses because of the plan, and the paused mods
+    /// that load again after it.
+    pub pauses: Vec<String>,
+    pub resumes: Vec<String>,
 }
 
 /// The text field `key` of `metadata`, unless it is empty.
@@ -1394,6 +1437,37 @@ mod tests {
                 ..HistoryLine::default()
             };
             line.name_mods(&Names::of([("robes", "Robes")]));
+            assert_eq!(line.summary(), expected);
+        }
+    }
+
+    #[test]
+    fn a_summary_names_steam_workshop_items_by_their_titles() {
+        let workshop: WorkshopSetup = serde_json::from_value(serde_json::json!({
+            "items": [{ "id": "11", "title": "TSLRCM" }, { "id": "22" }],
+        }))
+        .unwrap();
+        let cases = [
+            (
+                "Turned off the Steam Workshop item 11.",
+                "Turned off the Steam Workshop item \"TSLRCM\".",
+            ),
+            (
+                "Moved the Steam Workshop item 22 after 11.",
+                "Moved the Steam Workshop item 22 after \"TSLRCM\".",
+            ),
+            // The number is a revision here.
+            (
+                "Put the profiles back as they were at revision 11.",
+                "Put the profiles back as they were at revision 11.",
+            ),
+        ];
+        for (summary, expected) in cases {
+            let mut line = HistoryLine {
+                untrusted_metadata: serde_json::json!({ "summary": summary }),
+                ..HistoryLine::default()
+            };
+            line.name_items(&workshop);
             assert_eq!(line.summary(), expected);
         }
     }

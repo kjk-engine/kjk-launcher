@@ -545,7 +545,7 @@ fn chips_name_missing_files_and_other_pauses() {
             paused: paused.map(str::to_string),
             ..ModRow::default()
         };
-        assert_eq!(Chip::of(&row), expected, "{paused:?}");
+        assert_eq!(Chip::of(&listing(""), &row), expected, "{paused:?}");
     }
 }
 

@@ -163,14 +163,18 @@ pub fn marks(listing: &Listing) -> HashMap<String, Marks> {
 pub enum Chip {
     /// The mod's files are gone from the disk (`M109`). The chip is red.
     FilesMissing,
-    /// A problem pauses the mod, and the game starts without it.
+    /// The mod waits while Jedi Academy is off or missing.
+    NeedsAcademy,
+    /// Another problem pauses the mod, and the game starts without it.
     Paused,
 }
 
 impl Chip {
-    pub fn of(row: &ModRow) -> Option<Chip> {
+    /// The chip of `row`, a mod of `listing`.
+    pub fn of(listing: &Listing, row: &ModRow) -> Option<Chip> {
         match row.paused.as_deref()? {
             "M109" => Some(Chip::FilesMissing),
+            _ if game_setup::waits(listing, row) => Some(Chip::NeedsAcademy),
             _ => Some(Chip::Paused),
         }
     }
@@ -178,6 +182,7 @@ impl Chip {
     pub fn label(self) -> &'static str {
         match self {
             Chip::FilesMissing => "Files missing",
+            Chip::NeedsAcademy => "Needs Jedi Academy",
             Chip::Paused => "Paused",
         }
     }

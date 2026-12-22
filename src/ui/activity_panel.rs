@@ -288,7 +288,7 @@ impl Ready {
                 let title = activity::plan_title(&plan);
                 bar_with_toggle(ui, &title, details, &mut toggle);
                 card_body(ui, |ui| {
-                    let outcome = activity::plan_outcome(&plan, profile);
+                    let outcome = activity::plan_outcome(&plan, profile, view);
                     widgets::wrapped(ui, outcome, Text::Label, theme::INK_MUTED);
                     if details {
                         ui.add_space(theme::SPACE_1);

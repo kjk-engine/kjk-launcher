@@ -329,9 +329,7 @@ impl Ready {
                     Box::new(|_| {}),
                 );
             }
-            Act::Fix(lines) => {
-                self.edit_mods(crate::service::Edit::Lines(lines), Box::new(|_| {}));
-            }
+            Act::Fix(lines) => self.do_fix(lines),
             Act::Select(other) => {
                 self.mods.selection.click(&other);
                 self.mods.scroll_to = Some(other);

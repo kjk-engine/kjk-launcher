@@ -7,7 +7,7 @@
 use super::ask::{Held, SWITCHED};
 use super::inspector::{body, radio, section_label};
 use super::*;
-use crate::adding::{self, Failure, Remedy};
+use crate::adding::{self, Failure, Outcome, Remedy};
 use crate::service::names::quoted;
 use crate::service::view::{and_list, count, Inspection};
 use crate::service::{Answer, Progress, Query};
@@ -28,8 +28,8 @@ pub(super) struct Item {
     state: Found,
     /// The install option the player picked.
     option: Option<String>,
-    /// What the dry run said about new warnings, once it answered.
-    warnings: Option<String>,
+    /// What the dry run said about the add, once it answered.
+    outcome: Option<Outcome>,
     /// Whether the player accepted it for the add at the end.
     accepted: bool,
 }
@@ -47,7 +47,7 @@ impl Item {
             game: game.to_string(),
             state: Found::Reading,
             option: None,
-            warnings: None,
+            outcome: None,
             accepted: false,
         }
     }
@@ -74,6 +74,15 @@ impl Item {
         };
     }
 
+    /// The item and what kjk found in it, once kjk read it.
+    fn with_found(&mut self) -> Option<(&mut Item, Inspection)> {
+        let Found::Ready(found) = &self.state else {
+            return None;
+        };
+        let found = (**found).clone();
+        Some((self, found))
+    }
+
     fn command(&self) -> Value {
         adding::add_command(&self.file, self.option.as_deref())
     }
@@ -91,6 +100,8 @@ pub(super) struct Sheet {
     adding: Option<String>,
     /// How many mods the sheet added so far, for each game's key.
     added: Vec<(String, usize)>,
+    /// The mods whose missing files kjk put back in place of an add.
+    restored: Vec<String>,
     /// Why kjk refused the add.
     problem: Option<String>,
     /// Whether the service went away before it answered. The sheet asks
@@ -135,6 +146,7 @@ impl Sheet {
             profile,
             adding: None,
             added: Vec::new(),
+            restored: Vec::new(),
             problem: None,
             ask_again: false,
         }
@@ -180,7 +192,7 @@ impl Sheet {
     /// kjk read already is not read again, so it keeps the player's option.
     fn question(&self) -> Option<Question> {
         let item = self.current()?;
-        match (&item.state, &item.warnings) {
+        match (&item.state, &item.outcome) {
             (Found::Reading, _) => Some(Question::Inspect),
             (Found::Ready(_), None) => Some(Question::DryRun),
             _ => None,
@@ -249,25 +261,32 @@ impl Sheet {
 
     /// Takes the answer of the add of one game's mods. The mods that are
     /// added leave the sheet. The mods that kjk refused stay, and the player
-    /// must accept them again.
-    fn answered(&mut self, refused: Option<String>) {
+    /// must accept them again. A good answer names the mods whose missing
+    /// files kjk put back. kjk names them only when it added no mod.
+    fn answered(&mut self, answer: Result<Vec<String>, String>) {
         let Some(game) = self.adding.take() else {
             return;
         };
-        if refused.is_none() {
-            let before = self.items.len();
-            self.items.retain(|item| item.game != game);
-            self.added.push((game, before - self.items.len()));
-            self.at = 0;
-            return;
-        }
+        let refused = match answer {
+            Err(refused) => refused,
+            Ok(restored) => {
+                let before = self.items.len();
+                self.items.retain(|item| item.game != game);
+                if restored.is_empty() {
+                    self.added.push((game, before - self.items.len()));
+                }
+                self.restored.extend(restored);
+                self.at = 0;
+                return;
+            }
+        };
         for item in self.items.iter_mut().filter(|item| item.game == game) {
             item.accepted = false;
         }
         self.at = (self.items.iter())
             .position(|item| item.game == game)
             .unwrap_or(0);
-        self.problem = refused;
+        self.problem = Some(refused);
     }
 }
 
@@ -418,18 +437,15 @@ impl Ready {
                 }
             }
         } else if let Some(answer) = dry_run.and_then(|answer| sheet.answer(answer)) {
-            if let Some(item) = sheet.current_mut() {
-                let about = match &item.state {
-                    Found::Ready(found) => (found.id.as_str(), found.name()),
-                    _ => ("", ""),
-                };
-                let words = match &answer {
+            if let Some((item, found)) = sheet.current_mut().and_then(Item::with_found) {
+                item.outcome = Some(match &answer {
                     Ok(reply) => {
-                        adding::new_warnings(&self.service.issues_in(reply, "issues_added", about))
+                        let about = (found.id.as_str(), found.name());
+                        let added = self.service.issues_in(reply, "issues_added", about);
+                        Outcome::new(&found, added, &adding::restored(reply))
                     }
-                    Err(refusal) => refusal.sentence(),
-                };
-                item.warnings = Some(words);
+                    Err(refusal) => Outcome::refused(refusal),
+                });
             }
         } else {
             let question = sheet.again(ready);
@@ -446,9 +462,11 @@ impl Ready {
         let Some(answer) = self.service.take_answer(Query::Add) else {
             return;
         };
-        let refused = answer.err().map(|refusal| refusal.sentence());
-        let go_on = refused.is_none();
-        sheet.answered(refused);
+        let answer = answer
+            .map(|reply| adding::restored(&reply))
+            .map_err(|refusal| refusal.sentence());
+        let go_on = answer.is_ok();
+        sheet.answered(answer);
         if go_on {
             self.add_accepted();
         } else {
@@ -489,7 +507,7 @@ impl Ready {
         let commands = sheet.commands(&game);
         sheet.adding = Some(game);
         if switched {
-            sheet.answered(Some(SWITCHED.into()));
+            sheet.answered(Err(SWITCHED.into()));
             self.ask_current();
         } else {
             self.service.apply_query(Query::Add, target, commands);
@@ -529,8 +547,10 @@ impl Ready {
         if let Some(game) = game {
             self.show_mods_of(game);
         }
-        if let Some(words) = words {
-            self.notice = Some(Notice::Info(words));
+        let restored = adding::restored_words(&sheet.restored, &self.service.view().names);
+        let words: Vec<String> = restored.into_iter().chain(words).collect();
+        if !words.is_empty() {
+            self.notice = Some(Notice::Info(words.join(" ")));
         }
     }
 
@@ -582,8 +602,9 @@ impl Ready {
                             }
                         }
                     }
-                    let warnings = match &item.warnings {
-                        Some(words) => words.as_str(),
+                    let outcome = item.outcome.as_ref();
+                    let warnings = match outcome {
+                        Some(outcome) => outcome.warnings.as_str(),
                         None if service.asking(Query::DryRun) => {
                             "kjk is checking what the mod changes…"
                         }
@@ -591,18 +612,18 @@ impl Ready {
                     };
                     if let Some(row) = update {
                         sheet_section(ui, "Update");
-                        body(
-                            ui,
-                            format!(
-                                "{} keeps its place in the list, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.",
-                                quoted(row.title())
-                            ),
-                        );
+                        let restores = outcome.is_some_and(|outcome| outcome.restores);
+                        body(ui, update_words(row.title(), restores));
                         widgets::wrapped(ui, warnings, Text::Label, theme::INK_FAINT);
                     } else {
                         let name = quoted(&self.active_name(&item.game));
                         sheet_section(ui, &format!("Load position in {name}"));
-                        radio(ui, "place", "End of list", Some(warnings), true, false);
+                        let warnings = Some(warnings).filter(|words| !words.is_empty());
+                        radio(ui, "place", "End of list", warnings, true, false);
+                    }
+                    if let Some(waits) = outcome.and_then(|outcome| outcome.waits.as_deref()) {
+                        ui.add_space(theme::SPACE_3);
+                        dotted(ui, theme::WARN, waits);
                     }
                 }
             }
@@ -662,7 +683,7 @@ impl Ready {
             Act::Option(name) => {
                 if let Some(item) = sheet.current_mut() {
                     item.option = Some(name);
-                    item.warnings = None;
+                    item.outcome = None;
                 }
                 self.dry_run_current();
             }
@@ -820,6 +841,25 @@ fn sheet_section(ui: &mut egui::Ui, label: &str) {
     section_label(ui, label);
 }
 
+/// What an update does with the mod `name`. With `restores`, the version is
+/// the one that the profile has, and kjk only puts its missing files back.
+fn update_words(name: &str, restores: bool) -> String {
+    let name = quoted(name);
+    if restores {
+        format!("kjk puts the missing files of {name} back into the library. The mod keeps its place in the list, its options, its pin and its group.")
+    } else {
+        format!("{name} keeps its place in the list, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.")
+    }
+}
+
+/// A sentence behind a dot in `color`.
+fn dotted(ui: &mut egui::Ui, color: egui::Color32, words: &str) {
+    ui.horizontal_top(|ui| {
+        widgets::dot(ui, color);
+        widgets::wrapped(ui, words, Text::Body, theme::INK_BRIGHT);
+    });
+}
+
 /// The two-line card of a file that kjk cannot add, with its button.
 fn failure_card(ui: &mut egui::Ui, failure: &Failure, acts: &mut Vec<Act>) {
     let (what, then) = failure.lines();
@@ -832,10 +872,7 @@ fn failure_card(ui: &mut egui::Ui, failure: &Failure, acts: &mut Vec<Act>) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = theme::SPACE_1;
-            ui.horizontal(|ui| {
-                widgets::dot(ui, theme::ERROR);
-                widgets::wrapped(ui, what, Text::Body, theme::INK_BRIGHT);
-            });
+            dotted(ui, theme::ERROR, &what);
             widgets::wrapped(ui, then, Text::Label, theme::INK_MUTED);
             if let Some((remedy, words)) = failure.remedy() {
                 ui.add_space(theme::SPACE_1);
@@ -951,7 +988,7 @@ mod tests {
                 .collect();
             requests.push((game.clone(), paths));
             sheet.adding = Some(game);
-            sheet.answered(None);
+            sheet.answered(Ok(Vec::new()));
         }
         assert_eq!(
             requests,
@@ -969,9 +1006,9 @@ mod tests {
     #[test]
     fn a_refused_add_keeps_the_mods_that_are_not_added() {
         let mut sheet = sheet(&[("k1", Accepted), ("tsl", Accepted), ("tsl", Accepted)]);
-        for refused in [None, Some("The disk is full.".to_string())] {
+        for answer in [Ok(Vec::new()), Err("The disk is full.".to_string())] {
             sheet.adding = sheet.next_game();
-            sheet.answered(refused);
+            sheet.answered(answer);
         }
         assert!(!sheet.adding());
         assert_eq!(sheet.problem.as_deref(), Some("The disk is full."));
@@ -997,7 +1034,7 @@ mod tests {
         ];
         for (is, known, asks) in cases {
             let mut sheet = sheet(&[("k1", is)]);
-            sheet.current_mut().unwrap().warnings = known.then(|| "No new warnings.".into());
+            sheet.current_mut().unwrap().outcome = known.then(Outcome::default);
             assert_eq!(sheet.question(), asks, "{is:?} {known}");
         }
     }
@@ -1034,12 +1071,12 @@ mod tests {
         sheet.problem = Some("The disk is full.".into());
         let item = sheet.current_mut().unwrap();
         item.option = Some("Full install".into());
-        item.warnings = Some("1 new warning.".into());
+        item.outcome = Some(Outcome::default());
         item.accepted = true;
         sheet.read_again(|item| item.game = "tsl".into());
         let item = sheet.current().unwrap();
         assert!(matches!(item.state, Found::Reading));
-        assert_eq!((&item.option, &item.warnings), (&None, &None));
+        assert_eq!((&item.option, &item.outcome), (&None, &None));
         assert!(!item.accepted);
         assert_eq!(item.game, "tsl");
         assert_eq!(file_name(&item.file), "0.zip");

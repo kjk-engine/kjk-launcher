@@ -615,12 +615,13 @@ impl Ready {
             });
         } else if open {
             let issue = &listing.issues[order[self.mods.alert_page]];
-            slot(ui, |ui| self.alert_card(ui, issue, order.len()));
+            slot(ui, |ui| self.alert_card(ui, listing, issue, order.len()));
         } else if let Some(first) = order.first() {
             let issue = &listing.issues[*first];
             let mut clicked = false;
             slot(ui, |ui| {
-                clicked = self.alert_bar(ui, issue, order.len()).clicked();
+                let color = issue_color(listing, issue);
+                clicked = self.alert_bar(ui, issue, color, order.len()).clicked();
             });
             if clicked {
                 self.mods.alert_open = true;
@@ -631,10 +632,16 @@ impl Ready {
 
     /// The collapsed alert bar: a dot, the first issue's sentence and
     /// `1 of N · Show`.
-    fn alert_bar(&mut self, ui: &mut egui::Ui, issue: &Issue, count: usize) -> egui::Response {
+    fn alert_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        issue: &Issue,
+        color: egui::Color32,
+        count: usize,
+    ) -> egui::Response {
         let response = bordered(ui, theme::SURFACE, theme::LINE, |ui| {
             bar_line(ui, |ui| {
-                widgets::dot(ui, issue_color(issue));
+                widgets::dot(ui, color);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     chevron_after(ui, &format!("1 of {count} · Show"), false);
                     // The sentence starts at the dot, in the room that the
@@ -661,7 +668,12 @@ impl Ready {
 
     /// The open alert card: one issue at a time, with a pager, its
     /// sentences and its fixes.
-    fn alert_card(&mut self, ui: &mut egui::Ui, issue: &Issue, count: usize) {
+    fn alert_card(&mut self, ui: &mut egui::Ui, listing: &Listing, issue: &Issue, count: usize) {
+        let waits = game_setup::waits_in(listing, issue);
+        // kjk has no command that finds a missing Jedi Academy, so the card
+        // adds the button for its folder to the service's fixes.
+        let folder = waits && game_setup::academy_missing(listing);
+        let (mut pick, mut typed) = (false, false);
         let mut fix = None;
         let mut keep = None;
         let mut ignore = None;
@@ -669,11 +681,11 @@ impl Ready {
             self.service.has("ignore_warnings") && !issue.is_problem() && !issue.mods.is_empty();
         bordered(ui, theme::SURFACE, theme::LINE, |ui| {
             bar_line(ui, |ui| {
-                widgets::dot(ui, issue_color(issue));
-                let kind = if issue.is_problem() {
-                    "Problem"
-                } else {
-                    "Warning"
+                widgets::dot(ui, issue_color(listing, issue));
+                let kind = match issue.is_problem() {
+                    _ if waits => "Paused",
+                    true => "Problem",
+                    false => "Warning",
                 };
                 ui.label(widgets::text(kind, Text::Label, theme::INK_BRIGHT));
                 if count > 1 {
@@ -703,12 +715,16 @@ impl Ready {
                 }
                 let (keeps, fixes): (Vec<_>, Vec<_>) =
                     issue.fixes.iter().partition(|fix| is_keep(&fix.commands));
-                if fixes.is_empty() && keeps.is_empty() && !can_ignore {
+                if fixes.is_empty() && keeps.is_empty() && !can_ignore && !folder {
                     return;
                 }
                 ui.add_space(theme::SPACE_1);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    if folder {
+                        let idle = self.folder_check.is_none();
+                        (pick, typed) = folder_buttons(ui, "Choose folder", idle, self.couch);
+                    }
                     for each in fixes {
                         if fix_button(ui, &each.label).clicked() {
                             fix = Some(each.commands.clone());
@@ -737,10 +753,23 @@ impl Ready {
                 });
             });
         });
-        if let Some(lines) = fix.or(keep) {
-            self.edit_mods(Edit::Lines(lines), Box::new(|_| {}));
+        if pick || typed {
+            self.choose_academy(&ui.ctx().clone(), typed);
+        } else if let Some(lines) = fix.or(keep) {
+            self.do_fix(lines);
         } else if let Some(command) = ignore {
             self.edit_commands(vec![command], |_| {});
+        }
+    }
+
+    /// Sends the text commands of a fix as one revision. A fix that turns
+    /// Jedi Academy on does the same as its check box, so the row shows it
+    /// at once.
+    pub(super) fn do_fix(&mut self, lines: Vec<String>) {
+        if game_setup::turns_academy_on(&lines) {
+            self.switch_part(Part::JediAcademy, true);
+        } else {
+            self.edit_mods(Edit::Lines(lines), Box::new(|_| {}));
         }
     }
 
@@ -927,8 +956,11 @@ impl Ready {
         number: usize,
         events: &mut Vec<RowEvent>,
     ) {
-        let row = &frame.layout.listing.mods[index];
+        let listing = &frame.layout.listing;
+        let row = &listing.mods[index];
         let name = row.name.as_str();
+        // kjk loads no file of a mod that waits for Jedi Academy.
+        let waits = game_setup::waits(listing, row);
         let response = ui.interact(rect, id, egui::Sense::CLICK | egui::Sense::DRAG);
         widgets::name_check(&response, row.enabled, row.title());
         let hovered = response.hovered() && self.mods.drag.is_none();
@@ -966,7 +998,11 @@ impl Ready {
             egui::Vec2::splat(theme::MOD_CHECK),
         );
         let on_check = pointer.is_some_and(|at| check.expand(theme::SPACE_1).contains(at));
-        widgets::paint_check(painter, check, row.enabled, on_check);
+        let mut check_painter = painter.clone();
+        if waits {
+            check_painter.set_opacity(theme::DIMMED);
+        }
+        widgets::paint_check(&check_painter, check, row.enabled, on_check);
 
         // From the right: the handle, the pin, the counters and the chip.
         let handle = egui::Rect::from_center_size(
@@ -1004,8 +1040,9 @@ impl Ready {
         if let Some(mark) = frame.layout.marks.get(name) {
             right = self.counters(ui, id, mark, right, middle);
         }
-        let chip = chip_of(row, flash.map(|(flash, _)| flash));
+        let chip = chip_of(listing, row, flash.map(|(flash, _)| flash));
         if let Some((words, fill, color)) = chip {
+            widgets::describe(ui, &response, &words);
             let width = widgets::width(ui, &words, Text::Label) + 12.0;
             let rect = widgets::paint_chip(ui, &words, fill, color, right - width, middle);
             right = rect.left() - theme::SPACE_2;
@@ -1013,7 +1050,7 @@ impl Ready {
 
         // The name takes the room between.
         let left = check.right() + theme::SPACE_2;
-        let color = if row.enabled {
+        let color = if row.enabled && !waits {
             theme::INK
         } else {
             theme::INK_FAINT
@@ -1856,6 +1893,7 @@ pub(super) fn paint_row_back(
 /// The chip of a row: the name of whoever changed it a moment ago, or why
 /// kjk pauses it. Returns its words, its fill and its words' colour.
 fn chip_of(
+    listing: &Listing,
     row: &ModRow,
     flash: Option<&list::Flash>,
 ) -> Option<(String, egui::Color32, egui::Color32)> {
@@ -1867,10 +1905,10 @@ fn chip_of(
         };
         return Some((actor_name(&flash.actor).to_string(), fill, color));
     }
-    let chip = Chip::of(row)?;
+    let chip = Chip::of(listing, row)?;
     let (fill, color) = match chip {
         Chip::FilesMissing => (theme::ERROR_CHIP, theme::ERROR),
-        Chip::Paused => (theme::WARN_CHIP, theme::WARN),
+        Chip::NeedsAcademy | Chip::Paused => (theme::WARN_CHIP, theme::WARN),
     };
     Some((chip.label().to_string(), fill, color))
 }
@@ -1899,9 +1937,12 @@ fn pin_words(pinned: bool) -> &'static str {
     }
 }
 
-/// The dot colour of an issue: red for a problem, amber for a warning.
-fn issue_color(issue: &Issue) -> egui::Color32 {
-    if issue.is_problem() {
+/// The dot colour of an issue: grey for a mod that waits for Jedi Academy,
+/// red for another problem, and amber for a warning.
+pub(super) fn issue_color(listing: &Listing, issue: &Issue) -> egui::Color32 {
+    if game_setup::waits_in(listing, issue) {
+        theme::INK_FAINT
+    } else if issue.is_problem() {
         theme::ERROR
     } else {
         theme::WARN

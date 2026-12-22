@@ -25,6 +25,8 @@
 #               and replies to later requests come first
 #   live        as ok, and writes a `state` message after the hello, with
 #               Claude Code connected and one plan that waits
+#   plan_ja     as ok, and a plan waits that turns Jedi Academy off in the
+#               profile of KOTOR II
 #   damaged     as ok, but kjk cannot read the active profile of KOTOR
 #   slow_end    as ok, but needs half a second to stop
 #   stuck_end   as ok, but does not stop by itself
@@ -33,7 +35,9 @@
 # Academy. An edit of these parts shows in the next `list`, and the mods that
 # it pauses or brings back are in the reply. `inspect` names a mod by its
 # path: a path with "broken" in it is a damaged archive, ".rar" is a RAR
-# archive, "secret" is a locked archive, and "tsl" is a mod for KOTOR II.
+# archive, "secret" is a locked archive, "tsl" is a mod for KOTOR II, and
+# "duel" is a mod for KOTOR II that needs Jedi Academy. "hk-voice" is the mod
+# of KOTOR's profile whose files are missing, and its add puts them back.
 # `folders` with a new library folder writes two progress messages, waits
 # until the launcher had time to read them, and then replies. An `apply`
 # with `dry_run` adds no revision and answers one new warning. Each edit it
@@ -71,6 +75,10 @@ newest='"actor":"You","ai":false'
 checked=2
 library=/kjk/mods/library
 broken=""
+# The profile that the last change was for.
+target=restored
+# Whether the files of the mod hk-voice are there.
+voice_there=false
 
 # The parts of the profile of KOTOR II. `items` has the Steam Workshop items
 # in load order, and `items_off` the ones that are off, between spaces.
@@ -102,7 +110,7 @@ edit() {
     refuse "$1" REV_CONFLICT "The mods changed since revision 3. They are at revision 4 now."
   else
     rev=$((rev + 1))
-    reply "$1" "{\"rev\":$rev,\"changed\":true,\"applies_on_next_start\":false$2}"
+    reply "$1" "{\"rev\":$rev,\"profile\":\"$target\",\"changed\":true,\"applies_on_next_start\":false$2}"
   fi
 }
 
@@ -124,7 +132,11 @@ layer() {
 health() {
   state=old
   if [ "$checked" = "$rev" ]; then state=current; fi
-  echo "{\"state\":\"ready\",\"problems\":1,\"warnings\":1,\"paused\":[\"hk-voice\"],\"install_check\":\"$state\",\"install_check_rev\":$checked,\"line\":\"Ready · 1 warning · 1 paused\"}"
+  counts='"problems":1,"warnings":1,"paused":["hk-voice"],"line":"Ready · 1 warning · 1 paused"'
+  if [ "$voice_there" = true ]; then
+    counts='"problems":0,"warnings":1,"paused":[],"line":"Ready · 1 warning"'
+  fi
+  echo "{\"state\":\"ready\",$counts,\"install_check\":\"$state\",\"install_check_rev\":$checked}"
 }
 
 checked_health() {
@@ -217,16 +229,24 @@ change_setup() {
   esac
 }
 
+# The problem of the mod hk-voice while its files are missing.
+voice_missing() {
+  echo "{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":$(theirs '"title":"Files of hk-voice are missing","body":"kjk pauses hk-voice, because its folder is gone.","path":"/kjk/mods/library/hk-voice/1.0"')}"
+}
+
 list_k1() {
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
   mods="$mods,$(layer k1cp tsl_patch true ',"pinned":true,"library":"k1cp@1.10.0"' '"title":"K1 Community Patch","path":"/kjk/mods/library/k1cp/1.10.0","option":"Full install"')"
   mods="$mods,$(layer bigger-blasters mod_folder true "" '"title":"Bigger Blasters","path":"/kjk/mods/library/bigger-blasters/1.0"')"
-  mods="$mods,$(layer hk-voice mod_folder true ',"paused":"M109"' '"title":"HK Voice","path":"/kjk/mods/library/hk-voice/1.0"')"
+  paused=',"paused":"M109"'
+  if [ "$voice_there" = true ]; then paused=; fi
+  mods="$mods,$(layer hk-voice mod_folder true "$paused" '"title":"HK Voice","path":"/kjk/mods/library/hk-voice/1.0"')"
   mods="$mods,$(layer robes mod_folder false "" '"title":"Robes","path":"/kjk/mods/library/robes/2"')"
-  missing="{\"code\":\"M109\",\"severity\":\"problem\",\"mods\":[\"hk-voice\"],\"paused\":\"hk-voice\",\"fixes\":[{\"label\":\"Remove hk-voice\",\"commands\":[\"remove hk-voice\"]}],\"untrusted_metadata\":$(theirs '"title":"Files of hk-voice are missing","body":"kjk pauses hk-voice, because its folder is gone.","path":"/kjk/mods/library/hk-voice/1.0"')}"
+  missing=
+  if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
-  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing,$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
+  echo "{\"profile\":\"restored\",\"name\":\"Restored and fixed\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
 }
 
 # A mod of KOTOR II that needs Jedi Academy: its name and its title.
@@ -262,9 +282,42 @@ list_tsl() {
   echo "{\"profile\":\"default-tsl\",\"name\":\"Default\",\"game\":\"tsl\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$health,\"issues\":[$issues],\"groups\":[],\"setup\":$(setup tsl '"sabers","hilts"' 60)}"
 }
 
-# The waiting plan with the status $1.
+# The waiting plan with the status $1. In the mode plan_ja it is a plan for
+# the profile of KOTOR II, which pauses the mods that need Jedi Academy.
 plan() {
-  echo "{\"plan_id\":\"plan-1\",\"status\":\"$1\",\"reason\":\"ask_first\",\"created\":1,\"expires\":9999999999,\"actor\":\"Claude Code\",\"session\":\"mcp-1\",\"profile\":\"restored\",\"expect_rev\":3,\"predicted\":{\"rev\":3,\"changed\":true,\"dry_run\":true,\"health\":{\"state\":\"ready\",\"problems\":0,\"warnings\":1,\"paused\":[],\"install_check\":\"old\",\"install_check_rev\":2,\"line\":\"Ready · 1 warning\"},\"issues_added\":[],\"issues_solved\":[]},\"untrusted_metadata\":$(theirs '"summary":"Turned off robes.","commands":[{"cmd":"disable","name":"robes"}],"newest_save":null')}"
+  profile=restored
+  predicted='"health":{"state":"ready","problems":0,"warnings":1,"paused":[],"install_check":"old","install_check_rev":2,"line":"Ready · 1 warning"},"issues_added":[],"issues_solved":[],"pauses":[],"resumes":[]'
+  does='"summary":"Turned off robes.","commands":[{"cmd":"disable","name":"robes"}]'
+  if [ "$mode" = plan_ja ]; then
+    profile=default-tsl
+    predicted="\"health\":{\"state\":\"ready\",\"problems\":2,\"warnings\":0,\"paused\":[\"sabers\",\"hilts\"],\"install_check\":\"not_needed\",\"line\":\"Ready · 2 paused\"},\"issues_added\":[$(ja_on=false; waits_for_ja sabers),$(ja_on=false; waits_for_ja hilts)],\"issues_solved\":[],\"pauses\":[\"sabers\",\"hilts\"],\"resumes\":[]"
+    does='"summary":"Turned off Jedi Academy, and 1 more.","commands":[{"cmd":"foundation","part":"ja","on":false},{"cmd":"workshop_item","item":"485537937","on":false}]'
+  fi
+  echo "{\"plan_id\":\"plan-1\",\"status\":\"$1\",\"reason\":\"ask_first\",\"created\":1,\"expires\":9999999999,\"actor\":\"Claude Code\",\"session\":\"mcp-1\",\"profile\":\"$profile\",\"expect_rev\":3,\"predicted\":{\"rev\":3,\"changed\":true,\"dry_run\":true,$predicted},\"untrusted_metadata\":$(theirs "$does,\"newest_save\":null")}"
+}
+
+# The start of the reply to a dry run or to a change that makes no revision.
+same_rev() {
+  echo "{\"rev\":$rev,\"profile\":\"$target\",\"changed\":true,\"applies_on_next_start\":false"
+}
+
+# The fields of an add that puts the files of the mod hk-voice back.
+voice_back() {
+  echo "\"issues_added\":[],\"issues_solved\":[$(voice_missing)],\"resumes\":[\"hk-voice\"],\"restored\":[\"hk-voice\"]"
+}
+
+# The reply to the dry run of the request $1.
+dry_run() {
+  case "$1" in
+    *hk-voice*) does=$(voice_back) ;;
+    *duel*)
+      does='"issues_added":[],"issues_solved":[]'
+      if [ "$(ja_state)" != on ]; then
+        does="\"issues_added\":[$(waits_for_ja duel-arena)],\"issues_solved\":[],\"pauses\":[\"duel-arena\"]"
+      fi ;;
+    *) does="\"issues_added\":[{\"code\":\"M202\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"new-mod\"],\"file_count\":1,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"new-mod replaces a conversation of k1cp"')}],\"issues_solved\":[]" ;;
+  esac
+  echo "$(same_rev),\"dry_run\":true,$does}"
 }
 
 while IFS= read -r line; do
@@ -273,6 +326,8 @@ while IFS= read -r line; do
   id=${rest%%[!0-9]*}
   rest=${line#*\"op\":\"}
   op=${rest%%\"*}
+  # The profile that the change is for. A batch names it at its start.
+  case "$line" in *'"profile":"'*) target=$(field "$line" profile) ;; esac
   case "$mode:$op" in
     refuse:hello)
       refuse "$id" PERSON_ONLY "kjk refuses the actor You for this action when an AI coding tool runs the command." ;;
@@ -329,7 +384,12 @@ while IFS= read -r line; do
     *:apply)
       case "$line" in
         *'"dry_run":true'*)
-          reply "$id" "{\"rev\":$rev,\"changed\":true,\"dry_run\":true,\"applies_on_next_start\":false,\"issues_added\":[{\"code\":\"M202\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"new-mod\"],\"file_count\":1,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"new-mod replaces a conversation of k1cp"')}],\"issues_solved\":[]}" ;;
+          reply "$id" "$(dry_run "$line")" ;;
+        *'"cmd":"add"'*hk-voice*)
+          reply "$id" "$(same_rev),$(voice_back)}"
+          voice_there=true
+          # The files of the mods changed, so the full check is old.
+          checked=0 ;;
         *'"cmd":"profile_import"'*)
           edit "$id" ',"results":[{"changed":true,"profile":"imported","name":"Imported","game":"k1","matched":[{"layer":"k1cp","library":"k1cp@1.10.0"}],"missing":[]}]' ;;
         *)
@@ -338,7 +398,7 @@ while IFS= read -r line; do
       esac ;;
     *:library)
       reply "$id" "[{\"id\":\"k1cp\",\"version\":\"1.10.0\",\"layer_kind\":\"tsl_patch\",\"game\":\"k1\",\"files\":214,\"bytes\":52428800,\"added\":1,\"used_by\":[\"restored\"],\"untrusted_metadata\":$(theirs '"name":"K1 Community Patch","source":"k1cp-1.10.0.zip","options":[{"name":"Full install","description":"Every fix"},{"name":"Minimal","description":"Bug fixes only"}]')},{\"id\":\"robes\",\"version\":\"2\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":2,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Robes","source":"robes.zip"')}]" ;;
-    live:pending)
+    live:pending|plan_ja:pending)
       reply "$id" "[$(plan waiting)]" ;;
     *:pending)
       reply "$id" '[]' ;;
@@ -353,6 +413,8 @@ while IFS= read -r line; do
         *broken*) refuse "$id" ARCHIVE_INVALID "/mods/broken.zip: invalid Zip archive: Could not find EOCD" ;;
         *.rar*) refuse "$id" ARCHIVE_INVALID "kjk cannot read RAR archives yet. Unpack the archive with another program, and then add the folder." ;;
         *secret*) refuse "$id" ARCHIVE_INVALID "/mods/secret.zip: Password required to decrypt file" ;;
+        *duel*) reply "$id" "{\"kind\":\"kjk_mod\",\"id\":\"duel-arena\",\"game\":\"tsl\",\"files\":1,\"bytes\":142,\"untrusted_metadata\":$(theirs '"name":"Duel Arena","version":"1.2.0","options":[]')}" ;;
+        *hk-voice*) reply "$id" "{\"kind\":\"plain_files\",\"id\":\"hk-voice\",\"game\":\"k1\",\"files\":3,\"bytes\":2048,\"untrusted_metadata\":$(theirs '"name":"HK Voice","version":"1.0"')}" ;;
         *tsl*) reply "$id" "{\"kind\":\"plain_files\",\"id\":\"tsl-mod\",\"game\":\"tsl\",\"files\":3,\"bytes\":2048,\"untrusted_metadata\":$(theirs '"name":"TSL Mod","version":"1.0"')}" ;;
         *) reply "$id" "{\"kind\":\"tsl_patch\",\"id\":\"new-mod\",\"game\":\"k1\",\"files\":20,\"bytes\":4096,\"untrusted_metadata\":$(theirs '"name":"New Mod","version":"2.1","options":[{"name":"Full install","description":"Adds 2 areas"},{"name":"Original music"}]')}" ;;
       esac ;;

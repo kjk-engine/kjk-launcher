@@ -128,6 +128,9 @@ pub const MOD_NUMBER: f32 = 22.0;
 pub const MOD_CHECK: f32 = 16.0;
 /// The side of the pin button of a mod row.
 pub const MOD_PIN: f32 = 20.0;
+/// How strong a check box is painted that has no effect now, such as the
+/// one of a mod that waits for Jedi Academy.
+pub const DIMMED: f32 = 0.4;
 /// The width of the drag handle at the end of a mod row.
 pub const MOD_HANDLE: f32 = 8.0;
 /// The width of the search field of the Mods tab.

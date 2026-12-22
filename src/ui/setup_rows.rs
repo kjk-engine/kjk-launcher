@@ -11,9 +11,6 @@ use crate::service::view::Listing;
 use serde_json::json;
 use std::collections::BTreeSet;
 
-/// How strong the check box of a row is that has no effect now.
-const DIMMED: f32 = 0.4;
-
 /// What the player does with a Steam Workshop item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ItemAction {
@@ -163,7 +160,7 @@ impl Ready {
             row = row.on_hover_text("The game is always on.");
         } else if missing {
             let mut dimmed = painter.clone();
-            dimmed.set_opacity(DIMMED);
+            dimmed.set_opacity(theme::DIMMED);
             widgets::paint_check(&dimmed, at.check, false, false);
         } else {
             let switch = check.as_ref().unwrap_or(&row);
@@ -320,7 +317,7 @@ impl Ready {
         paint_row_back(painter, rect, false, hovered, Mark::None);
         let mut check = painter.clone();
         if !workshop.on {
-            check.set_opacity(DIMMED);
+            check.set_opacity(theme::DIMMED);
         }
         widgets::paint_check(&check, at.check, item.on, row.hovered());
         let handle_color = if hovered {

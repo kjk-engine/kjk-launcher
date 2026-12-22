@@ -1,6 +1,7 @@
 //! What the Game setup rows say, checked without a window.
 
 use super::*;
+use crate::mod_list::Chip;
 use crate::service::view::ModRow;
 
 /// The rows and the `setup` block of a KOTOR II profile, in the shape in
@@ -297,4 +298,71 @@ fn an_item_without_a_title_shows_its_number() {
         item.page(),
         "https://steamcommunity.com/sharedfiles/filedetails/?id=1834631667"
     );
+}
+
+/// The mods x and y need Jedi Academy, and z does not.
+#[test]
+fn a_mod_waits_only_for_a_jedi_academy_that_is_off_or_missing() {
+    let paused = |name: &str, code: &str| ModRow {
+        name: name.into(),
+        paused: Some(code.into()),
+        ..ModRow::default()
+    };
+    let cases = [
+        (AcademyState::Off, "x", NEEDS, true),
+        (AcademyState::Missing, "x", NEEDS, true),
+        (AcademyState::On, "x", NEEDS, false),
+        // Another problem pauses the mod.
+        (AcademyState::Off, "x", "M109", false),
+        // The mod waits for another mod.
+        (AcademyState::Off, "z", NEEDS, false),
+    ];
+    for (state, name, code, expected) in cases {
+        let mut list = tsl();
+        setup(&mut list).jedi_academy.state = state;
+        let row = paused(name, code);
+        let issue = Issue {
+            code: code.into(),
+            paused: Some(name.into()),
+            ..Issue::default()
+        };
+        assert_eq!(waits(&list, &row), expected, "{state:?} {name} {code}");
+        assert_eq!(waits_in(&list, &issue), expected, "{state:?} {name} {code}");
+        let chip = Chip::of(&list, &row).map(Chip::label);
+        assert_eq!(chip == Some("Needs Jedi Academy"), expected, "{chip:?}");
+    }
+    let mut old = tsl();
+    old.setup = None;
+    assert!(!waits(&old, &paused("x", NEEDS)), "an older kjk");
+}
+
+#[test]
+fn a_switch_of_jedi_academy_says_how_many_mods_it_touched() {
+    let cases = [
+        (false, 0, 0, None),
+        (
+            false,
+            1,
+            0,
+            Some("Turned off Jedi Academy. 1 mod is paused."),
+        ),
+        (
+            false,
+            2,
+            0,
+            Some("Turned off Jedi Academy. 2 mods are paused."),
+        ),
+        (true, 0, 0, None),
+        (true, 0, 1, Some("Turned on Jedi Academy. 1 mod is back.")),
+        (true, 0, 2, Some("Turned on Jedi Academy. 2 mods are back.")),
+    ];
+    for (on, pauses, resumes, words) in cases {
+        let switch = AcademySwitch {
+            profile: "default-tsl".into(),
+            on,
+            pauses,
+            resumes,
+        };
+        assert_eq!(switch_words(&switch).as_deref(), words);
+    }
 }

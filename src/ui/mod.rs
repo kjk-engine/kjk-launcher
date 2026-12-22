@@ -216,6 +216,12 @@ enum Notice {
         words: String,
         made: u64,
     },
+    /// What turning Jedi Academy on or off did to the mods. It goes when
+    /// the list shows another state of Jedi Academy or another profile.
+    Academy {
+        words: String,
+        switch: mod_link::AcademySwitch,
+    },
 }
 
 /// What a folder is being chosen for.
@@ -1759,6 +1765,7 @@ impl Ready {
             Some(Notice::Warn(text)) => (Status::Warn, text.clone(), None),
             Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
             Some(Notice::Undo { words, .. }) => (Status::Ok, words.clone(), Some("Undo")),
+            Some(Notice::Academy { words, .. }) => (Status::Ok, words.clone(), None),
             None => return,
         };
         ui.add_space(theme::SPACE_3);

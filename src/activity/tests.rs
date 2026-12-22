@@ -1,7 +1,8 @@
 use super::*;
 use crate::service::names::Names;
-use crate::service::view::{Connected, Health, Predicted, Profile, PERSON};
+use crate::service::view::{Connected, Health, Listing, Predicted, Profile, PERSON};
 use serde_json::json;
+use std::sync::Arc;
 
 /// A history line: `rev` by `actor` with `summary`, in `session` when an
 /// AI made it.
@@ -306,6 +307,13 @@ fn the_ai_dot_shows_for_a_connected_ai_a_waiting_plan_or_a_recent_change() {
     assert_eq!(ai_names(Some(&ai)), [C]);
 }
 
+/// A list with two Steam Workshop items, of which only the first has a
+/// title.
+fn two_items() -> Listing {
+    let workshop = json!({ "items": [{ "id": "11", "title": "TSLRCM" }, { "id": "22" }] });
+    serde_json::from_value(json!({ "setup": { "workshop": workshop } })).unwrap()
+}
+
 /// Every command of kjk, as a sentence and as kjk's command line takes it.
 #[test]
 fn plan_commands_read_as_sentences_and_as_command_lines() {
@@ -316,6 +324,7 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
             name: "Default".into(),
             ..Profile::default()
         }],
+        listing: Some(Arc::new(two_items())),
         ..View::default()
     };
     let k1cp = "\"K1 Community Patch\"";
@@ -409,6 +418,57 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
             json!({ "cmd": "foundation", "part": "ja", "on": true }),
             "Turn on Jedi Academy.".into(),
             "foundation ja on",
+        ),
+        (
+            json!({ "cmd": "combat_mode", "mode": "ja" }),
+            "Set the combat mode to Real-time.".into(),
+            "combat-mode ja",
+        ),
+        (
+            json!({ "cmd": "combat_mode", "mode": "advanced" }),
+            "Set the combat mode to Advanced.".into(),
+            "combat-mode advanced",
+        ),
+        (
+            json!({ "cmd": "combat_mode", "mode": "classic" }),
+            "Set the combat mode to Classic.".into(),
+            "combat-mode classic",
+        ),
+        (
+            json!({ "cmd": "combat_mode", "mode": "k1cp" }),
+            format!("Use the combat mode of the mod {k1cp}."),
+            "combat-mode k1cp",
+        ),
+        (
+            json!({ "cmd": "combat_mode", "mode": null }),
+            "Let the game's settings choose the combat mode.".into(),
+            "combat-mode settings",
+        ),
+        (
+            json!({ "cmd": "workshop_item", "item": "11", "on": false }),
+            "Turn off the Steam Workshop item \"TSLRCM\".".into(),
+            "workshop off 11",
+        ),
+        (
+            json!({ "cmd": "workshop_item", "item": "22", "on": true }),
+            "Turn on the Steam Workshop item 22.".into(),
+            "workshop on 22",
+        ),
+        (
+            json!({ "cmd": "workshop_move", "item": "11", "to": { "before": "22" } }),
+            "Move the Steam Workshop item \"TSLRCM\" to just above 22.".into(),
+            "workshop move 11 --before 22",
+        ),
+        (
+            json!({ "cmd": "workshop_move", "item": "22", "to": { "after": "11" } }),
+            "Move the Steam Workshop item 22 to just below \"TSLRCM\".".into(),
+            "workshop move 22 --after 11",
+        ),
+        (
+            json!({ "cmd": "workshop_move", "item": "22", "to": "top" }),
+            "Move the Steam Workshop item 22 to the top.".into(),
+            // The command line has no words for the top.
+            r#"{"cmd":"workshop_move","item":"22","to":"top"}"#,
         ),
         (
             json!({ "cmd": "group_new", "name": "My fixes" }),
@@ -587,6 +647,7 @@ fn plan(commands: usize, health: Option<Health>, solved: &[&str], added: &[&str]
             health,
             issues_solved: issues(solved),
             issues_added: issues(added),
+            ..Predicted::default()
         },
         untrusted_metadata: json!({ "commands": vec![json!({ "cmd": "undo" }); commands] }),
         ..Plan::default()
@@ -649,6 +710,72 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
     ];
     for (plan, profile, title, outcome) in cases {
         assert_eq!(plan_title(&plan), title);
-        assert_eq!(plan_outcome(&plan, profile), outcome);
+        assert_eq!(plan_outcome(&plan, profile, &View::default()), outcome);
+    }
+}
+
+/// A plan names the mods that it pauses and brings back. The problems that
+/// pause these mods are not counted a second time.
+#[test]
+fn a_plan_names_the_mods_that_it_pauses_and_brings_back() {
+    let view = View {
+        names: Names::of([
+            ("sabers", "Saber Forms Expanded"),
+            ("hilts", "Dueling Hilts"),
+        ]),
+        ..View::default()
+    };
+    let both = ["sabers", "hilts"];
+    // The mods that the plan pauses, the ones it brings back, the codes of
+    // the issues that it solves and brings, and the sentences.
+    type Case<'a> = (
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a str,
+    );
+    let cases: [Case; 4] = [
+        (
+            &both,
+            &[],
+            &[],
+            &["M103", "M103"],
+            "This pauses \"Saber Forms Expanded\" and \"Dueling Hilts\".",
+        ),
+        (
+            &[],
+            &both,
+            &["M103", "M103"],
+            &[],
+            "This brings back \"Saber Forms Expanded\" and \"Dueling Hilts\".",
+        ),
+        (
+            &["hilts"],
+            &["sabers"],
+            &["M103", "M202"],
+            &["M103", "M109"],
+            "This pauses \"Dueling Hilts\". This brings back \"Saber Forms Expanded\". This solves 1 warning and brings 1 new problem.",
+        ),
+        // An older kjk does not name the mods, so the problems count.
+        (&[], &[], &[], &["M103"], "This brings 1 new problem."),
+    ];
+    for (pauses, resumes, solved, added, expected) in cases {
+        let mut plan = plan(1, None, solved, added);
+        let owned = |mods: &[&str]| mods.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        let predicted = &mut plan.predicted;
+        predicted.pauses = owned(pauses);
+        predicted.resumes = owned(resumes);
+        for (issues, mods) in [
+            (&mut predicted.issues_added, pauses),
+            (&mut predicted.issues_solved, resumes),
+        ] {
+            for (issue, name) in issues.iter_mut().zip(mods) {
+                issue.paused = Some(name.to_string());
+            }
+        }
+        let outcome = plan_outcome(&plan, Some("Default"), &view);
+        let after = " kjk did not say how \"Default\" is after this change.";
+        assert_eq!(outcome, format!("{expected}{after}"));
     }
 }

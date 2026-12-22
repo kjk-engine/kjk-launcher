@@ -3,6 +3,7 @@
 //! how to undo the changes of one AI session, which changes a restore takes
 //! back, and plain sentences for the commands of a plan.
 
+use crate::game_setup;
 use crate::service::names::quoted;
 use crate::service::view::{actor_name, and_list, count, HistoryLine, Issue, Live, Plan, View};
 use serde_json::Value;
@@ -306,6 +307,37 @@ fn part_words(part: &str) -> &str {
     }
 }
 
+/// A `combat_mode` command as a sentence.
+fn combat_words(cmd: &Value, view: &View) -> String {
+    match cmd.get("mode").and_then(Value::as_str) {
+        None => "Let the game's settings choose the combat mode.".into(),
+        Some(mode) => match game_setup::mode_name(mode) {
+            Some(name) => format!("Set the combat mode to {name}."),
+            None => format!(
+                "Use the combat mode of the mod {}.",
+                mods_words(&[mode], view)
+            ),
+        },
+    }
+}
+
+/// Where a command moves something, with `name` for the thing it names,
+/// such as `to just above "Robes"`. `None` for a place that this launcher
+/// does not know.
+fn place_words(cmd: &Value, name: impl Fn(&str) -> String) -> Option<String> {
+    match cmd.get("to")? {
+        Value::String(end) => Some(match end.as_str() {
+            "top" => "to the top".into(),
+            _ => "to the bottom".into(),
+        }),
+        place => {
+            let (side, other) = place.as_object()?.iter().next()?;
+            let side = if side == "before" { "above" } else { "below" };
+            Some(format!("to just {side} {}", name(other.as_str()?)))
+        }
+    }
+}
+
 /// The text field `key` of a command, or "" without one.
 fn field<'a>(cmd: &'a Value, key: &str) -> &'a str {
     cmd.get(key).and_then(Value::as_str).unwrap_or("")
@@ -347,6 +379,16 @@ pub fn command_sentence(cmd: &Value, view: &View) -> String {
     let many = || mods(&list(cmd, "mods"));
     let profile = |key: &str| view.profile_in_words(text(key));
     let switched = |key: &str| if on(cmd, key) { "on" } else { "off" };
+    let item = || {
+        format!(
+            "the Steam Workshop item {}",
+            view.item_in_words(text("item"))
+        )
+    };
+    let moved = |what: String, name: &dyn Fn(&str) -> String| match place_words(cmd, name) {
+        Some(place) => format!("Move {what} {place}."),
+        None => format!("Move {what}."),
+    };
     match text("cmd") {
         "add" => {
             let option = match cmd.get("option").and_then(Value::as_str) {
@@ -361,19 +403,7 @@ pub fn command_sentence(cmd: &Value, view: &View) -> String {
         "remove" => format!("Remove {} from the profile.", name()),
         "pin" => format!("Pin {}.", name()),
         "unpin" => format!("Unpin {}.", name()),
-        "move" => match cmd.get("to").and_then(Value::as_object) {
-            Some(place) => match place.iter().next() {
-                Some((side, Value::String(other))) if side == "before" => {
-                    format!("Move {} to just above {}.", name(), mods(&[other]))
-                }
-                Some((_, Value::String(other))) => {
-                    format!("Move {} to just below {}.", name(), mods(&[other]))
-                }
-                _ => format!("Move {}.", name()),
-            },
-            None if text("to") == "top" => format!("Move {} to the top.", name()),
-            None => format!("Move {} to the bottom.", name()),
-        },
+        "move" => moved(name(), &|other| mods(&[other])),
         "option" => format!(
             "Set the option {} of {} to {}.",
             quote("key"),
@@ -389,6 +419,9 @@ pub fn command_sentence(cmd: &Value, view: &View) -> String {
         "ignore" => format!("Ignore the warning {} for {}.", quote("code"), many()),
         "unignore" => format!("Show the warning {} for {} again.", quote("code"), many()),
         "foundation" => format!("Turn {} {}.", switched("on"), part_words(text("part"))),
+        "combat_mode" => combat_words(cmd, view),
+        "workshop_item" => format!("Turn {} {}.", switched("on"), item()),
+        "workshop_move" => moved(item(), &|other| view.item_in_words(other)),
         "group_new" => format!("Make the group {}.", quote("name")),
         "group_rename" => format!("Rename the group {} to {}.", quote("name"), quote("to")),
         "group_remove" => format!("Remove the group {} and keep its mods.", quote("name")),
@@ -496,6 +529,26 @@ pub fn command_text(cmd: &Value) -> String {
             let switch = if on(cmd, "on") { "on" } else { "off" };
             ("foundation", vec![text("part"), switch.into()])
         }
+        "combat_mode" => {
+            let mode = cmd.get("mode").and_then(Value::as_str);
+            ("combat-mode", vec![mode.unwrap_or("settings").to_string()])
+        }
+        "workshop_item" if on(cmd, "on") => ("workshop on", fields(&["item"])),
+        "workshop_item" => ("workshop off", fields(&["item"])),
+        "workshop_move" => match cmd.get("to").and_then(Value::as_object) {
+            Some(place) => {
+                let to = place.iter().flat_map(|(side, other)| {
+                    let other = other.as_str().unwrap_or_default();
+                    [format!("--{side}"), other.to_string()]
+                });
+                (
+                    "workshop move",
+                    fields(&["item"]).into_iter().chain(to).collect(),
+                )
+            }
+            // The command line has no words for the top and the bottom.
+            None => return cmd.to_string(),
+        },
         "group_new" => ("group new", fields(&["name"])),
         "group_rename" => ("group rename", fields(&["name", "to"])),
         "group_remove" => ("group remove", fields(&["name"])),
@@ -588,10 +641,18 @@ pub fn plan_title(plan: &Plan) -> String {
 }
 
 /// "1 problem and 2 warnings" for `issues`, or `None` without any. `new`
-/// is a word before each of them, such as "new ".
-fn issues_words(issues: &[Issue], new: &str) -> Option<String> {
-    let problems = issues.iter().filter(|issue| issue.is_problem()).count();
-    counts_words(problems, issues.len() - problems, new)
+/// is a word before each of them, such as "new ". The problems that pause
+/// the mods `named` do not count, because the plan's text names those mods.
+fn issues_words(issues: &[Issue], named: &[String], new: &str) -> Option<String> {
+    let told = |issue: &&Issue| {
+        issue
+            .paused
+            .as_ref()
+            .is_some_and(|name| named.contains(name))
+    };
+    let (problems, warnings): (Vec<&Issue>, Vec<&Issue>) =
+        (issues.iter().filter(|issue| !told(issue))).partition(|issue| issue.is_problem());
+    counts_words(problems.len(), warnings.len(), new)
 }
 
 fn counts_words(problems: usize, warnings: usize, new: &str) -> Option<String> {
@@ -603,10 +664,11 @@ fn counts_words(problems: usize, warnings: usize, new: &str) -> Option<String> {
     (!words.is_empty()).then(|| and_list(&words))
 }
 
-/// What the plan does to the profile with the name `profile`: the problems
-/// and warnings that it solves and brings, how the profile is after it, and
-/// how many saves use a mod that the plan takes away.
-pub fn plan_outcome(plan: &Plan, profile: Option<&str>) -> String {
+/// What the plan does to the profile with the name `profile`: the mods that
+/// it pauses and brings back, the problems and warnings that it solves and
+/// brings, how the profile is after it, and how many saves use a mod that
+/// the plan takes away. `view` has the names of the mods.
+pub fn plan_outcome(plan: &Plan, profile: Option<&str>, view: &View) -> String {
     let these = if plan.commands().len() > 1 {
         "these changes"
     } else {
@@ -615,8 +677,19 @@ pub fn plan_outcome(plan: &Plan, profile: Option<&str>) -> String {
     let profile = profile.map_or("the profile".into(), quoted);
     let predicted = &plan.predicted;
     let mut sentences: Vec<String> = Vec::new();
-    let solves = issues_words(&predicted.issues_solved, "").map(|n| format!("solves {n}"));
-    let brings = issues_words(&predicted.issues_added, "new ").map(|n| format!("brings {n}"));
+    for (does, mods) in [
+        ("pauses", &predicted.pauses),
+        ("brings back", &predicted.resumes),
+    ] {
+        if !mods.is_empty() {
+            let names: Vec<&str> = mods.iter().map(String::as_str).collect();
+            sentences.push(format!("This {does} {}.", mods_words(&names, view)));
+        }
+    }
+    let solves = issues_words(&predicted.issues_solved, &predicted.resumes, "")
+        .map(|n| format!("solves {n}"));
+    let brings = issues_words(&predicted.issues_added, &predicted.pauses, "new ")
+        .map(|n| format!("brings {n}"));
     let added = brings.is_some();
     let does: Vec<String> = solves.into_iter().chain(brings).collect();
     if !does.is_empty() {

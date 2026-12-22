@@ -297,6 +297,31 @@ pub enum Edit {
     Lines(Vec<String>),
 }
 
+impl Edit {
+    /// Whether the edit turns Jedi Academy on or off, or `None` when it
+    /// leaves Jedi Academy as it is.
+    fn academy(&self) -> Option<bool> {
+        let Edit::Commands(commands) = self else {
+            return None;
+        };
+        (commands.iter())
+            .find(|command| command["cmd"] == "foundation" && command["part"] == "ja")
+            .and_then(|command| command["on"].as_bool())
+    }
+}
+
+/// What a change of the launcher that turned Jedi Academy on or off did to
+/// the mods of `profile`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcademySwitch {
+    pub profile: String,
+    pub on: bool,
+    /// How many mods kjk pauses because of the change, and how many paused
+    /// mods load again after it.
+    pub pauses: usize,
+    pub resumes: usize,
+}
+
 /// A request that makes a revision, while it waits for the requests before
 /// it. It goes with the revision that the answer to the last one named.
 struct Waiting {
@@ -377,6 +402,10 @@ pub struct Client {
     batch_error: Option<String>,
     /// Whether a change of the launcher waits for the next start of kjk.
     applies_on_next_start: bool,
+    /// Whether the edit that is out turns Jedi Academy on or off, and what
+    /// the last such edit did.
+    switching: Option<bool>,
+    switched: Option<AcademySwitch>,
     /// The service's lines on its standard error, newest last.
     log: Arc<Mutex<VecDeque<String>>>,
     /// How the last run ended.
@@ -420,6 +449,8 @@ impl Client {
             sending: false,
             batch_error: None,
             applies_on_next_start: false,
+            switching: None,
+            switched: None,
             log: Arc::new(Mutex::new(VecDeque::new())),
             last_end: None,
             starts: 0,
@@ -709,7 +740,7 @@ impl Client {
         }
         let before = self.library.replace(library.to_path_buf());
         if before.is_some_and(|before| before != library) {
-            self.checks.library_moved();
+            self.checks.library_changed();
             self.refresh();
         }
     }
@@ -800,8 +831,13 @@ impl Client {
                 }
                 Ask::History => {
                     let mut history = read::<Vec<HistoryLine>>(Some(&result));
+                    let listing = self.view.listing.as_ref();
+                    let setup = listing.and_then(|listing| listing.setup.as_ref());
                     for line in &mut history {
                         line.name_mods(&self.view.names);
+                        if let Some(setup) = setup {
+                            line.name_items(&setup.workshop);
+                        }
                     }
                     self.view.history = history;
                 }
@@ -850,7 +886,12 @@ impl Client {
         if query.makes_revision() {
             self.sending = false;
             match &answer {
-                Ok(result) => self.made_revision(result),
+                Ok(result) => {
+                    if result.get("restored").is_some() {
+                        self.checks.library_changed();
+                    }
+                    self.made_revision(result);
+                }
                 Err(refusal) => self.after_refusal(refusal),
             }
         } else if query == Query::Check {
@@ -1174,6 +1215,7 @@ impl Client {
                 return;
             }
         };
+        self.switching = edit.academy();
         match edit {
             Edit::Commands(commands) => {
                 request["op"] = json!("apply");
@@ -1214,6 +1256,16 @@ impl Client {
         self.sending = false;
         self.applies_on_next_start =
             result.get("applies_on_next_start").and_then(Value::as_bool) == Some(true);
+        if let Some(on) = self.switching.take() {
+            let mods = |key: &str| (result.get(key).and_then(Value::as_array)).map_or(0, Vec::len);
+            let profile = result.get("profile").and_then(Value::as_str);
+            self.switched = Some(AcademySwitch {
+                profile: profile.unwrap_or_default().to_string(),
+                on,
+                pauses: mods("pauses"),
+                resumes: mods("resumes"),
+            });
+        }
         self.made_revision(result);
     }
 
@@ -1290,6 +1342,12 @@ impl Client {
     /// with the word that it waits for the next start of kjk.
     pub fn take_applies_on_next_start(&mut self) -> bool {
         std::mem::take(&mut self.applies_on_next_start)
+    }
+
+    /// What the last change that turned Jedi Academy on or off did, once
+    /// the service applied it since the last call.
+    pub fn take_academy_switch(&mut self) -> Option<AcademySwitch> {
+        self.switched.take()
     }
 
     /// A report for a chat or a bug report: the version, the program, how

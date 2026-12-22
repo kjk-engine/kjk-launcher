@@ -5,8 +5,10 @@
 
 use crate::mod_list::Line;
 use crate::service::view::{
-    count, number, AcademyState, Listing, OverrideSetup, Setup, WorkshopItem, WorkshopSetup,
+    count, number, AcademyState, Issue, Listing, ModRow, OverrideSetup, Setup, WorkshopItem,
+    WorkshopSetup,
 };
+use crate::service::AcademySwitch;
 use std::collections::HashMap;
 
 /// How many Steam Workshop items KOTOR II loads.
@@ -17,6 +19,9 @@ const CLASSIC: &str = "kjk.kotor.classic_rtwp";
 
 /// The code of the problem that pauses a mod whose requirement is missing.
 pub const NEEDS: &str = "M103";
+
+/// The text command that turns Jedi Academy on, as kjk's fixes have it.
+pub const ACADEMY_ON: &str = "foundation ja on";
 
 /// How far Game setup is unfolded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +124,48 @@ pub fn academy_missing(listing: &Listing) -> bool {
     (listing.setup.as_ref()).is_some_and(|setup| setup.jedi_academy.state == AcademyState::Missing)
 }
 
+/// Whether the mod `name`, which the problem `code` pauses, waits for Jedi
+/// Academy. A mod with the same code can also wait for another mod.
+fn waits_for_academy(listing: &Listing, code: &str, name: &str) -> bool {
+    code == NEEDS
+        && !academy_on(listing)
+        && (listing.setup.as_ref())
+            .is_some_and(|setup| setup.jedi_academy.mods.iter().any(|needs| needs == name))
+}
+
+/// Whether a fix's `commands` do nothing but turn Jedi Academy on.
+pub fn turns_academy_on(commands: &[String]) -> bool {
+    commands == [ACADEMY_ON]
+}
+
+/// Whether kjk pauses the mod of `row` until Jedi Academy is there.
+pub fn waits(listing: &Listing, row: &ModRow) -> bool {
+    (row.paused.as_deref()).is_some_and(|code| waits_for_academy(listing, code, &row.name))
+}
+
+/// Whether `issue` is about a mod that waits for Jedi Academy.
+pub fn waits_in(listing: &Listing, issue: &Issue) -> bool {
+    (issue.paused.as_deref()).is_some_and(|name| waits_for_academy(listing, &issue.code, name))
+}
+
+/// Whether Jedi Academy is on in the profile of `listing`.
+pub fn academy_on(listing: &Listing) -> bool {
+    (listing.setup.as_ref()).is_some_and(|setup| setup.jedi_academy.state == AcademyState::On)
+}
+
+/// The notice after the player turned Jedi Academy on or off, such as
+/// `Turned off Jedi Academy. 2 mods are paused.` Without a mod that it
+/// pauses or brings back, there is none.
+pub fn switch_words(switch: &AcademySwitch) -> Option<String> {
+    let (did, mods, now) = if switch.on {
+        ("Turned on", switch.resumes, "back")
+    } else {
+        ("Turned off", switch.pauses, "paused")
+    };
+    let are = if mods == 1 { "is" } else { "are" };
+    (mods > 0).then(|| format!("{did} Jedi Academy. {} {are} {now}.", count(mods, "mod")))
+}
+
 /// The parts of the game in `listing`, from the top. An older kjk names only
 /// the parts that are layers of the profile.
 pub fn parts(listing: &Listing) -> Vec<Part> {
@@ -202,6 +249,16 @@ impl State {
     }
 }
 
+/// The name of the combat mode `mode`, or `None` for a mode that a mod adds.
+pub fn mode_name(mode: &str) -> Option<&'static str> {
+    match mode {
+        "ja" => Some("Real-time"),
+        "advanced" => Some("Advanced"),
+        "classic" | CLASSIC => Some("Classic"),
+        _ => None,
+    }
+}
+
 /// The tag of the Jedi Academy row: the combat mode that the profile uses.
 /// Without a mode of the profile, the game's settings choose one, and the
 /// tag only says that Jedi Academy is on.
@@ -209,15 +266,13 @@ fn academy_tag(listing: &Listing, setup: &Setup) -> String {
     if setup.jedi_academy.state != AcademyState::On {
         return "Classic".into();
     }
-    match setup.game.combat_mode.as_deref() {
-        None => "On".into(),
-        Some("ja") => "Real-time".into(),
-        Some("advanced") => "Advanced".into(),
-        Some(CLASSIC) => "Classic".into(),
-        Some(mode) => (listing.find(mode))
-            .map_or("Other combat mode", |row| row.title())
-            .into(),
-    }
+    let Some(mode) = setup.game.combat_mode.as_deref() else {
+        return "On".into();
+    };
+    mode_name(mode)
+        .or_else(|| listing.find(mode).map(ModRow::title))
+        .unwrap_or("Other combat mode")
+        .into()
 }
 
 /// How many files the Override folder has, such as "60 files".

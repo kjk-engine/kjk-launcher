@@ -3,8 +3,9 @@
 //! the add would bring, and why an archive cannot be added (section 6.4 of
 //! `docs/mod-manager-plan.md` in kjk).
 
-use crate::service::names::quoted;
-use crate::service::view::{count, Inspection, Issue, Listing, ModRow};
+use crate::game_setup;
+use crate::service::names::{quoted, Names};
+use crate::service::view::{and_list, count, Inspection, Issue, Listing, ModRow};
 use crate::service::Refusal;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -252,6 +253,76 @@ pub fn new_warnings(added: &[Issue]) -> String {
     }
 }
 
+/// The sentence about a new mod that waits for Jedi Academy after its add,
+/// when `issue` says so.
+fn waits_words(found: &Inspection, issue: &Issue) -> Option<String> {
+    if issue.code != game_setup::NEEDS || issue.paused.as_deref() != Some(found.id.as_str()) {
+        return None;
+    }
+    let name = quoted(found.name());
+    let off = (issue.fixes.iter()).any(|fix| game_setup::turns_academy_on(&fix.commands));
+    if off {
+        Some(format!("{name} needs Jedi Academy, which is off in this profile. kjk pauses the mod until you turn Jedi Academy on."))
+    } else if issue.title().contains("needs Jedi Academy") {
+        Some(format!("{name} needs Jedi Academy, and kjk cannot find it on this computer. kjk pauses the mod until you choose the folder of Jedi Academy."))
+    } else {
+        // The mod waits for a part that another mod adds.
+        None
+    }
+}
+
+/// What the dry run of an add said about the mod.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// The new warnings, or why kjk refused the dry run. It is empty when
+    /// `waits` says everything.
+    pub warnings: String,
+    /// The sentence about a mod that waits for Jedi Academy after the add.
+    pub waits: Option<String>,
+    /// Whether the add only puts missing files of the mod back.
+    pub restores: bool,
+}
+
+impl Outcome {
+    /// `added` are the issues that the add brings, and `restored` are the
+    /// mods whose missing files it puts back.
+    pub fn new(found: &Inspection, mut added: Vec<Issue>, restored: &[String]) -> Outcome {
+        let waits = added.iter().find_map(|issue| waits_words(found, issue));
+        added.retain(|issue| waits_words(found, issue).is_none());
+        let silent = waits.is_some() && added.is_empty();
+        Outcome {
+            warnings: if silent {
+                String::new()
+            } else {
+                new_warnings(&added)
+            },
+            waits,
+            restores: !restored.is_empty(),
+        }
+    }
+
+    pub fn refused(refusal: &Refusal) -> Outcome {
+        Outcome {
+            warnings: refusal.sentence(),
+            ..Outcome::default()
+        }
+    }
+}
+
+/// The mods whose missing files the add in `reply` puts back, or did.
+pub fn restored(reply: &Value) -> Vec<String> {
+    (reply.get("restored").cloned())
+        .and_then(|mods| serde_json::from_value(mods).ok())
+        .unwrap_or_default()
+}
+
+/// The notice after kjk put the missing files of `mods` back, or `None`
+/// without any.
+pub fn restored_words(mods: &[String], names: &Names) -> Option<String> {
+    let names: Vec<String> = mods.iter().map(|id| names.in_quotes(id)).collect();
+    (!names.is_empty()).then(|| format!("kjk put the missing files of {} back.", and_list(&names)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +506,79 @@ mod tests {
         );
         assert_eq!(wrong_game(&found("e", Some("k1"), None), "k1"), None);
         assert_eq!(wrong_game(&found("e", None, None), "k1"), None);
+    }
+
+    /// The answers of kjk about a new mod that needs Jedi Academy.
+    #[test]
+    fn a_dry_run_says_that_a_new_mod_waits_for_jedi_academy() {
+        let found = Inspection {
+            id: "sabers".into(),
+            untrusted_metadata: json!({ "name": "Saber Forms Expanded" }),
+            ..Inspection::default()
+        };
+        let pause = |code: &str, mod_id: &str, fix: &str, title: &str| -> Issue {
+            serde_json::from_value(json!({
+                "code": code,
+                "severity": "problem",
+                "mods": [mod_id],
+                "paused": mod_id,
+                "fixes": [{ "label": "Fix", "commands": [fix] }],
+                "untrusted_metadata": { "title": title },
+            }))
+            .unwrap()
+        };
+        let off = pause("M103", "sabers", game_setup::ACADEMY_ON, "It is paused.");
+        let missing = "\"Saber Forms Expanded\" needs Jedi Academy, and kjk cannot find it.";
+        let missing = pause("M103", "sabers", "disable sabers", missing);
+        let part = pause("M103", "sabers", "disable sabers", "It needs a part.");
+        let other = pause("M103", "hilts", game_setup::ACADEMY_ON, "Hilts are paused.");
+        let is_off = "\"Saber Forms Expanded\" needs Jedi Academy, which is off in this profile. kjk pauses the mod until you turn Jedi Academy on.";
+        let is_missing = "\"Saber Forms Expanded\" needs Jedi Academy, and kjk cannot find it on this computer. kjk pauses the mod until you choose the folder of Jedi Academy.";
+        let cases = [
+            (vec![], Some("No new warnings."), None),
+            (vec![off.clone()], None, Some(is_off)),
+            (vec![missing], None, Some(is_missing)),
+            (vec![part], Some("1 new warning. It needs a part."), None),
+            // Another mod of the profile waits for it.
+            (
+                vec![other.clone()],
+                Some("1 new warning. Hilts are paused."),
+                None,
+            ),
+            (
+                vec![off, other],
+                Some("1 new warning. Hilts are paused."),
+                Some(is_off),
+            ),
+        ];
+        for (added, warnings, waits) in cases {
+            let outcome = Outcome::new(&found, added, &[]);
+            assert_eq!(outcome.warnings, warnings.unwrap_or_default());
+            assert_eq!(outcome.waits.as_deref(), waits);
+            assert!(!outcome.restores);
+        }
+    }
+
+    #[test]
+    fn an_add_names_the_mods_whose_files_kjk_put_back() {
+        let names = Names::of([("hk-voice", "HK Voice"), ("robes", "Robes")]);
+        let cases = [
+            (json!({ "rev": 4 }), None),
+            (
+                json!({ "restored": ["hk-voice"] }),
+                Some("kjk put the missing files of \"HK Voice\" back."),
+            ),
+            (
+                json!({ "restored": ["hk-voice", "robes"] }),
+                Some("kjk put the missing files of \"HK Voice\" and \"Robes\" back."),
+            ),
+        ];
+        for (reply, words) in cases {
+            let mods = restored(&reply);
+            assert_eq!(restored_words(&mods, &names).as_deref(), words);
+            let outcome = Outcome::new(&Inspection::default(), Vec::new(), &mods);
+            assert_eq!(outcome.restores, words.is_some());
+        }
     }
 
     #[test]

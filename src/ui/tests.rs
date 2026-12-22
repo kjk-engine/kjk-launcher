@@ -214,3 +214,4 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
 }
 
 mod setup;
+mod waiting;
