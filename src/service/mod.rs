@@ -14,6 +14,7 @@
 //! service that exits is started again, up to three times within one
 //! minute. After that the client stops and waits for the player.
 
+pub mod check;
 pub mod names;
 pub mod view;
 
@@ -192,6 +193,8 @@ pub enum Query {
     ProfileExport,
     /// Importing a `.kjkprofile` file as a new profile (`profile_import`).
     ProfileImport,
+    /// The full check with the game's files (`check`).
+    Check,
 }
 
 impl Query {
@@ -387,6 +390,8 @@ pub struct Client {
     progress: HashMap<u64, Progress>,
     /// The threads that wait for a stopped service to end.
     ending: Vec<JoinHandle<()>>,
+    /// The full checks that the client asked for.
+    checks: check::Checks,
     /// The library folder that the service named last.
     library: Option<PathBuf>,
 }
@@ -422,6 +427,7 @@ impl Client {
             answers: HashMap::new(),
             progress: HashMap::new(),
             ending: Vec::new(),
+            checks: check::Checks::default(),
             library: None,
         }
     }
@@ -528,6 +534,7 @@ impl Client {
             self.answers.insert(query, Err(stopped.clone()));
         }
         self.progress.clear();
+        self.checks.answered(false);
         self.library = None;
     }
 
@@ -694,13 +701,14 @@ impl Client {
 
     /// The service named the library folder `library`. When that is another
     /// folder than before, the library moved, also when another program
-    /// moved it. The list loads again then.
+    /// moved it. The full checks are old then, so the list loads again.
     fn library_is(&mut self, library: &Path) {
         if library.as_os_str().is_empty() {
             return;
         }
         let before = self.library.replace(library.to_path_buf());
         if before.is_some_and(|before| before != library) {
+            self.checks.library_moved();
             self.refresh();
         }
     }
@@ -836,6 +844,13 @@ impl Client {
                 Ok(result) => self.made_revision(result),
                 Err(refusal) => self.after_refusal(refusal),
             }
+        } else if query == Query::Check {
+            self.checks.answered(ok);
+            if ok {
+                // The check may have found new issues, so the list loads
+                // again. After a check that failed kjk keeps the old ones.
+                self.refresh();
+            }
         } else if let (Query::Folders, Ok(result)) = (query, &answer) {
             let folders = read::<view::Folders>(Some(result));
             self.library_is(&folders.library);
@@ -956,6 +971,32 @@ impl Client {
             request["dry_run"] = json!(true);
         }
         self.query(query, request);
+    }
+
+    /// Whether kjk runs the full check of the shown profile now.
+    pub fn checking(&self) -> bool {
+        (self.view.listing.as_ref()).is_some_and(|listing| self.checks.running(&listing.profile))
+    }
+
+    /// Asks for the full check of the shown profile, when `check` says that
+    /// it is due. Returns how long until the client must look again. An
+    /// older service has no such check.
+    pub fn check_shown(&mut self, now: Instant) -> Option<Duration> {
+        if !self.is_ready() || !self.has("check") || self.asking(Query::Check) || self.editing() {
+            return None;
+        }
+        let listing = self.view.listing.clone()?;
+        let (profile, rev) = (listing.profile.as_str(), listing.rev);
+        match (self.checks).next(profile, rev, listing.health.check_needed(), now) {
+            check::Next::Nothing => None,
+            check::Next::Wait(wait) => Some(wait),
+            check::Next::Ask => {
+                self.checks.asked(profile, rev);
+                let request = json!({ "op": "check", "game": listing.game });
+                self.query(Query::Check, request);
+                None
+            }
+        }
     }
 
     /// The issues in the field `key` of the answer to a dry run, with the

@@ -203,6 +203,12 @@ pub struct Health {
     pub warnings: usize,
     /// The mods that problems pause.
     pub paused: Vec<String>,
+    /// How current the last full check is: `current`, `old`, `missing` or
+    /// `not_needed`. The full check reads the game's own files, and only it
+    /// finds conflicts between mods and the game.
+    pub install_check: String,
+    /// The revision at which that check ran.
+    pub install_check_rev: Option<u64>,
 }
 
 /// What a part of a health line means. The meaning decides its colour.
@@ -296,6 +302,12 @@ impl Health {
     /// The health line, such as "Ready · 2 warnings".
     pub fn words(&self) -> String {
         joined(&self.parts())
+    }
+
+    /// Whether the last full check is missing, or ran before the profile's
+    /// last change.
+    pub fn check_needed(&self) -> bool {
+        matches!(self.install_check.as_str(), "missing" | "old")
     }
 }
 
@@ -1149,6 +1161,7 @@ mod tests {
         let games: Vec<GameLine> = serde_json::from_value(status["games"].clone()).unwrap();
         let health = games[0].health.as_ref().unwrap();
         assert_eq!(health.words(), "Ready · 2 warnings");
+        assert!(!health.check_needed());
         assert_eq!(games[1].active, None);
         let playing: Vec<Playing> = serde_json::from_value(status["playing"].clone()).unwrap();
         let expected = Playing {

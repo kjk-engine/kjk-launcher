@@ -562,6 +562,7 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
             problems,
             warnings,
             paused: paused.iter().map(|p| p.to_string()).collect(),
+            ..Health::default()
         })
     };
     let needs_mod = |plan: Plan| Plan {

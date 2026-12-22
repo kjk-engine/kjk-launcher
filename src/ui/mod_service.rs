@@ -25,6 +25,9 @@ impl Ready {
         self.service.show_game(Some(self.mods_game().key()));
         self.service.poll();
         self.point_shim();
+        if let Some(wait) = self.service.check_shown(std::time::Instant::now()) {
+            ctx.request_repaint_after(wait);
+        }
         if self.service.take_restarted() {
             self.notice = Some(Notice::Warn(RESTARTED.into()));
             self.mods.folders.forget();

@@ -117,6 +117,7 @@ impl Ready {
         let listing = view.listing.as_ref();
         let health = listing.map(|l| l.health.clone()).or(line.health.clone());
         let locked = listing.is_some_and(|l| l.locked);
+        let checking = self.service.checking();
         let (mut chosen, mut action, mut alert, mut play) = (None, None, false, false);
         mods_list::strip(ui, theme::MODS_HEADER, |ui, _| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_3;
@@ -148,6 +149,10 @@ impl Ready {
             if let Some(health) = &health {
                 alert = health_status(ui, &health.parts()).clicked();
             }
+            if checking {
+                ui.label(widgets::text("Checking", Text::Label, theme::INK_FAINT))
+                    .on_hover_text("kjk checks the mods against the game's own files.");
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.add_menu(ui);
                 play = self.play_game_button(ui, game);
@@ -155,7 +160,7 @@ impl Ready {
             });
         });
         if play {
-            self.play_from_mods(ui.ctx());
+            self.play_from_mods(ui.ctx(), game);
         }
         if let Some(game) = chosen {
             self.show_mods_of(game);
@@ -365,6 +370,8 @@ impl Ready {
             "Choose the missing game folder on Play first.".to_string()
         } else if self.current().is_none() {
             "Install kjk first.".to_string()
+        } else if self.service.has("play_game") {
+            format!("Starts {} and keeps the launcher open.", game.name())
         } else {
             "Starts kjk and keeps the launcher open. Choose the game in kjk's menu.".to_string()
         };
@@ -430,9 +437,12 @@ impl Ready {
         }
     }
 
-    /// Starts kjk from the Mods tab and always keeps the launcher open.
-    fn play_from_mods(&mut self, ctx: &egui::Context) {
-        match launch::play(&self.paths, &mut self.config, &self.args) {
+    /// Starts kjk from the Mods tab and always keeps the launcher open. A
+    /// kjk that can start one game by itself starts `game`.
+    fn play_from_mods(&mut self, ctx: &egui::Context, game: Game) {
+        let direct = self.service.has("play_game").then_some(game);
+        let args = game_args(&self.args, direct);
+        match launch::play(&self.paths, &mut self.config, &args) {
             Ok(started) => self.watch_game(ctx, started.child),
             Err(e) => self.notice = Some(Notice::Error(e)),
         }
@@ -832,6 +842,16 @@ impl Ready {
     }
 }
 
+/// The arguments for kjk: the launcher's own `args`, and the game that kjk
+/// starts at once.
+fn game_args(args: &[String], game: Option<Game>) -> Vec<String> {
+    let game = game.map(|game| ["--game".to_string(), game.key().to_string()]);
+    args.iter()
+        .cloned()
+        .chain(game.into_iter().flatten())
+        .collect()
+}
+
 /// The profile menu: the game's profiles with their mod counts, the active
 /// one checked, then what the player can do. Without an `active` profile,
 /// the items that change one are disabled.
@@ -1102,5 +1122,18 @@ mod tests {
             profile_import_notice(&with_missing),
             "Imported \"Shared\" with 2 mods. The library does not have 1 other mod, so kjk pauses it."
         );
+    }
+
+    #[test]
+    fn only_play_on_mods_names_the_game_for_kjk() {
+        let args = vec!["--mute".to_string()];
+        let cases: [(Option<Game>, &[&str]); 3] = [
+            (None, &["--mute"]),
+            (Some(Game::K1), &["--mute", "--game", "k1"]),
+            (Some(Game::Tsl), &["--mute", "--game", "tsl"]),
+        ];
+        for (game, expected) in cases {
+            assert_eq!(game_args(&args, game), expected, "{game:?}");
+        }
     }
 }

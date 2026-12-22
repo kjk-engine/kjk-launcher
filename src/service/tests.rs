@@ -561,7 +561,7 @@ fn a_state_message_updates_kjk_the_access_and_the_waiting_plans() {
     wait_until(&mut client, "the plan", |c| {
         settled(c) && !c.view().plans.is_empty()
     });
-    assert!(client.has("state"));
+    assert!(client.has("state") && client.has("play_game"));
     assert!(!client.has("export"));
     let view = client.view();
     let live = view.live.as_ref().unwrap();
@@ -686,6 +686,91 @@ fn a_library_move_reports_its_progress_and_what_moved() {
     assert!(client.progress_of(Query::Folders).is_none());
     // The first message may come in the same poll as the second one.
     assert!(seen.contains(&("copy".to_string(), 2, 2)), "{seen:?}");
+}
+
+/// Plays the frames of the window for `time`: it reads the service and asks
+/// for the full check when that is due at the time `now` tells.
+fn frames(client: &mut Client, time: Duration, now: impl Fn() -> Instant) {
+    let deadline = Instant::now() + time;
+    while Instant::now() < deadline {
+        client.poll();
+        client.check_shown(now());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_full_check_of_a_revision_runs_once_also_when_it_fails() {
+    // A kjk without the feature is never asked.
+    let cases = [
+        ("ok", 1, true),
+        ("no_check", 1, false),
+        ("no_game", 1, false),
+        ("plain", 0, false),
+    ];
+    for (mode, checks, current) in cases {
+        let (target, mut client) = listing(&format!("check-{mode}"), mode);
+        frames(&mut client, Duration::from_millis(400), Instant::now);
+        let asked = r#""game":"k1","id":"#;
+        let log = received(&target);
+        let lines: Vec<&str> = (log.lines())
+            .filter(|line| line.contains(r#""op":"check""#))
+            .collect();
+        assert_eq!(lines.len(), checks, "{mode}: {log}");
+        assert!(lines.iter().all(|line| line.contains(asked)), "{lines:?}");
+        let health = &client.view().listing.as_ref().unwrap().health;
+        assert_eq!(!health.check_needed(), current, "{mode}");
+        assert!(client.take_errors().is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn a_library_move_asks_for_the_full_check_of_the_same_revision_again() {
+    for (mode, checks) in [("ok", 2), ("no_check", 1)] {
+        let (target, mut client) = listing(&format!("check-moved-{mode}"), mode);
+        let move_to = |client: &mut Client, folder: &str| {
+            let request = json!({ "op": "folders", "library": folder });
+            client.query(Query::Folders, request);
+            answer(client, Query::Folders).unwrap();
+            frames(client, Duration::from_millis(400), Instant::now);
+        };
+        // The launcher learns the folder first, and this moves nothing.
+        move_to(&mut client, "/kjk/mods/library");
+        assert_eq!(sent(&target, r#""op":"check""#), 1, "{mode}");
+        move_to(&mut client, "/mods");
+        assert_eq!(sent(&target, r#""op":"check""#), checks, "{mode}");
+    }
+}
+
+#[test]
+fn the_reply_to_a_full_check_can_come_after_later_replies() {
+    let (_, mut client) = listing("check-late", "slow_check");
+    client.check_shown(Instant::now());
+    assert!(client.checking());
+    let path = json!({ "op": "inspect", "path": "/mods/new.zip" });
+    client.query(Query::Inspect, path);
+    let mod_file = answer(&mut client, Query::Inspect).unwrap();
+    assert_eq!(mod_file["id"], "new-mod");
+    assert!(client.checking(), "the check is still out");
+    wait_until(&mut client, "the check", |c| !c.checking() && settled(c));
+    let health = &client.view().listing.as_ref().unwrap().health;
+    assert!(!health.check_needed());
+}
+
+#[test]
+fn a_change_gets_its_full_check_two_seconds_later() {
+    let (target, mut client) = listing("check-later", "ok");
+    let check = r#""op":"check""#;
+    frames(&mut client, Duration::from_millis(400), Instant::now);
+    assert_eq!(sent(&target, check), 1);
+    turn_off(&mut client, "k1cp");
+    wait_until(&mut client, "the edit", settled);
+    let wait = client.check_shown(Instant::now()).unwrap();
+    assert!(wait <= check::AFTER_CHANGE && wait > Duration::from_secs(1));
+    assert_eq!(sent(&target, check), 1);
+    let later = || Instant::now() + check::AFTER_CHANGE;
+    frames(&mut client, Duration::from_millis(400), later);
+    assert_eq!(sent(&target, check), 2);
 }
 
 #[test]

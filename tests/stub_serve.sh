@@ -16,6 +16,10 @@
 #               as ok
 #   conflict    as ok, but refuses every edit with REV_CONFLICT, as if
 #               another program changed the mods first
+#   no_check    as ok, but the full check fails
+#   no_game     as ok, but kjk cannot find the game for the full check
+#   slow_check  as ok, but the reply to the full check takes half a second,
+#               and replies to later requests come first
 #   live        as ok, and writes a `state` message after the hello, with
 #               Claude Code connected and one plan that waits
 #   slow_end    as ok, but needs half a second to stop
@@ -49,7 +53,7 @@ if [ "$mode" = "old" ]; then
 fi
 protocol=1
 if [ "$mode" = "newer" ]; then protocol=2; fi
-features='"touched_profiles","start_error","playing","state","folders","groups","titles","pair_warnings","issue_bodies","file_search","ignore_warnings","touched_mods","profile_export_import"'
+features='"touched_profiles","start_error","playing","state","folders","groups","titles","pair_warnings","issue_bodies","file_search","ignore_warnings","touched_mods","profile_export_import","play_game","check"'
 if [ "$mode" = "plain" ]; then features=; fi
 
 # The newest revision, the revision of the last full check, and the library
@@ -100,6 +104,10 @@ health() {
   state=old
   if [ "$checked" = "$rev" ]; then state=current; fi
   echo "{\"state\":\"ready\",\"problems\":1,\"warnings\":1,\"paused\":[\"hk-voice\"],\"install_check\":\"$state\",\"install_check_rev\":$checked,\"line\":\"Ready · 1 warning · 1 paused\"}"
+}
+
+checked_health() {
+  echo "{\"profile\":\"restored\",\"health\":$(health)}"
 }
 
 ready='{"state":"ready","problems":0,"warnings":0,"paused":[],"install_check":"not_needed","line":"Ready"}'
@@ -172,6 +180,17 @@ while IFS= read -r line; do
         *'"game":"tsl"'*) reply "$id" "$(list_tsl)" ;;
         *) reply "$id" "$(list_k1)" ;;
       esac ;;
+    no_check:check)
+      refuse "$id" IO "The full check stopped because of an error in kjk." ;;
+    no_game:check)
+      refuse "$id" GAME_NOT_FOUND "kjk cannot find KOTOR, so it cannot check the mods against the game's files." ;;
+    *:check)
+      checked=$rev
+      if [ "$mode" = "slow_check" ]; then
+        (sleep 0.5; reply "$id" "$(checked_health)") &
+      else
+        reply "$id" "$(checked_health)"
+      fi ;;
     *:files)
       reply "$id" "{\"profile\":\"restored\",\"query\":\"vandar\",\"matches\":[{\"mod\":\"k1cp\",\"file_count\":1,\"untrusted_metadata\":$(theirs '"files":["vandar.dlg"]')}]}" ;;
     *:profile_export)
