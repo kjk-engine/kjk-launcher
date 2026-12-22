@@ -465,11 +465,9 @@ impl Ready {
         let open = std::mem::take(&mut self.open_menu)
             .then_some(egui::SetOpenCommand::Bool(true))
             .or(button.clicked().then_some(egui::SetOpenCommand::Toggle));
-        egui::Popup::from_toggle_button_response(&button)
+        widgets::menu(&button)
             .open_memory(open)
-            .frame(widgets::raised_frame())
             .width(theme::MENU_WIDTH)
-            .align(egui::RectAlign::BOTTOM_START)
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical()

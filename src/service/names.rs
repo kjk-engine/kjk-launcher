@@ -5,6 +5,9 @@
 use super::view::{LibraryEntry, Listing};
 use std::collections::HashMap;
 
+/// The endings of the archives that kjk adds.
+const ARCHIVES: [&str; 2] = [".zip", ".7z"];
+
 /// The most characters of a mod's own text inside a sentence.
 const QUOTED: usize = 60;
 
@@ -108,6 +111,51 @@ impl Names {
             }
         }
         out.push_str(&text[done..]);
+        out
+    }
+
+    /// `text` with the names of the mods `about` in quotes. The service
+    /// writes a mod's name without quotes in a summary such as `Added Arena
+    /// Duels.`, and names an archive such as `Arena Duels.zip` after a mod
+    /// that has its name from the archive. What stands in quotes already
+    /// stays as it is, and the longest name that fits is taken.
+    pub fn quote_titles(&self, text: &str, about: &[String]) -> String {
+        let mut titles: Vec<&str> = (about.iter())
+            .filter_map(|id| self.names.get(id).map(String::as_str))
+            .filter(|title| !title.is_empty() && text.contains(title))
+            .collect();
+        if titles.is_empty() {
+            return text.to_string();
+        }
+        titles.sort_by_key(|title| std::cmp::Reverse(title.len()));
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        while let Some(first) = text[at..].chars().next() {
+            let rest = &text[at..];
+            let title = (starts_name(text[..at].chars().next_back()).then_some(&titles))
+                .into_iter()
+                .flatten()
+                .find_map(|title| {
+                    let after = rest.strip_prefix(title)?;
+                    let archive = ARCHIVES.iter().find_map(|end| after.strip_prefix(end));
+                    let after = archive.unwrap_or(after);
+                    ends_name(after).then_some((title, rest.len() - after.len()))
+                });
+            let done = match title {
+                Some((title, length)) => {
+                    out.push_str(&quoted(title));
+                    length
+                }
+                None => {
+                    // The end of the part in quotes that starts here.
+                    let close = (first == '"').then(|| rest[1..].find('"')).flatten();
+                    let length = close.map_or(first.len_utf8(), |close| close + 2);
+                    out.push_str(&rest[..length]);
+                    length
+                }
+            };
+            at += done;
+        }
         out
     }
 
@@ -233,6 +281,38 @@ mod tests {
         for (about, expected) in cases {
             assert_eq!(names().in_text(text, &[about.to_string()]), expected);
         }
+    }
+
+    #[test]
+    fn a_summary_shows_the_titles_of_its_mods_in_quotes() {
+        let cases = [
+            ("Added Robes.", "Added \"Robes\"."),
+            ("Added \"Robes\".", "Added \"Robes\"."),
+            // The longest title counts, also when it has another one inside.
+            (
+                "Moved Robes of the Order after Robes.",
+                "Moved \"Robes of the Order\" after \"Robes\".",
+            ),
+            // The title of a mod that the text is not about stays, and so
+            // does a part of a word or of a file name.
+            (
+                "Added Robes and HK Voice Pack.",
+                "Added \"Robes\" and HK Voice Pack.",
+            ),
+            (
+                "Used Robes/a.uti in MyRobes.",
+                "Used Robes/a.uti in MyRobes.",
+            ),
+            ("Kept 2\" of Robes.", "Kept 2\" of \"Robes\"."),
+            ("Used Robes.tga.", "Used Robes.tga."),
+            // A mod from an archive has the archive's name.
+            ("Added Robes.zip.", "Added \"Robes\"."),
+        ];
+        let about = ["robes", "robes-of-the-order"].map(String::from);
+        for (text, expected) in cases {
+            assert_eq!(names().quote_titles(text, &about), expected);
+        }
+        assert_eq!(names().quote_titles("Added Robes.", &[]), "Added Robes.");
     }
 
     #[test]

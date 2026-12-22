@@ -1164,8 +1164,11 @@ impl Ready {
         )
         .cloned();
         let Some(offer) = offer else {
+            // Only a check that worked can say that no newer launcher exists.
+            let checked = self.checked_at.is_some() && self.problem.is_none();
+            let end = if checked { " is up to date." } else { "" };
             ui.label(widgets::text(
-                format!("Launcher {version} is up to date."),
+                format!("Launcher {version}{end}"),
                 Text::Label,
                 theme::INK_MUTED,
             ));

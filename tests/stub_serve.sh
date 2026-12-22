@@ -22,6 +22,7 @@
 #               and replies to later requests come first
 #   live        as ok, and writes a `state` message after the hello, with
 #               Claude Code connected and one plan that waits
+#   damaged     as ok, but kjk cannot read the active profile of KOTOR
 #   slow_end    as ok, but needs half a second to stop
 #   stuck_end   as ok, but does not stop by itself
 # `list` answers for the game that it names. `inspect` names a mod by its
@@ -163,8 +164,10 @@ while IFS= read -r line; do
     *:status)
       running=false
       now=
+      k1="\"name\":\"Restored and fixed\",\"health\":$(health)"
       if [ "$mode" = "live" ]; then running=true; now=$playing; fi
-      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"restored\",\"name\":\"Restored and fixed\",\"health\":$(health)},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
+      if [ "$mode" = "damaged" ]; then k1='"name":null,"health":null'; fi
+      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"restored\",$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
     *:profiles)
       reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":false,"locked":false,"mods":0},{"slug":"restored","name":"Restored and fixed","game":"k1","active":true,"locked":false,"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
     *:access)
@@ -176,8 +179,9 @@ while IFS= read -r line; do
       fi
       reply "$id" "[$mine{\"rev\":3,\"time\":1,\"actor\":\"Claude Code\",\"ai\":true,\"session\":\"mcp-1\",\"profiles\":[\"restored\"],\"mods\":[\"k1cp\"],\"untrusted_metadata\":$(theirs '"summary":"Turned on k1cp."')}]" ;;
     *:list)
-      case "$line" in
+      case "$mode:$line" in
         *'"game":"tsl"'*) reply "$id" "$(list_tsl)" ;;
+        damaged:*) refuse "$id" BAD_REQUEST "The file of the profile restored is invalid." ;;
         *) reply "$id" "$(list_k1)" ;;
       esac ;;
     no_check:check)

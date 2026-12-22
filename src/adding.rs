@@ -202,7 +202,7 @@ pub fn title(found: &Inspection, update: Option<&ModRow>) -> String {
     }
 }
 
-/// The subtitle, such as "2.1 · KOTOR · Plain files · enclave-2.1.zip".
+/// The subtitle, such as `2.1 · KOTOR · Plain files · "enclave-2.1.zip"`.
 pub fn subtitle(found: &Inspection, file: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(found.version().map(str::to_string));
@@ -213,10 +213,7 @@ pub fn subtitle(found: &Inspection, file: &Path) -> String {
             .map(|game| game_name(game).to_string()),
     );
     parts.push(found.kind_words().to_string());
-    parts.extend(
-        file.file_name()
-            .map(|name| name.to_string_lossy().into_owned()),
-    );
+    parts.extend(file.file_name().map(|name| quoted(&name.to_string_lossy())));
     parts.join(" · ")
 }
 
@@ -410,11 +407,11 @@ mod tests {
         let cases = [
             (
                 found("e", Some("k1"), Some("2.1")),
-                "2.1 · KOTOR · Plain files · dantooine-enclave-2.1.zip",
+                "2.1 · KOTOR · Plain files · \"dantooine-enclave-2.1.zip\"",
             ),
             (
                 found("e", None, None),
-                "Plain files · dantooine-enclave-2.1.zip",
+                "Plain files · \"dantooine-enclave-2.1.zip\"",
             ),
         ];
         for (found, expected) in cases {

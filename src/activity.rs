@@ -319,7 +319,7 @@ pub fn command_sentence(cmd: &Value, view: &View) -> String {
     let mods = |names: &[&str]| mods_words(names, view);
     let name = || mods(&[text("name")]);
     let many = || mods(&list(cmd, "mods"));
-    let profile = |key: &str| quoted(view.profile_name(text(key)).unwrap_or(text(key)));
+    let profile = |key: &str| view.profile_in_words(text(key));
     let switched = |key: &str| if on(cmd, key) { "on" } else { "off" };
     match text("cmd") {
         "add" => {
@@ -586,7 +586,7 @@ pub fn plan_outcome(plan: &Plan, profile: Option<&str>) -> String {
     } else {
         "this change"
     };
-    let profile = profile.unwrap_or("the profile");
+    let profile = profile.map_or("the profile".into(), quoted);
     let predicted = &plan.predicted;
     let mut sentences: Vec<String> = Vec::new();
     let solves = issues_words(&predicted.issues_solved, "").map(|n| format!("solves {n}"));

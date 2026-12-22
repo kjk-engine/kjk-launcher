@@ -5,7 +5,6 @@ use super::activity_panel::log_line;
 use super::mods_list::Local;
 use super::*;
 use crate::activity::{self, RestorePlan};
-use crate::service::names::quoted;
 use crate::service::view::{and_list, count};
 use crate::service::{Edit, Query, CONFLICT};
 use serde_json::{json, Value};
@@ -112,8 +111,8 @@ impl Ready {
             return;
         };
         let view = self.service.view();
-        let names: Vec<&str> = (ask.profiles.iter())
-            .map(|slug| view.profile_name(slug).unwrap_or(slug))
+        let names: Vec<String> = (ask.profiles.iter())
+            .map(|slug| view.profile_in_words(slug))
             .collect();
         let (title, words) = locked_words(&names);
         let (mut change, mut cancel) = (false, false);
@@ -218,7 +217,7 @@ impl Ready {
         let any = plan.is_some();
         if let Some(plan) = plan {
             let button = format!("Undo {}", count(plan.all.len(), "change"));
-            self.restore(plan, title, button, seen);
+            self.restore(plan, &format!("{title}?"), button, seen);
         }
         any
     }
@@ -277,18 +276,17 @@ impl Ready {
         let (mut yes, mut cancel) = (false, false);
         let escape = dialogs::dialog(ctx, &ask.title, |ui, first| {
             widgets::wrapped(ui, ask.intro.as_str(), Text::Body, theme::INK);
-            ui.add_space(theme::SPACE_2);
             for line in ask.lines.iter().take(LISTED) {
                 let slugs = line.profiles.clone().unwrap_or_default();
-                let names: Vec<&str> = (slugs.iter())
-                    .map(|slug| view.profile_name(slug).unwrap_or(slug))
+                let names: Vec<String> = (slugs.iter())
+                    .map(|slug| view.profile_in_words(slug))
                     .collect();
-                log_line(ui, line, false, &names);
+                log_line(ui, line, &names);
             }
             if ask.lines.len() > LISTED {
                 widgets::muted(ui, format!("And {} more.", ask.lines.len() - LISTED));
             }
-            ui.add_space(theme::SPACE_3);
+            ui.add_space(theme::SPACE_4);
             ui.horizontal(|ui| {
                 yes = dialogs::main_button(ui, &ask.button, first).clicked();
                 cancel = widgets::secondary_button(ui, "Cancel").clicked();
@@ -305,17 +303,16 @@ impl Ready {
 }
 
 /// The title and the sentence of the question about the locked profiles
-/// `names`.
-fn locked_words(names: &[&str]) -> (&'static str, String) {
-    let quoted: Vec<String> = names.iter().map(|name| quoted(name)).collect();
-    match quoted.as_slice() {
+/// `names`, which are in quotes already.
+fn locked_words(names: &[String]) -> (&'static str, String) {
+    match names {
         [one] => (
             "Change a locked profile?",
             format!("The profile {one} is locked for a playthrough. Changing its mods can change how the saves of that playthrough load."),
         ),
         _ => (
             "Change locked profiles?",
-            format!("The profiles {} are locked for playthroughs. Changing their mods can change how the saves of those playthroughs load.", and_list(&quoted)),
+            format!("The profiles {} are locked for playthroughs. Changing their mods can change how the saves of those playthroughs load.", and_list(names)),
         ),
     }
 }
@@ -326,17 +323,17 @@ mod tests {
 
     #[test]
     fn the_locked_question_names_every_locked_profile() {
-        let one = locked_words(&["Light side"]);
+        let one = locked_words(&["\"Light side\"".into()]);
         assert_eq!(one.0, "Change a locked profile?");
         assert!(
             one.1.starts_with("The profile \"Light side\" is locked"),
             "{}",
             one.1
         );
-        let two = locked_words(&["Light side", "TSLRCM"]);
+        let two = locked_words(&["\"Default\" (KOTOR)".into(), "\"TSLRCM\"".into()]);
         assert_eq!(two.0, "Change locked profiles?");
         assert!(
-            (two.1).starts_with("The profiles \"Light side\" and \"TSLRCM\" are locked"),
+            (two.1).starts_with("The profiles \"Default\" (KOTOR) and \"TSLRCM\" are locked"),
             "{}",
             two.1
         );

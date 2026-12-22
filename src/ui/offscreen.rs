@@ -28,6 +28,8 @@
 //! - `see <words>` and `gone <words>` fail unless a label has, or no label
 //!   has, those words.
 //! - `sh <command>` runs a shell command and waits for it to end.
+//! - `reopen <command>` closes the launcher, runs a shell command, and opens
+//!   the launcher again.
 //! - `tree` prints every label in the window.
 //!
 //! A script must not click a button that opens the system's file dialog,
@@ -134,6 +136,25 @@ fn pair(rest: &str, between: char) -> egui::Vec2 {
     egui::vec2(number(a), number(b))
 }
 
+/// Opens the launcher, and lets it run until the mod service answered.
+fn open() -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(shot::window_size().unwrap_or(theme::WINDOW))
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None));
+    run_for(&mut harness, Duration::from_secs(3));
+    harness
+}
+
+/// Runs a shell command and waits for it to end.
+fn run_shell(command: &str) {
+    let status = std::process::Command::new("sh")
+        .args(["-c", command])
+        .status();
+    assert!(status.is_ok_and(|s| s.success()), "{command} failed");
+}
+
 fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) {
     use egui::PointerButton::{Primary, Secondary};
     let (step, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -186,9 +207,12 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
             assert_eq!(there, step == "see", "{line}: {:#?}", labels(harness));
             return;
         }
-        "sh" => {
-            let status = std::process::Command::new("sh").args(["-c", rest]).status();
-            assert!(status.is_ok_and(|s| s.success()), "{line} failed");
+        "sh" => run_shell(rest),
+        "reopen" => {
+            eframe::App::on_exit(harness.state_mut());
+            run_shell(rest);
+            *harness = open();
+            return;
         }
         "tree" => {
             for (label, at, clicks) in labels(harness) {
@@ -209,12 +233,7 @@ fn plays_a_script() {
     let script = std::fs::read_to_string(script).expect("the script can be read");
     let pictures = std::env::var_os("KJK_LAUNCHER_PICTURES").expect("a folder for the pictures");
     let pictures = PathBuf::from(pictures);
-    let mut harness = Harness::builder()
-        .with_size(shot::window_size().unwrap_or(theme::WINDOW))
-        .with_pixels_per_point(2.0)
-        .wgpu()
-        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None));
-    run_for(&mut harness, Duration::from_secs(3));
+    let mut harness = open();
     for line in script.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;

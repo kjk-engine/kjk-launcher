@@ -757,9 +757,13 @@ impl Client {
                     self.state = State::Refused(refusal.sentence());
                     return;
                 }
-                // A game without an active profile has no list. The Mods
-                // tab says so itself, so this is no notice.
-                Ask::List => self.view.listing = None,
+                // A game without an active profile has no list, and neither
+                // has a profile that kjk cannot read. The Mods tab says so
+                // itself, so this is no notice.
+                Ask::List => {
+                    self.view.listing = None;
+                    self.view.list_refused = true;
+                }
                 // The batch's `end` fails too, and says why then.
                 Ask::Batch => {
                     self.batch_error.get_or_insert(refusal.sentence());
@@ -1055,6 +1059,7 @@ impl Client {
         }
         self.list_game = game.map(str::to_string);
         self.view.listing = None;
+        self.view.list_refused = false;
         self.view.shown = 0;
         self.refresh();
     }
@@ -1078,6 +1083,7 @@ impl Client {
         self.view.names = Names::new(&self.view.library, Some(&listing));
         self.view.name_issues(&mut listing.issues);
         self.view.listing = Some(Arc::new(listing));
+        self.view.list_refused = false;
     }
 
     /// Whether an edit of the player, or another request that makes a

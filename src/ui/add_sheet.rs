@@ -299,8 +299,7 @@ impl Ready {
     pub(super) fn add_menu(&mut self, ui: &mut egui::Ui) {
         let button = widgets::compact_primary_menu(ui, "Add");
         let mut picked = None;
-        egui::Popup::from_toggle_button_response(&button)
-            .frame(widgets::raised_frame())
+        widgets::menu(&button)
             .width(240.0)
             .align(egui::RectAlign::BOTTOM_END)
             .show(|ui| {

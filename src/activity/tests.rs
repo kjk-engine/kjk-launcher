@@ -575,19 +575,19 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
             plan(1, health("ready", 0, 0, &[]), &["M202"], &[]),
             name,
             "Claude Code wants to make a change",
-            "This solves 1 warning. After this change, Default is ready to play.",
+            "This solves 1 warning. After this change, \"Default\" is ready to play.",
         ),
         (
             plan(3, health("ready", 0, 1, &[]), &["M202", "M109"], &[]),
             name,
             "Claude Code wants to make 3 changes",
-            "This solves 1 problem and 1 warning. After these changes, Default is ready to play. It still has 1 warning.",
+            "This solves 1 problem and 1 warning. After these changes, \"Default\" is ready to play. It still has 1 warning.",
         ),
         (
             plan(1, health("ready", 1, 2, &["robes"]), &[], &["M103", "M202"]),
             name,
             "Claude Code wants to make a change",
-            "This brings 1 new problem and 1 new warning. After this change, Default starts, and kjk pauses 1 mod. It has 2 warnings.",
+            "This brings 1 new problem and 1 new warning. After this change, \"Default\" starts, and kjk pauses 1 mod. It has 2 warnings.",
         ),
         (
             plan(1, health("ready", 0, 1, &[]), &["M201"], &["M202"]),
@@ -599,13 +599,13 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
             needs_mod(plan(1, health("cant_start", 1, 2, &[]), &[], &[])),
             name,
             "Claude Code wants to make a change",
-            "After this change, Default cannot start. It still has 1 problem and 2 warnings. 12 saves use a mod that this plan turns off or removes.",
+            "After this change, \"Default\" cannot start. It still has 1 problem and 2 warnings. 12 saves use a mod that this plan turns off or removes.",
         ),
         (
             plan(2, None, &[], &[]),
             name,
             "Claude Code wants to make 2 changes",
-            "kjk did not say how Default is after these changes.",
+            "kjk did not say how \"Default\" is after these changes.",
         ),
     ];
     for (plan, profile, title, outcome) in cases {

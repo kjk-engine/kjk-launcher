@@ -4,7 +4,7 @@
 //! the list.
 
 use super::ask::Held;
-use super::inspector::{back_button, pad};
+use super::inspector::{back_button, pad_to};
 use super::*;
 use crate::activity;
 use crate::adding::game_name;
@@ -127,15 +127,10 @@ impl Ready {
         );
         let mut back = false;
         pane_header(ui, "Library", &meta, &mut back, |ui| {
-            let search = egui::TextEdit::singleline(&mut self.mods.library.search)
-                .font(theme::font(Text::Label))
-                .hint_text(widgets::text(
-                    "Search library",
-                    Text::Label,
-                    theme::INK_FAINT,
-                ))
-                .desired_width(180.0);
-            ui.add(search);
+            let focus = std::mem::take(&mut self.mods.focus_search);
+            let words = &mut self.mods.library.search;
+            let (id, width) = (library_search_id(), theme::SEARCH_WIDTH);
+            widgets::search_field(ui, id, width, "Search library", words, focus);
             let chosen = widgets::segmented(
                 ui,
                 Some(self.mods.library.unused),
@@ -155,14 +150,10 @@ impl Ready {
         let rows = &self.mods.library.shown.rows;
         let mut picked: Option<(String, RowAction)> = None;
         let mut delete: Option<LibraryEntry> = None;
-        pad(ui, |ui| {
+        pad_to(ui, 0.0, |ui| {
             if rows.is_empty() {
-                let words = if library.is_empty() {
-                    "The library is empty. Mods that you add are kept here."
-                } else {
-                    "No mod in the library matches."
-                };
-                widgets::muted(ui, words);
+                let shown = &self.mods.library.shown;
+                widgets::muted(ui, no_rows(library.len(), shown.unused, &shown.search));
                 return;
             }
             let widths = [0.0, 80.0, 70.0, 150.0];
@@ -306,7 +297,7 @@ impl Ready {
             .filter(|line| line.touches(&listing.profile))
             .collect();
         let mut restore = None;
-        pad(ui, |ui| {
+        pad_to(ui, 0.0, |ui| {
             if lines.is_empty() {
                 widgets::muted(ui, "Nobody changed this profile yet.");
                 return;
@@ -373,8 +364,26 @@ fn pane_header(
     });
 }
 
+/// The id of the Library's search field.
+pub(super) fn library_search_id() -> egui::Id {
+    egui::Id::unique("library search")
+}
+
+/// Why the Library shows no row: the library has `total` mods, and the page
+/// shows the `unused` ones or all, with the words `search`.
+fn no_rows(total: usize, unused: bool, search: &str) -> &'static str {
+    match (total, search.trim().is_empty()) {
+        (0, _) => "The library is empty. Mods that you add are kept here.",
+        (_, true) if unused => "Every mod in the library is in a profile.",
+        (_, true) => "The library shows no mod.",
+        (_, false) if unused => "No unused mod in the library matches the search.",
+        (_, false) => "No mod in the library matches the search.",
+    }
+}
+
 /// The rows of a table in the room that is left. It draws only the rows in
-/// view. `add` draws the row at a place.
+/// view. `add` draws the row at a place. The table reaches the right edge of
+/// the window, so that its scroll bar does not cover the ends of the rows.
 fn table_rows(
     ui: &mut egui::Ui,
     id: &str,
@@ -392,11 +401,12 @@ fn table_rows(
         });
 }
 
-/// A table row, `ROW` high, with a hairline below it.
+/// A table row, `ROW` high, with a hairline below it. It ends `SPACE_4`
+/// before the right edge.
 fn table_row(ui: &mut egui::Ui, head: bool, add: impl FnOnce(&mut egui::Ui)) {
     let height = if head { theme::COMPACT } else { theme::ROW };
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
+        egui::vec2(ui.available_width() - theme::SPACE_4, height),
         egui::Sense::hover(),
     );
     ui.scope_builder(
@@ -466,6 +476,40 @@ mod tests {
             let shown = LibraryRows::new(library.clone(), unused, search);
             assert_eq!(shown.rows, rows, "{unused} {search:?}");
             assert_eq!(shown.bytes, 30);
+        }
+    }
+
+    #[test]
+    fn a_library_without_rows_says_why() {
+        let cases = [
+            (
+                0,
+                false,
+                "",
+                "The library is empty. Mods that you add are kept here.",
+            ),
+            (
+                0,
+                true,
+                "robes",
+                "The library is empty. Mods that you add are kept here.",
+            ),
+            (5, true, " ", "Every mod in the library is in a profile."),
+            (
+                5,
+                true,
+                "robes",
+                "No unused mod in the library matches the search.",
+            ),
+            (
+                5,
+                false,
+                "robes",
+                "No mod in the library matches the search.",
+            ),
+        ];
+        for (total, unused, search, words) in cases {
+            assert_eq!(no_rows(total, unused, search), words);
         }
     }
 

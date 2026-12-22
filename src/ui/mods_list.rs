@@ -16,10 +16,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Instant;
 
-/// The most characters of a fix button's label. The plan keeps fix labels
-/// short, because a button does not wrap its words.
-const FIX_LABEL: usize = 28;
-
 /// How many change messages the list keeps, to tell who changed a row.
 const CHANGES_KEPT: usize = 64;
 /// The width of a right-click menu.
@@ -79,7 +75,7 @@ pub(super) struct ModsView {
     /// service lists it: its game, and the slugs that were there before.
     pub(super) activate: Option<(String, BTreeSet<String>, Instant)>,
     /// Puts the focus in the search field on the next frame.
-    focus_search: bool,
+    pub(super) focus_search: bool,
     /// A mod whose row the list scrolls into view.
     pub(super) scroll_to: Option<String>,
     /// The list's scroll offset and height on the last frame.
@@ -426,11 +422,18 @@ impl Ready {
         }
     }
 
-    /// The list has not come yet, or the game has no active profile.
+    /// The list has not come yet, the game has no active profile, or kjk
+    /// cannot read it.
     fn mods_without_list(&mut self, ui: &mut egui::Ui) {
         let game = self.mods_game();
         let view = self.service.view();
-        let words = if view.active(game.key()).is_some() {
+        let words = if view.active(game.key()).is_some() && view.list_refused {
+            format!(
+                "kjk cannot read the active profile of {}, because its file is damaged. Choose \
+                 another profile or make a new one in the menu above.",
+                game.name()
+            )
+        } else if view.active(game.key()).is_some() {
             "Loading the mod list…".to_string()
         } else if view.profiles_of(game.key()).next().is_some() {
             format!(
@@ -509,68 +512,27 @@ impl Ready {
     /// `Filter ▾` and its menu of sub-filters.
     fn filter_menu(&mut self, ui: &mut egui::Ui) {
         let response = menu_button(ui, "Filter", theme::INK_FAINT);
-        egui::Popup::from_toggle_button_response(&response)
-            .frame(widgets::raised_frame())
-            .width(MENU_WIDTH)
-            .align(egui::RectAlign::BOTTOM_START)
-            .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for only in list::Only::ALL {
-                    let on = self.mods.filter.only == Some(only);
-                    if menu_item(ui, only.label(), "", on, true).clicked() {
-                        self.mods.filter.only = (!on).then_some(only);
-                    }
+        widgets::menu(&response).width(MENU_WIDTH).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for only in list::Only::ALL {
+                let on = self.mods.filter.only == Some(only);
+                if menu_item(ui, only.label(), "", on, true).clicked() {
+                    self.mods.filter.only = (!on).then_some(only);
                 }
-            });
+            }
+        });
     }
 
-    /// The search field, `SEARCH_WIDTH` wide, with a clear button while it
-    /// has words.
+    /// The search field of the filter strip.
     fn search_field(&mut self, ui: &mut egui::Ui) {
-        let clear = !self.mods.filter.search.is_empty();
         let hint = if self.service.has("file_search") {
             "Search mods or files"
         } else {
             "Search mods"
         };
-        let size = egui::vec2(theme::SEARCH_WIDTH, theme::COMPACT);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        ui.painter().rect(
-            rect,
-            egui::CornerRadius::same(theme::RADIUS_MD),
-            theme::SURFACE,
-            egui::Stroke::new(theme::HAIRLINE, theme::LINE),
-            egui::StrokeKind::Inside,
-        );
-        let mut inner = rect.shrink2(egui::vec2(theme::SPACE_2, 0.0));
-        if clear {
-            let sign = egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::right_to_left(egui::Align::Center));
-            let clear = ui.scope_builder(sign, |ui| widgets::text_button(ui, "×"));
-            inner.max.x = clear.inner.rect.left() - theme::SPACE_1;
-            if clear.inner.clicked() {
-                self.mods.filter.search.clear();
-            }
-        }
-        // The field puts its words at its top, so it starts where the
-        // middle of the small letters is in the middle of the box.
-        inner.min.y = rect.center().y - widgets::x_middle(ui, Text::Label);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            let width = ui.available_width();
-            let field = egui::TextEdit::singleline(&mut self.mods.filter.search)
-                .id(search_id())
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                .font(theme::font(Text::Label))
-                .text_color(theme::INK)
-                .hint_text(widgets::text(hint, Text::Label, theme::INK_FAINT))
-                .desired_width(width);
-            let response = ui.add(field);
-            if std::mem::take(&mut self.mods.focus_search) {
-                response.request_focus();
-            }
-        });
+        let focus = std::mem::take(&mut self.mods.focus_search);
+        let words = &mut self.mods.filter.search;
+        widgets::search_field(ui, search_id(), theme::SEARCH_WIDTH, hint, words, focus);
     }
 
     /// The slot above the list: the open alert card, the card about changes
@@ -707,27 +669,23 @@ impl Ready {
                         }
                         if !keeps.is_empty() || can_ignore {
                             let more = menu_button(ui, "More", theme::INK);
-                            egui::Popup::from_toggle_button_response(&more)
-                                .frame(widgets::raised_frame())
-                                .width(MENU_WIDTH)
-                                .show(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    if let Some(each) = keeps.first() {
-                                        if menu_item(ui, "Keep order", "", false, true).clicked() {
-                                            keep = Some(each.commands.clone());
-                                        }
+                            widgets::menu(&more).width(MENU_WIDTH).show(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                if let Some(each) = keeps.first() {
+                                    if menu_item(ui, "Keep order", "", false, true).clicked() {
+                                        keep = Some(each.commands.clone());
                                     }
-                                    if can_ignore
-                                        && menu_item(ui, "Ignore warning", "", false, true)
-                                            .clicked()
-                                    {
-                                        ignore = Some(json!({
-                                            "cmd": "ignore",
-                                            "code": issue.code,
-                                            "mods": issue.mods,
-                                        }));
-                                    }
-                                });
+                                }
+                                if can_ignore
+                                    && menu_item(ui, "Ignore warning", "", false, true).clicked()
+                                {
+                                    ignore = Some(json!({
+                                        "cmd": "ignore",
+                                        "code": issue.code,
+                                        "mods": issue.mods,
+                                    }));
+                                }
+                            });
                         }
                     });
                 });
@@ -755,8 +713,14 @@ impl Ready {
                 theme::INK_FAINT,
             );
             let name = number + theme::SPACE_2 + theme::MOD_CHECK + theme::SPACE_2;
-            widgets::paint_centred(ui, "Mod", Text::Label, theme::INK_FAINT, name, middle);
-            let name_end = name + widgets::width(ui, "Mod", Text::Label) + theme::SPACE_4;
+            let title = painter.text(
+                egui::pos2(name, middle),
+                egui::Align2::LEFT_CENTER,
+                "Mod",
+                theme::font(Text::Label),
+                theme::INK_FAINT,
+            );
+            let name_end = title.right() + theme::SPACE_4;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_3;
                 ui.add_enabled_ui(false, |ui| widgets::text_button(ui, "Sort"))
@@ -941,13 +905,8 @@ impl Ready {
         } else {
             ("Ready", theme::OK)
         };
-        let state = painter.text(
-            egui::pos2(rect.right() - theme::SPACE_2, middle),
-            egui::Align2::RIGHT_CENTER,
-            state,
-            theme::font(Text::Label),
-            color,
-        );
+        let end = rect.right() - theme::SPACE_2;
+        let state = widgets::paint_centred_to(ui, state, Text::Label, color, end, middle);
         let summary = list::setup_summary(&frame.layout.listing, frame.game);
         let from = title.right() + theme::SPACE_3;
         widgets::paint_centred_within(
@@ -1002,12 +961,13 @@ impl Ready {
         // From the left: the number and the check box.
         let painter = ui.painter();
         let number_right = rect.left() + theme::SPACE_2 + theme::MOD_NUMBER;
-        painter.text(
-            egui::pos2(number_right, middle),
-            egui::Align2::RIGHT_CENTER,
-            number.to_string(),
-            theme::font(Text::Mono),
+        widgets::paint_centred_to(
+            ui,
+            &number.to_string(),
+            Text::Mono,
             theme::INK_FAINT,
+            number_right,
+            middle,
         );
         let check = egui::Rect::from_center_size(
             egui::pos2(
@@ -1124,15 +1084,8 @@ impl Ready {
         let mut words = Vec::new();
         for (count, sign, color) in parts.into_iter().rev().filter(|(count, ..)| *count > 0) {
             let text = format!("{sign}{count}");
-            let width = widgets::width(ui, &text, Text::Mono);
-            ui.painter().text(
-                egui::pos2(x, middle),
-                egui::Align2::RIGHT_CENTER,
-                &text,
-                theme::font(Text::Mono),
-                color,
-            );
-            x -= width + theme::SPACE_1;
+            let painted = widgets::paint_centred_to(ui, &text, Text::Mono, color, x, middle);
+            x = painted.left() - theme::SPACE_1;
             words.push(count);
         }
         if words.is_empty() {
@@ -1390,9 +1343,20 @@ impl Ready {
         }
     }
 
-    /// Escape returns from a full-pane view to the list.
+    /// Escape returns from a full-pane view to the list, and in the search
+    /// field it only leaves the field. Ctrl+F goes to the Library's search.
     fn pane_keys(&mut self, ctx: &egui::Context) {
-        if self.keys_taken() || ctx.memory(|m| m.focused().is_some()) {
+        if self.keys_taken() {
+            return;
+        }
+        let library = self.mods.pane == Some(panes::Pane::Library);
+        if library && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.mods.focus_search = true;
+        }
+        let typing = |m: &egui::Memory| {
+            m.focused().is_some() || m.had_focus_last_frame(panes::library_search_id())
+        };
+        if ctx.memory(typing) {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -1841,13 +1805,8 @@ fn part_line(
         (Some(_), true) => "On",
         (Some(_), false) => "Off",
     };
-    ui.painter().text(
-        egui::pos2(rect.right() - theme::SPACE_2, middle),
-        egui::Align2::RIGHT_CENTER,
-        tag,
-        theme::font(Text::Label),
-        theme::INK_FAINT,
-    );
+    let end = rect.right() - theme::SPACE_2;
+    widgets::paint_centred_to(ui, tag, Text::Label, theme::INK_FAINT, end, middle);
     if let Some(part) = part.filter(|_| response.clicked()) {
         events.push(RowEvent::Part(part, !row.enabled));
     }
@@ -1988,25 +1947,17 @@ fn is_keep(commands: &[String]) -> bool {
     !commands.is_empty() && commands.iter().all(|line| line.starts_with("keep "))
 }
 
-/// A button for a fix. A label that is too long for the button is cut, and
-/// the pointer shows all of it.
+/// A button for a fix. A label that is wider than the card is cut, and the
+/// pointer shows all of it.
 pub(super) fn fix_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let shown = short(label);
+    let room = ui.max_rect().width() - 2.0 * (theme::SPACE_3 + theme::HAIRLINE);
+    let shown = widgets::cut_to(ui, label, Text::Label, room);
     let button = widgets::compact_button(ui, &shown);
     if shown == label {
         button
     } else {
         button.on_hover_text(label)
     }
-}
-
-/// A fix button's label, cut to `FIX_LABEL` characters.
-pub(super) fn short(label: &str) -> String {
-    if label.chars().count() <= FIX_LABEL {
-        return label.to_string();
-    }
-    let cut: String = label.chars().take(FIX_LABEL - 1).collect();
-    format!("{}…", cut.trim_end())
 }
 
 /// The id of the search field.

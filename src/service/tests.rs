@@ -310,6 +310,28 @@ fn the_list_of_the_game_that_mods_shows_loads_with_every_refresh() {
 }
 
 #[test]
+fn a_profile_that_kjk_cannot_read_has_no_list_and_a_name_that_says_so() {
+    let mut client = client();
+    client.want(Some(stub("damaged", "damaged", "0.27.0")));
+    client.show_game(Some("k1"));
+    wait_until(&mut client, "the refusal", |c| {
+        loaded(c) && c.view().list_refused
+    });
+    let view = client.view();
+    let line = view.game("k1").unwrap();
+    assert_eq!(line.profile_words(), "Damaged profile");
+    assert!(client.take_errors().is_empty(), "Mods says it by itself");
+    client.show_game(Some("tsl"));
+    assert!(!client.view().list_refused, "the other list is on its way");
+    wait_until(&mut client, "the other list", |c| {
+        c.view().listing.is_some()
+    });
+    assert!(!client.view().list_refused);
+    let line = client.view().game("tsl").unwrap();
+    assert_eq!(line.profile_words(), "Default");
+}
+
+#[test]
 fn a_list_asked_for_before_the_player_switched_the_game_is_left_out() {
     let (_, mut client) = listing("switch-game", "ok");
     client.refresh();
@@ -755,6 +777,21 @@ fn the_reply_to_a_full_check_can_come_after_later_replies() {
     wait_until(&mut client, "the check", |c| !c.checking() && settled(c));
     let health = &client.view().listing.as_ref().unwrap().health;
     assert!(!health.check_needed());
+}
+
+#[test]
+fn a_full_check_ends_with_the_service() {
+    let (target, mut client) = listing("check-stopped", "slow_check");
+    client.check_shown(Instant::now());
+    assert!(client.checking());
+    client.restart();
+    wait_until(&mut client, "the second run", |c| {
+        settled(c) && c.view().listing.is_some()
+    });
+    assert!(!client.checking());
+    // It counts as a check that failed, so the launcher does not ask again.
+    frames(&mut client, Duration::from_millis(200), Instant::now);
+    assert_eq!(sent(&target, r#""op":"check""#), 1);
 }
 
 #[test]

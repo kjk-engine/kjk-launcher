@@ -3,7 +3,7 @@
 //! At 880 pixels of window width and wider it sits beside the list. Below
 //! that it takes the list's place and has a `← Mod list` button.
 
-use super::mods_list::{fix_button, short, underline_tab};
+use super::mods_list::{fix_button, underline_tab};
 use super::*;
 use crate::adding::game_name;
 use crate::mod_list::Layout;
@@ -298,7 +298,7 @@ impl Ready {
             widgets::muted(ui, "No change in the recent history names this mod.");
         }
         for line in lines {
-            super::activity_panel::log_line(ui, line, false, &[]);
+            super::activity_panel::log_line(ui, line, &[]);
         }
     }
 
@@ -539,7 +539,8 @@ fn conflict_card(
             }
         }
         if let Some(other) = other {
-            let words = short(&format!("Show {}", quoted(layout.title(other))));
+            let words = format!("Show {}", quoted(layout.title(other)));
+            let words = widgets::cut_to(ui, &words, Text::Label, ui.max_rect().width());
             if widgets::text_button(ui, &words).clicked() {
                 acts.push(Act::Select(other.clone()));
             }
@@ -595,6 +596,12 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
                     }
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        if !back {
+                            // The title's first line has its middle where
+                            // the button's "×" has it.
+                            let title = widgets::x_middle(ui, Text::Heading);
+                            ui.add_space((theme::COMPACT / 2.0 - title).max(0.0));
+                        }
                         ui.add(
                             egui::Label::new(widgets::text(title, Text::Heading, theme::INK))
                                 .wrap(),
@@ -609,23 +616,25 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
     closed
 }
 
-/// The `← Mod list` button. Its words start where the text below it starts,
-/// and its fill under the pointer reaches further to the left.
+/// The `← Mod list` button.
 pub(super) fn back_button(ui: &mut egui::Ui) -> bool {
-    ui.horizontal(|ui| {
-        ui.add_space(-theme::SPACE_2);
-        widgets::ghost_button(ui, "← Mod list", None).clicked()
-    })
-    .inner
+    widgets::edge_button(ui, "← Mod list").clicked()
 }
 
 /// The panel's room: 12 pixels above and below, 16 at each side.
 pub(super) fn pad(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    pad_to(ui, theme::SPACE_4, add);
+}
+
+/// The room of [`pad`] with `right` at the right side.
+pub(super) fn pad_to(ui: &mut egui::Ui, right: f32, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(
-            theme::SPACE_4 as i8,
-            theme::SPACE_3 as i8,
-        ))
+        .inner_margin(egui::Margin {
+            left: theme::SPACE_4 as i8,
+            right: right as i8,
+            top: theme::SPACE_3 as i8,
+            bottom: theme::SPACE_3 as i8,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_1);
@@ -633,15 +642,15 @@ pub(super) fn pad(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-/// A fact: a hairline above, a label in `INK_FAINT`, and its sentences, each
-/// one on a line of its own.
+/// A fact: a label in `INK_FAINT`, its sentences, each one on a line of its
+/// own, and a hairline below them.
 pub(super) fn fact(ui: &mut egui::Ui, label: &str, lines: &[String]) {
-    widgets::hairline(ui);
-    ui.add_space(6.0);
     ui.label(widgets::text(label, Text::Label, theme::INK_FAINT));
     for line in lines {
         body(ui, line);
     }
+    ui.add_space(6.0);
+    widgets::hairline(ui);
     ui.add_space(6.0);
 }
 
@@ -693,7 +702,8 @@ pub(super) fn radio(
             };
             ui.painter().circle_stroke(
                 circle.center(),
-                (RING - width) / 2.0,
+                // The painter draws a circle's line outside its radius.
+                RING / 2.0 - width,
                 egui::Stroke::new(width, color),
             );
             let room = egui::vec2(ui.available_width(), 0.0);

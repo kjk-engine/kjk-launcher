@@ -59,7 +59,8 @@ const NAME_MAX: usize = 64;
 /// The ending of the file that kjk exports a profile to.
 const PROFILE_FILE: &str = "kjkprofile";
 
-/// The hover text of a menu item that needs an active profile.
+/// The hover text of a menu item that needs an active profile that kjk can
+/// read.
 const NO_PROFILE: &str = "Choose a profile first.";
 
 /// What the player picked in the profile menu.
@@ -127,8 +128,7 @@ impl Ready {
                 &[(Game::K1, Game::K1.name()), (Game::Tsl, Game::Tsl.name())],
             );
             divider(ui);
-            let name = line.name.as_deref().unwrap_or("No profile");
-            let button = profile_button(ui, name, locked);
+            let button = profile_button(ui, line.profile_words(), locked);
             let open = std::mem::take(&mut self.mods.profile_menu);
             let command = if button.clicked() {
                 Some(egui::SetOpenCommand::Toggle)
@@ -136,15 +136,13 @@ impl Ready {
                 open.then_some(egui::SetOpenCommand::Bool(true))
             };
             let can_export_import = self.service.has("profile_export_import");
-            egui::Popup::from_response(&button)
+            widgets::menu(&button)
                 .open_memory(command)
-                .frame(widgets::raised_frame())
                 .width(PROFILE_MENU)
-                .align(egui::RectAlign::BOTTOM_START)
                 .show(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let active = line.active.is_some();
-                    action = profile_menu(ui, &profiles, active, locked, can_export_import);
+                    let readable = line.name.is_some();
+                    action = profile_menu(ui, &profiles, readable, locked, can_export_import);
                 });
             if let Some(health) = &health {
                 alert = health_status(ui, &health.parts()).clicked();
@@ -777,37 +775,34 @@ impl Ready {
                 egui::vec2(theme::GAME_NAME, theme::GAME_LINE),
                 egui::Sense::hover(),
             );
-            widgets::paint_centred(
-                ui,
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
                 game.name(),
-                Text::Label,
+                theme::font(Text::Label),
                 theme::INK_FAINT,
-                rect.left(),
-                rect.center().y,
             );
             if profiles.len() >= 2 {
-                let name = line.name.as_deref().unwrap_or("No profile");
-                let pill = widgets::pill(ui, name, None, true);
-                egui::Popup::from_toggle_button_response(&pill)
-                    .frame(widgets::raised_frame())
-                    .width(PROFILE_MENU)
-                    .align(egui::RectAlign::BOTTOM_START)
-                    .show(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        widgets::section_label(ui, &format!("{} profiles", game.name()));
-                        for profile in &profiles {
-                            let row = menu_item(ui, &profile.name, "", profile.active, true);
-                            if row.clicked() && !profile.active {
-                                picked = Some(profile.slug.clone());
-                            }
+                let pill = widgets::pill(ui, line.profile_words(), None, true);
+                widgets::menu(&pill).width(PROFILE_MENU).show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    widgets::section_label(ui, &format!("{} profiles", game.name()));
+                    for profile in &profiles {
+                        let row = menu_item(ui, &profile.name, "", profile.active, true);
+                        if row.clicked() && !profile.active {
+                            picked = Some(profile.slug.clone());
                         }
-                        menu_line(ui);
-                        manage = menu_item(ui, "Manage mods", "", false, true).clicked();
-                    });
+                    }
+                    menu_line(ui);
+                    manage = menu_item(ui, "Manage mods", "", false, true).clicked();
+                });
             }
             match &line.health {
                 Some(health) => widgets::health(ui, &health.parts()),
-                None => widgets::status(ui, Status::Muted, "No profile"),
+                None if line.damaged() => {
+                    widgets::status(ui, Status::Error, "kjk cannot read this profile");
+                }
+                None => widgets::status(ui, Status::Muted, line.profile_words()),
             }
         });
         if let Some(slug) = picked {
@@ -853,12 +848,13 @@ fn game_args(args: &[String], game: Option<Game>) -> Vec<String> {
 }
 
 /// The profile menu: the game's profiles with their mod counts, the active
-/// one checked, then what the player can do. Without an `active` profile,
-/// the items that change one are disabled.
+/// one checked, then what the player can do. The items that change the
+/// active profile are disabled when no profile is active or when it is not
+/// `readable`.
 fn profile_menu(
     ui: &mut egui::Ui,
     profiles: &[Profile],
-    active: bool,
+    readable: bool,
     locked: bool,
     can_export_import: bool,
 ) -> Option<ProfileAction> {
@@ -875,7 +871,7 @@ fn profile_menu(
     } else {
         "Lock profile"
     };
-    let needs_one = if active { None } else { Some(NO_PROFILE) };
+    let needs_one = if readable { None } else { Some(NO_PROFILE) };
     let last = match profiles {
         [_] => Some("A game keeps at least one profile."),
         _ => None,

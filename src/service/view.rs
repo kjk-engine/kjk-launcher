@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::names::Names;
+use super::names::{quoted, Names};
+use crate::adding::game_name;
 
 /// The actor of the player's own changes.
 pub const PERSON: &str = "You";
@@ -72,6 +73,8 @@ pub struct View {
     /// it drew last without a copy of its mods, and can tell by the pointer
     /// whether the list is still the same.
     pub listing: Option<Arc<Listing>>,
+    /// Whether kjk refused the list that the Mods tab asked for last.
+    pub list_refused: bool,
     /// The revision that the mod list shows. The launcher sends it with
     /// every edit, so that the service refuses an edit made on an old list.
     pub shown: u64,
@@ -118,6 +121,22 @@ impl View {
         (self.profiles.iter())
             .find(|p| p.slug == slug)
             .map(|p| p.name.as_str())
+    }
+
+    /// The name of the profile `slug` in quotes, for a sentence. Its game
+    /// follows when another profile has the same name, because both games
+    /// start with a profile that is called Default.
+    pub fn profile_in_words(&self, slug: &str) -> String {
+        let Some(name) = self.profile_name(slug) else {
+            return quoted(slug);
+        };
+        let mut same = self.profiles.iter().filter(|p| p.name == name);
+        let alone = same.nth(1).is_none();
+        let game = (self.profiles.iter()).find(|p| p.slug == slug && !alone);
+        match game {
+            Some(profile) => format!("{} ({})", quoted(name), game_name(&profile.game)),
+            None => quoted(name),
+        }
     }
 
     /// Whether the profile `slug` is locked for a playthrough.
@@ -188,9 +207,26 @@ pub struct GameLine {
     pub game: String,
     /// The active profile's slug.
     pub active: Option<String>,
-    /// The active profile's name.
+    /// The active profile's name. `None` with an active profile means that
+    /// kjk cannot read the profile's file.
     pub name: Option<String>,
     pub health: Option<Health>,
+}
+
+impl GameLine {
+    /// Whether kjk cannot read the file of the active profile.
+    pub fn damaged(&self) -> bool {
+        self.active.is_some() && self.name.is_none()
+    }
+
+    /// The words on a button that opens the game's profiles.
+    pub fn profile_words(&self) -> &str {
+        match &self.name {
+            Some(name) => name,
+            None if self.damaged() => "Damaged profile",
+            None => "No profile",
+        }
+    }
 }
 
 /// A profile's health, as one line and as counts.
@@ -643,7 +679,7 @@ impl Issue {
 /// `metadata`.
 fn name_mods(metadata: &mut Value, key: &str, names: &Names, mods: &[String]) {
     if let Some(Value::String(text)) = metadata.get_mut(key) {
-        *text = names.in_text(text, mods);
+        *text = names.quote_titles(&names.in_text(text, mods), mods);
     }
 }
 
@@ -1070,6 +1106,32 @@ mod tests {
                 ..View::default()
             };
             assert_eq!(joined(&view.counts().parts()), expected);
+        }
+    }
+
+    #[test]
+    fn a_profile_with_the_name_of_another_one_is_named_with_its_game() {
+        let profile = |slug: &str, game: &str, name: &str| Profile {
+            slug: slug.into(),
+            game: game.into(),
+            name: name.into(),
+            ..Profile::default()
+        };
+        let view = View {
+            profiles: vec![
+                profile("default-k1", "k1", "Default"),
+                profile("default-tsl", "tsl", "Default"),
+                profile("dark", "k1", "Dark side"),
+            ],
+            ..View::default()
+        };
+        for (slug, words) in [
+            ("default-k1", "\"Default\" (KOTOR)"),
+            ("default-tsl", "\"Default\" (KOTOR II)"),
+            ("dark", "\"Dark side\""),
+            ("gone", "\"gone\""),
+        ] {
+            assert_eq!(view.profile_in_words(slug), words);
         }
     }
 

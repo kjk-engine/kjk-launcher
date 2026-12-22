@@ -292,11 +292,10 @@ impl Ready {
         }
         widgets::muted(
             ui,
-            format!(
-                "kjk keeps a copy of each zip and 7z archive that you add in {}.",
-                folders.downloads.display()
-            ),
+            "When this is on, kjk puts a copy of each zip and 7z archive that you add into this folder.",
         );
+        let downloads = folders.downloads.display().to_string();
+        widgets::wrapped_mono(ui, &downloads, theme::INK_MUTED);
         ui.add_space(theme::SPACE_6);
         widgets::section_label(ui, "Unused mods");
         widgets::muted(

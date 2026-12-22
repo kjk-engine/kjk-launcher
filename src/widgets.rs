@@ -29,11 +29,69 @@ pub fn text(words: impl Into<String>, style: Text, color: egui::Color32) -> Rich
     RichText::new(words).font(theme::font(style)).color(color)
 }
 
+/// The menu under a button that the player opens and closes with a click.
+pub fn menu(button: &egui::Response) -> egui::Popup<'_> {
+    egui::Popup::from_toggle_button_response(button)
+        .frame(raised_frame())
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(theme::SPACE_1)
+}
+
+/// A search field, `width` wide and `COMPACT` high, with a clear button
+/// while it has words. It takes the keyboard when `focus` is true.
+pub fn search_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    hint: &str,
+    words: &mut String,
+    focus: bool,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, theme::COMPACT), egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::SURFACE,
+        Stroke::new(theme::HAIRLINE, theme::LINE),
+        egui::StrokeKind::Inside,
+    );
+    let mut inner = rect.shrink2(egui::vec2(theme::SPACE_2, 0.0));
+    if !words.is_empty() {
+        let sign = egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center));
+        let clear = text_button(&mut ui.new_child(sign), "×");
+        inner.max.x = clear.rect.left() - theme::SPACE_1;
+        if clear.clicked() {
+            words.clear();
+        }
+    }
+    // The field puts its words at its top, so it starts where the middle of
+    // the small letters is in the middle of the box.
+    inner.min.y = rect.center().y - x_middle(ui, Text::Label);
+    let field = egui::TextEdit::singleline(words)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .font(theme::font(Text::Label))
+        .text_color(theme::INK)
+        .hint_text(text(hint, Text::Label, theme::INK_FAINT))
+        .desired_width(inner.width());
+    // A child that the line does not count, because the box has its room
+    // already.
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    let response = inside.add(field);
+    if focus {
+        response.request_focus();
+    }
+}
+
 /// The page's one primary button: an `INK` fill with an `ON_INK` label.
 pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let button = egui::Button::new(text(label, Text::Body, theme::ON_INK))
         .fill(theme::INK)
-        .stroke(Stroke::NONE)
+        // The outline makes it as high as a secondary button beside it.
+        .stroke(Stroke::new(theme::HAIRLINE, theme::INK))
         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
         .wrap_mode(egui::TextWrapMode::Extend);
     add(ui, button)
@@ -118,6 +176,18 @@ pub fn compact_primary_menu(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// high, on a `LINE` fill under the pointer. A `dot` in its color comes
 /// before the words.
 pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) -> egui::Response {
+    ghost(ui, label, dot, theme::SPACE_2)
+}
+
+/// A ghost button at the left edge of a page or a panel. Its words start
+/// where the text below it starts, and its fill under the pointer reaches
+/// further to the left.
+pub fn edge_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ghost(ui, label, None, 0.0)
+}
+
+/// A ghost button whose words start `inset` from its left end.
+fn ghost(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>, inset: f32) -> egui::Response {
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_string(), theme::font(Text::Label), theme::INK);
@@ -127,16 +197,18 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) 
         0.0
     };
     let size = egui::vec2(
-        galley.size().x + lead + 2.0 * theme::SPACE_2,
+        inset + galley.size().x + lead + theme::SPACE_2,
         theme::COMPACT,
     );
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
     if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), theme::LINE);
+        let mut fill = rect;
+        fill.min.x -= theme::SPACE_2 - inset;
+        painter.rect_filled(fill, CornerRadius::same(theme::RADIUS_MD), theme::LINE);
     }
-    let mut left = rect.left() + theme::SPACE_2;
+    let mut left = rect.left() + inset;
     if let Some(color) = dot {
         painter.circle_filled(
             egui::pos2(left + theme::DOT / 2.0, rect.center().y),
@@ -145,11 +217,27 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) 
         );
         left += lead;
     }
-    let top = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
-    painter.galley(top, galley, theme::INK);
+    let top = label_top(ui, &galley, Text::Label, rect.center().y);
+    painter.galley(egui::pos2(left, top), galley, theme::INK);
     focus_outline(ui, &response);
     name(&response, label);
     response
+}
+
+/// Where the top of `galley` goes so that its words stand on one line with
+/// a plain label in `style` whose middle is `middle`. A sign from another
+/// font, such as "←", makes a line of text higher than a plain one.
+fn label_top(ui: &egui::Ui, galley: &egui::Galley, style: Text, middle: f32) -> f32 {
+    let baseline = |galley: &egui::Galley| {
+        let row = galley.rows.first();
+        row.and_then(|row| row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
+    };
+    let plain = (ui.painter()).layout_no_wrap("x".into(), theme::font(style), theme::INK);
+    let shift = match (baseline(&plain), baseline(galley)) {
+        (Some(plain), Some(other)) => plain - other,
+        _ => 0.0,
+    };
+    middle - plain.size().y / 2.0 + shift
 }
 
 /// A compact button in the AI color: an `AI` outline, `AI` words and a
@@ -238,6 +326,30 @@ pub fn paint_centred_within(
     let rect = egui::Rect::from_min_size(top, galley.size());
     ui.painter().galley(top, galley, color);
     (rect, cut)
+}
+
+/// Paints `words` as [`paint_centred`] does, but so that they end at
+/// `right`.
+pub fn paint_centred_to(
+    ui: &egui::Ui,
+    words: &str,
+    style: Text,
+    color: egui::Color32,
+    right: f32,
+    middle_y: f32,
+) -> egui::Rect {
+    let left = right - width(ui, words, style);
+    paint_centred(ui, words, style, color, left, middle_y)
+}
+
+/// `words` in `style`, cut with "…" when they are wider than `room`.
+pub fn cut_to(ui: &egui::Ui, words: &str, style: Text, room: f32) -> String {
+    let galley = fitted(ui, words, theme::font(style), theme::INK, room);
+    if !galley.elided {
+        return words.to_string();
+    }
+    let glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
+    glyphs.map(|glyph| glyph.chr).collect()
 }
 
 /// `words` on one line in `font`, cut with "…" at `room` when they are
@@ -645,7 +757,13 @@ pub fn segmented<T: Copy + PartialEq>(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.horizontal(|ui| {
-                for (value, words) in options {
+                // A line that fills from the right end adds the last option
+                // first, so that the first one stays at the left.
+                let mut order: Vec<&(T, &str)> = options.iter().collect();
+                if ui.layout().prefer_right_to_left() {
+                    order.reverse();
+                }
+                for (value, words) in order {
                     let on = chosen == Some(*value);
                     let (fill, color) = if on {
                         (theme::LINE, theme::INK_BRIGHT)
@@ -953,7 +1071,9 @@ pub fn paint_chip(
     let rect = egui::Rect::from_min_size(egui::pos2(left, middle - size.y / 2.0), size);
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    painter.galley(rect.min + pad, galley, color);
+    // The words stand on one line with the mod's name.
+    let top = middle - x_middle(ui, Text::Label);
+    painter.galley(egui::pos2(rect.left() + pad.x, top), galley, color);
     rect
 }
 

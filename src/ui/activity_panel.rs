@@ -6,7 +6,6 @@
 use super::inspector::{pad, section_label, side_header};
 use super::*;
 use crate::activity;
-use crate::service::names::quoted;
 use crate::service::view::{actor_name, count, HistoryLine, Listing, Mode, Plan};
 use crate::service::Query;
 use serde_json::json;
@@ -60,7 +59,7 @@ impl Ready {
                 format!(
                     "{} waits for your approval in the profile {}.",
                     actor_name(&plan.actor),
-                    quoted(view.profile_name(slug).unwrap_or(slug))
+                    view.profile_in_words(slug)
                 )
             }
             (None, None, Some(name)) => format!("{name} is connected."),
@@ -352,16 +351,18 @@ impl Ready {
     }
 }
 
-/// A change made while the launcher was closed as one sentence, such as
-/// "Claude Code turned off k1cp."
+/// A change as one sentence, such as `Claude Code turned off "Robes".`
 fn change_sentence(line: &HistoryLine) -> String {
-    let summary = line.summary().trim();
-    let mut chars = summary.chars();
-    let lowered: String = match chars.next() {
+    format!("{} {}", actor_name(&line.actor), what(line))
+}
+
+/// What a change did, as the end of a sentence that starts with the actor.
+fn what(line: &HistoryLine) -> String {
+    let mut chars = line.summary().trim().chars();
+    match chars.next() {
         Some(first) => first.to_lowercase().chain(chars).collect(),
         None => "made a change.".into(),
-    };
-    format!("{} {lowered}", actor_name(&line.actor))
+    }
 }
 
 /// One row of the Activity log, as high as its text: the revision, the
@@ -374,25 +375,24 @@ fn log_row(
     line: &HistoryLine,
     marked: bool,
     undo: Option<bool>,
-    profiles: &[&str],
+    profiles: &[String],
 ) -> bool {
     let mut pressed = false;
-    let fill = if marked {
-        theme::AI_WASH
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    egui::Frame::new().fill(fill).show(ui, |ui| {
+    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let wash = ui.painter().add(egui::Shape::Noop);
+    let margin = egui::Margin::symmetric(0, theme::SPACE_2 as i8);
+    let row = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
             let (rev, _) = ui.allocate_exact_size(egui::vec2(26.0, 18.0), egui::Sense::hover());
-            ui.painter().text(
-                rev.left_center(),
-                egui::Align2::LEFT_CENTER,
-                line.rev.to_string(),
-                theme::font(Text::Mono),
+            widgets::paint_centred(
+                ui,
+                &line.rev.to_string(),
+                Text::Mono,
                 theme::INK_FAINT,
+                rev.left(),
+                rev.top() + widgets::x_middle(ui, Text::Label),
             );
             let end = if undo.is_some() {
                 UNDO_ROOM + theme::SPACE_2
@@ -424,10 +424,15 @@ fn log_row(
                     .clicked();
             }
         });
-        ui.add_space(theme::SPACE_1);
-        widgets::hairline(ui);
     });
-    ui.add_space(3.0);
+    if marked {
+        // The color reaches a little further to both sides than the text.
+        let rect = row.response.rect.expand2(egui::vec2(theme::SPACE_2, 0.0));
+        let fill = egui::Shape::rect_filled(rect, 0.0, theme::AI_WASH);
+        ui.painter().set(wash, fill);
+    }
+    widgets::hairline(ui);
+    ui.spacing_mut().item_spacing.y = spacing;
     pressed
 }
 
@@ -436,7 +441,7 @@ fn who_and_what(line: &HistoryLine) -> egui::text::LayoutJob {
     let color = if line.ai { theme::AI } else { theme::INK_MUTED };
     let mut job = egui::text::LayoutJob::default();
     let who = format!("{} ", actor_name(&line.actor));
-    for (words, color) in [(who.as_str(), color), (line.summary(), theme::INK)] {
+    for (words, color) in [(who.as_str(), color), (what(line).as_str(), theme::INK)] {
         let format = egui::TextFormat::simple(theme::font(Text::Label), color);
         job.append(words, 0.0, format);
     }
@@ -445,8 +450,8 @@ fn who_and_what(line: &HistoryLine) -> egui::text::LayoutJob {
 
 /// A history line without an Undo button, for the inspector's Details and
 /// for the undo question.
-pub(super) fn log_line(ui: &mut egui::Ui, line: &HistoryLine, marked: bool, profiles: &[&str]) {
-    log_row(ui, line, marked, None, profiles);
+pub(super) fn log_line(ui: &mut egui::Ui, line: &HistoryLine, profiles: &[String]) {
+    log_row(ui, line, false, None, profiles);
 }
 
 /// The AI banner's box: an `AI` outline at 34% and an `AI` fill at 12%.
