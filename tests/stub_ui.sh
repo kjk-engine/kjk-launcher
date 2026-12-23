@@ -18,7 +18,8 @@ case "$1" in
     # The game. It is open until the file `play.go` is there, or until the
     # test removes its folder.
     echo "$*" >> "$here/games"
-    while [ -d "$here" ] && [ ! -f "$here/play.go" ]; do sleep 0.05; done
+    . "$tests/stub_wait.sh"
+    wait_for "$here/play.go" "$here"
     exit 0 ;;
 esac
 STUB_SERVE_MODE=$(cat "$here/mode")

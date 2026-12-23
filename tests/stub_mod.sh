@@ -12,10 +12,10 @@
 #   crash    a trial ends with an error of the game
 #   wait     as ok, once there is a file with the command's name and `.go`.
 #            It also ends when the test removes the folder.
-#   lost     never ends, and has no game any more
-#   hang     never ends. It starts a second program, as kjk does for a
-#            picture and for a trial, and writes the number of that program
-#            into a file with the command's name and `.pid`.
+#   lost     runs for ten minutes, and has no game any more
+#   hang     runs for ten minutes. It starts a second program, as kjk does
+#            for a picture and for a trial, and writes the number of that
+#            program into a file with the command's name and `.pid`.
 # After a picture, `my_mods` answers with the file my_mods.after.json, when
 # the test wrote one.
 what=$2
@@ -32,13 +32,12 @@ case "$mode" in
     mv "$STUB_MOD/$what.half" "$STUB_MOD/$what.pid"
     wait ;;
   lost)
-    mkfifo "$STUB_MOD/$what.nothing"
-    read -r line < "$STUB_MOD/$what.nothing" ;;
+    # The launcher looks for a program below this one, and there is none.
+    exec sleep 600 ;;
   wait)
-    while [ ! -f "$STUB_MOD/$what.go" ]; do
-      if [ ! -d "$STUB_MOD" ]; then exit; fi
-      sleep 0.05
-    done ;;
+    . "$(dirname "$0")/stub_wait.sh"
+    wait_for "$STUB_MOD/$what.go" "$STUB_MOD"
+    [ -d "$STUB_MOD" ] || exit ;;
   words)
     echo "kjk says something else."
     exit 1 ;;
