@@ -245,7 +245,8 @@ fn without_folder(words: &str, folder: &Path) -> String {
     })
 }
 
-/// Whether `text` is the name of a file, such as `rules/balance.toml`.
+/// Whether `text` is the name of a file, such as `rules/balance.toml`. A
+/// text with a space is a sentence.
 fn is_file(text: &str) -> bool {
     let last = text.rsplit(['/', '\\']).next().unwrap_or(text);
     let Some((stem, ending)) = last.rsplit_once('.') else {
@@ -254,7 +255,7 @@ fn is_file(text: &str) -> bool {
     !stem.is_empty()
         && ending.starts_with(|c: char| c.is_ascii_alphabetic())
         && ending.chars().all(|c| c.is_ascii_alphanumeric())
-        && !text.contains(['"', '`', '\n'])
+        && !text.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '`'))
 }
 
 /// The line and the reason in "line 92: unclosed array".
@@ -445,7 +446,7 @@ mod tests {
 
     #[test]
     fn a_problem_names_the_file_and_the_line() {
-        // These are answers of kjk, except for the last two.
+        // These are answers of kjk, except for the last three.
         let cases = [
             (
                 "/mods/one/mod.toml: invalid mod.toml syntax: TOML parse error at line 1, column 8   | 1 | id = \"x   |        ^ invalid basic string, expected `\"` ",
@@ -476,6 +477,7 @@ mod tests {
                 "Line 12 of rules\\balance.toml has a mistake.",
             ),
             ("mod.toml: ", "mod.toml has a mistake."),
+            ("See evil.com: click here", "See evil.com: click here."),
         ];
         for (words, sentence) in cases {
             assert_eq!(problem(words, Path::new("/mods/one")), sentence, "{words}");

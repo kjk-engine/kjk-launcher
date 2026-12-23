@@ -24,6 +24,18 @@ pub struct Show {
     pub folder: PathBuf,
 }
 
+impl Show {
+    /// A button that opens the folder with `file`, or `None` when kjk names
+    /// the file without its folder.
+    fn folder_of(button: &'static str, file: &Path) -> Option<Show> {
+        let folder = file.parent()?;
+        (!folder.as_os_str().is_empty()).then(|| Show {
+            button,
+            folder: folder.to_path_buf(),
+        })
+    }
+}
+
 /// What to say after the trial of the mod `name` in `folder`, or `None` when
 /// the game ended as it should.
 pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
@@ -49,10 +61,7 @@ pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
     Some(Said {
         done: false,
         words: format!("Trying {} did not work. {why}", quoted(name)),
-        show: log.as_deref().and_then(Path::parent).map(|folder| Show {
-            button: "Open log folder",
-            folder: folder.to_path_buf(),
-        }),
+        show: log.and_then(|log| Show::folder_of("Open log folder", &log)),
     })
 }
 
@@ -61,14 +70,12 @@ pub fn after_pack(end: &End, name: &str, folder: &Path) -> Option<Said> {
     let name = quoted(name);
     if let End::Answer { said, worked: true } = end {
         let file = said["output"].as_str().filter(|_| said["status"] == "ok");
-        if let Some(file) = file.map(Path::new) {
+        if let Some(file) = file {
+            let place = one_line(file, LONGEST);
             return Some(Said {
                 done: true,
-                words: format!("Packed {name}. The file is {}.", file.display()),
-                show: file.parent().map(|folder| Show {
-                    button: "Show file",
-                    folder: folder.to_path_buf(),
-                }),
+                words: format!("Packed {name}. The file is {place}."),
+                show: Show::folder_of("Show file", Path::new(file)),
             });
         }
     }
@@ -265,6 +272,29 @@ mod tests {
         assert_eq!(said.show, Some(Show { button, folder }));
         // A command that ended with an error made no package.
         assert!(!pack(answer(packed, false)).unwrap().done);
+    }
+
+    #[test]
+    fn a_file_without_a_folder_has_no_button_and_its_name_stays_on_one_line() {
+        let packed = |file: &str| {
+            let said = pack(answer(json!({ "output": file, "status": "ok" }), true)).unwrap();
+            assert!(said.done);
+            (said.words, said.show.map(|show| show.folder))
+        };
+        let words = |file: &str| format!("Packed \"Red 'Saber'\". The file is {file}.");
+        assert_eq!(packed("a.kjkmod"), (words("a.kjkmod"), None));
+        // The button still opens the folder as kjk named it.
+        assert_eq!(
+            packed("/a\nb\u{202e}/c\nd.kjkmod"),
+            (words("/a b/c d.kjkmod"), Some("/a\nb\u{202e}".into()))
+        );
+        let (long, _) = packed(&format!("/{}.kjkmod", "a".repeat(9000)));
+        assert!(long.chars().count() < 2 * LONGEST);
+        let failed = tried(|answer| {
+            answer["failure"] = json!("The game did not open.");
+            answer["log_files"] = json!(["log.txt"]);
+        });
+        assert_eq!(trial(failed).unwrap().show, None);
     }
 
     #[test]
