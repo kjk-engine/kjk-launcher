@@ -97,9 +97,9 @@ The Create tab shows the mods that you and your AIs made. It uses the same mod
 service as the Mods tab. When the selected version of kjk is too old for it,
 Create says which version it needs.
 
-- Each mod has one row with its name, its game, who made it, and the profiles
-  that have it. The filter at the top shows the mods for one game. A mod for
-  Jedi Academy shows under All.
+- Each mod has one row with its name, its game, and the profiles that have it.
+  The filter at the top shows the mods for one game. A mod for Jedi Academy
+  shows under All.
 - `Try` starts the game with that mod, and the launcher stays open. The trial
   does not change your saves. When it fails, the launcher says why and can open
   the folder with the game's log.

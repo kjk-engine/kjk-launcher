@@ -13,7 +13,7 @@ pub(super) const RIGHT: PadAction = PadAction::Move(NavDir::Right);
 
 /// `count` mods of KOTOR with the names `Mod 1`, `Mod 2` and so on.
 fn numbered(count: usize) -> Vec<Value> {
-    let one = |n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "Claude", K1, &[]);
+    let one = |n| mine(&format!("mod-{n}"), &format!("Mod {n}"), K1, &[]);
     (1..=count).map(one).collect()
 }
 
@@ -309,7 +309,7 @@ fn the_hint_bar_fits_the_control_with_the_focus() {
 /// mode `mine`.
 fn blasters() -> Value {
     let used_by = ["restored"];
-    let mut own = mine("bigger-blasters", "Bigger Blasters", "You", K1, &used_by);
+    let mut own = mine("bigger-blasters", "Bigger Blasters", K1, &used_by);
     own["folder"] = json!("/kjk/studio/projects/bigger-blasters");
     own
 }

@@ -215,13 +215,7 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
     at_once(&ways, |(name, leave)| {
         let folder = format!("helpers-{name}");
         // The service needs two seconds until the launcher ends it.
-        let mods = vec![super::create::mine(
-            "saber-one",
-            "Red Saber",
-            "You",
-            K1,
-            &[],
-        )];
+        let mods = vec![super::create::mine("saber-one", "Red Saber", K1, &[])];
         let mut window = Window::create_with(&folder, "stuck_end", Vec::new());
         // A command of kjk that does not end by itself.
         window.acts("pack", "hang");

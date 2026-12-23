@@ -21,9 +21,9 @@ const QUESTION: &str = "kjk Studio opens this mod.";
 /// Three mods. kjk Studio can show the first two.
 fn three() -> Vec<Value> {
     let mut mods = vec![
-        mine("area-one", "Old Cantina", "You", K1, &["restored"]),
-        mine("quest-one", "Lost Droid", "Claude", K1, &[]),
-        mine("rules-one", "Faster Force", "You", TSL, &[]),
+        mine("area-one", "Old Cantina", K1, &["restored"]),
+        mine("quest-one", "Lost Droid", K1, &[]),
+        mine("rules-one", "Faster Force", TSL, &[]),
     ];
     for one in &mut mods[..2] {
         one["studio"] = json!(true);
@@ -133,7 +133,7 @@ impl Window {
 fn the_panel_offers_what_the_launcher_can_do_about_kjk_studio() {
     let release = served(Wrong::Nothing, false);
     let package = size(release.studio_package().unwrap().size);
-    let mods = || vec![mine("rules-one", "Faster Force", "You", TSL, &[])];
+    let mods = || vec![mine("rules-one", "Faster Force", TSL, &[])];
     let own = Window::with_studio("row-own", mods(), "exit 0");
     let none = Window::with_version("row-none", mods(), vec![]);
     let download = Window::with_version("row-download", mods(), vec![release]);
@@ -439,7 +439,7 @@ fn mods_opens_a_mod_of_my_mods_in_kjk_studio() {
     let id = "bigger-blasters";
     for studio in [true, false] {
         let mut window = Window::mods(&format!("mods-studio-{studio}"), "mine", K1);
-        let mut own = mine(id, "Bigger Blasters", "You", K1, &["restored"]);
+        let mut own = mine(id, "Bigger Blasters", K1, &["restored"]);
         own["studio"] = json!(studio);
         window.list_mods(vec![own]);
         stand_in(&window.dir, "exit 0");

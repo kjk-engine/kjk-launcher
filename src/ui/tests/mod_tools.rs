@@ -8,7 +8,7 @@ use serde_json::Value;
 
 /// A mod of KOTOR that is in no profile.
 fn rules(id: &str, name: &str) -> Value {
-    mine(id, name, "Claude", K1, &[])
+    mine(id, name, K1, &[])
 }
 
 /// Create with two mods. `modes` says how the commands of kjk act.

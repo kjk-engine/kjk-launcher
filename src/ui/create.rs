@@ -738,8 +738,7 @@ impl Page<'_> {
 
     /// Paints the name of the mod, its game and the line about it in `rect`.
     /// Returns what the pointer shows on them, which is all that did not fit.
-    /// `full` has every maker and every profile. `working` says what kjk does
-    /// with the mod now.
+    /// `full` has every profile. `working` says what kjk does with the mod now.
     fn words(
         &self,
         ui: &egui::Ui,
@@ -764,10 +763,7 @@ impl Page<'_> {
             (working.to_string(), theme::OK, Some(full))
         } else {
             let place = one.place(|slug| profile_name(self.view, slug));
-            let line = match one.maker() {
-                Some(maker) => in_two_parts(ui, &maker, &place, room),
-                None => widgets::cut_to(ui, &place, Text::Label, room),
-            };
+            let line = widgets::cut_to(ui, &place, Text::Label, room);
             let more = (line != full).then_some(full);
             (line, theme::INK_FAINT, more)
         };
@@ -782,22 +778,3 @@ const TRY: &str = "Try";
 
 /// The line on the row of a folder that kjk cannot read.
 const CANNOT_READ: &str = "kjk cannot read this mod";
-
-/// `first` and `second` with a dot between them, on a line that is `room`
-/// wide. When both do not fit, each one keeps at least half of the
-/// room that it needs, so that a long name of a maker does not hide the
-/// profile.
-fn in_two_parts(ui: &egui::Ui, first: &str, second: &str, room: f32) -> String {
-    const DOT: &str = " · ";
-    let wide = |words: &str| widgets::width(ui, words, Text::Label);
-    let room = room - wide(DOT);
-    let (one, two) = (wide(first), wide(second));
-    let half = room / 2.0;
-    let one = if one + two <= room {
-        one
-    } else {
-        one.min((room - two).max(half))
-    };
-    let cut = |words: &str, room: f32| widgets::cut_to(ui, words, Text::Label, room.ceil());
-    format!("{}{DOT}{}", cut(first, one), cut(second, room - one))
-}

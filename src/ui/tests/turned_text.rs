@@ -129,14 +129,13 @@ fn no_view_shows_the_characters_of_a_mod_that_turn_text_around() {
 #[test]
 fn create_shows_no_characters_of_a_mod_that_turn_text_around() {
     let name = format!("{TURN}Saber of the Jedi who left the Order a long time ago");
-    let maker = format!("Cla{TURN}ude");
-    let mods = vec![mine("saber-one", &name, &maker, K1, &["restored"])];
+    let mods = vec![mine("saber-one", &name, K1, &["restored"])];
     let mut window = Window::create_with("turned-create", "turned", mods);
     window.wait_for_my_mods();
-    window.view_turns_nothing("the row", "By Claude");
     let row = window.rect_of(&name.replace(TURN, ""));
+    window.view_turns_nothing("the row", "Saber of the Jedi");
     window.harness.hover_at(row.center());
-    window.view_turns_nothing("the pointer", "In Restored and fixed");
+    window.view_turns_nothing("the pointer", "a long time ago");
     window.right_click(&name.replace(TURN, ""));
     window.view_turns_nothing("the menu", "Show in Mods");
 }

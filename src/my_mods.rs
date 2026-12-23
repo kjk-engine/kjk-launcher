@@ -2,15 +2,15 @@
 //! module reads the answer of kjk's mod service to `my_mods` and writes the
 //! words of a row. `ui::create` draws the rows.
 //!
-//! The name, the makers and the errors of a mod come from the mod's own
-//! files. They can be long, or have any signs in them. Every function here
-//! that returns such text returns one line of a limited length.
+//! The name and the errors of a mod come from the mod's own files. They can be
+//! long, or have any signs in them. Every function here that returns such text
+//! returns one line of a limited length.
 
 use crate::adding::game_name;
 use crate::folders::comparable;
 use crate::kjk_report::Game;
 use crate::service::names::one_line;
-use crate::service::view::{actor_name, and_list};
+use crate::service::view::and_list;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -19,14 +19,8 @@ use std::path::{Path, PathBuf};
 /// has room for less, and the hover text shows this much.
 pub const LONGEST: usize = 160;
 
-/// The most makers of a mod that the launcher reads.
-const MAKERS: usize = 20;
-
-/// The maker of a mod that the player made without an AI.
-const YOU: &str = "You";
-
-/// The maker of a mod that an AI made without its name.
-const AN_AI: &str = "An AI";
+/// The line about a mod that no profile has.
+const NOWHERE: &str = "In no profile";
 
 /// One folder of My mods.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -51,7 +45,6 @@ pub struct MyMod {
 #[serde(default)]
 struct Written {
     name: Option<String>,
-    authors: Vec<String>,
     error: Option<String>,
 }
 
@@ -86,10 +79,6 @@ impl MyMod {
         let written = &mut self.untrusted_metadata;
         let name = one_line(written.name.as_deref().unwrap_or(""), LONGEST);
         written.name = Some(name).filter(|name| !name.is_empty());
-        written.authors = (written.authors.iter().take(MAKERS))
-            .map(|author| one_line(author, LONGEST))
-            .filter(|author| !author.is_empty())
-            .collect();
         written.error = (written.error.as_deref()).map(|error| problem(error, &self.folder));
         self.id = one_line(&self.id, LONGEST);
         self
@@ -117,25 +106,14 @@ impl MyMod {
         game.is_none_or(|game| self.game.as_deref() == Some(game.key()))
     }
 
-    /// Who made the mod, such as "By you" or "By Claude and 1 more".
-    pub fn maker(&self) -> Option<String> {
-        first_and_more("By", &self.makers())
-    }
-
-    fn makers(&self) -> Vec<&str> {
-        (self.untrusted_metadata.authors.iter())
-            .map(|author| match author.as_str() {
-                YOU => "you",
-                AN_AI => "an AI",
-                other => actor_name(other),
-            })
-            .collect()
-    }
-
     /// The profiles that have the mod, such as "In Restored and fixed and 1
     /// more". `profile` names a profile by its slug.
     pub fn place(&self, profile: impl Fn(&str) -> String) -> String {
-        first_and_more("In", &self.profiles(profile)).unwrap_or_else(|| "In no profile".into())
+        match self.profiles(profile).as_slice() {
+            [] => NOWHERE.into(),
+            [one] => format!("In {one}"),
+            [first, more @ ..] => format!("In {first} and {} more", more.len()),
+        }
     }
 
     fn profiles(&self, profile: impl Fn(&str) -> String) -> Vec<String> {
@@ -144,30 +122,14 @@ impl MyMod {
             .collect()
     }
 
-    /// Every maker and every profile, for the hover text and for screen
+    /// Every profile that has the mod, for the hover text and for screen
     /// readers.
     pub fn in_full(&self, profile: impl Fn(&str) -> String) -> String {
-        let makers = self.makers();
-        let place = match self.profiles(profile).as_slice() {
-            [] => "In no profile".to_string(),
+        match self.profiles(profile).as_slice() {
+            [] => NOWHERE.into(),
             profiles => format!("In {}", and_list(profiles)),
-        };
-        if makers.is_empty() {
-            return place;
         }
-        format!("By {} · {place}", and_list(&makers))
     }
-}
-
-/// `word` and the first of `names`, with how many more there are, or `None`
-/// without a name.
-fn first_and_more<T: AsRef<str>>(word: &str, names: &[T]) -> Option<String> {
-    let (first, rest) = names.split_first()?;
-    let first = first.as_ref();
-    Some(match rest.len() {
-        0 => format!("{word} {first}"),
-        more => format!("{word} {first} and {more} more"),
-    })
 }
 
 /// kjk's words for a mistake in a mod, as a sentence that names the file
@@ -309,71 +271,46 @@ mod tests {
     }
 
     #[test]
-    fn a_row_names_the_makers_and_the_profiles() {
-        // The makers, the profiles, the row's two parts, and all of it.
-        let cases = [
+    fn a_row_names_the_profiles() {
+        // The profiles, the line on the row, and all of it.
+        for (used_by, place, full) in [
+            (json!([]), "In no profile", "In no profile"),
             (
-                json!(["Claude"]),
                 json!(["k1cp"]),
-                Some("By Claude"),
                 "In Restored and fixed",
-                "By Claude · In Restored and fixed",
+                "In Restored and fixed",
             ),
             (
-                json!(["claude-code"]),
                 json!(["k1cp", "test"]),
-                Some("By Claude Code"),
                 "In Restored and fixed and 1 more",
-                "By Claude Code · In Restored and fixed and Test",
+                "In Restored and fixed and Test",
             ),
             (
-                json!(["You"]),
-                json!([]),
-                Some("By you"),
-                "In no profile",
-                "By you · In no profile",
-            ),
-            (
-                json!(["An AI"]),
-                json!([]),
-                Some("By an AI"),
-                "In no profile",
-                "By an AI · In no profile",
-            ),
-            (
-                json!(["You", "Claude", " "]),
                 json!(["test", "gone", "k1cp"]),
-                Some("By you and 1 more"),
                 "In Test and 2 more",
-                "By you and Claude · In Test, gone and Restored and fixed",
+                "In Test, gone and Restored and fixed",
             ),
-            (json!([]), json!([]), None, "In no profile", "In no profile"),
-        ];
-        for (authors, used_by, maker, place, full) in cases {
-            let one = entry(|entry| {
-                entry["untrusted_metadata"]["authors"] = authors.clone();
-                entry["used_by"] = used_by;
-            });
-            assert_eq!(one.maker().as_deref(), maker, "{authors}");
-            assert_eq!(one.place(profile), place, "{authors}");
-            assert_eq!(one.in_full(profile), full, "{authors}");
+        ] {
+            let one = entry(|entry| entry["used_by"] = used_by);
+            assert_eq!(one.place(profile), place);
+            assert_eq!(one.in_full(profile), full);
         }
     }
 
     #[test]
-    fn text_of_the_author_is_one_line_with_a_limit() {
-        let long = "x".repeat(100_000);
+    fn the_names_are_one_line_with_a_limit() {
+        let long = format!("A\nname\t{}", "x".repeat(100_000));
         let one = entry(|entry| {
-            entry["untrusted_metadata"]["name"] = json!(format!("A\nname\t{long}"));
-            entry["untrusted_metadata"]["authors"] = json!([long]);
+            entry["untrusted_metadata"]["name"] = json!(long);
+            entry["used_by"] = json!(["test"]);
         });
-        assert!(one.name().starts_with("A name xxx"));
-        let texts = [
+        let profile_of = |_: &str| long.clone();
+        for text in [
             one.name().to_string(),
-            one.maker().unwrap(),
-            one.in_full(profile),
-        ];
-        for text in texts {
+            one.place(profile_of),
+            one.in_full(profile_of),
+        ] {
+            assert!(text.contains("A name xxx"));
             assert!(text.chars().count() < 2 * LONGEST, "{}", text.len());
             assert!(text.contains('…') && !text.contains('\n'));
         }

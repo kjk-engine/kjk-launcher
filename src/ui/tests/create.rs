@@ -12,9 +12,9 @@ use serde_json::{json, Value};
 /// How the launcher asks for the player's own mods.
 const ASK: &str = r#""op":"my_mods""#;
 
-/// A mod as kjk lists it: its ID, its name, who made it, its game and the
-/// profiles that have it.
-pub(super) fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&str]) -> Value {
+/// A mod as kjk lists it: its ID, its name, its game and the profiles that have
+/// it. The launcher does not say who made it.
+pub(super) fn mine(id: &str, name: &str, game: &str, used_by: &[&str]) -> Value {
     json!({
         "id": id,
         "game": game,
@@ -24,7 +24,7 @@ pub(super) fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&st
         "untrusted_metadata": {
             "untrusted": true,
             "name": name,
-            "authors": [maker],
+            "authors": ["Maker"],
             "description": "",
         },
     })
@@ -53,16 +53,10 @@ pub(super) fn some_kinds() -> Vec<Value> {
 /// One mod for each place that a mod can have, and a broken folder.
 pub(super) fn every_kind() -> Vec<Value> {
     vec![
-        mine("saber-one", "Red Saber", "Claude", K1, &["restored"]),
-        mine(
-            "area-one",
-            "Old Cantina",
-            "claude-code",
-            K1,
-            &["default-k1"],
-        ),
-        mine("rules-one", "Faster Force", "You", TSL, &[]),
-        mine("duel-one", "Duel Hall", "Codex", "ja", &[]),
+        mine("saber-one", "Red Saber", K1, &["restored"]),
+        mine("area-one", "Old Cantina", K1, &["default-k1"]),
+        mine("rules-one", "Faster Force", TSL, &[]),
+        mine("duel-one", "Duel Hall", "ja", &[]),
         broken(),
     ]
 }
@@ -288,7 +282,7 @@ fn mods_knows_the_own_mods_of_the_player_from_the_list_of_my_mods() {
         ("m4", false, true),
     ] {
         let mut window = Window::mods(&format!("own-{mode}-{listed}"), mode, K1);
-        let mut one = mine("bigger-blasters", name, "You", K1, &["restored"]);
+        let mut one = mine("bigger-blasters", name, K1, &["restored"]);
         one["folder"] = json!(window.dir.join("bigger-blasters"));
         window.list_mods(if listed { vec![one] } else { Vec::new() });
         window.shows_own_mods();
@@ -323,23 +317,21 @@ fn a_kjk_that_cannot_list_my_mods_has_mods_but_not_create() {
 }
 
 #[test]
-fn a_row_says_who_made_the_mod_and_which_profiles_have_it() {
+fn a_row_names_the_game_and_the_profiles_and_not_who_made_the_mod() {
     let mut mods = every_kind();
     mods[0]["used_by"] = json!(["restored", "default-k1"]);
     let window = Window::my_mods("row-words", mods);
     let cannot = format!("kjk cannot read this mod. {REASON}");
     for (name, about) in [
-        (
-            "Red Saber",
-            "KOTOR · By Claude · In Restored and fixed and Default",
-        ),
-        ("Old Cantina", "KOTOR · By Claude Code · In Default"),
-        ("Faster Force", "KOTOR II · By you · In no profile"),
-        ("Duel Hall", "Jedi Academy · By Codex · In no profile"),
+        ("Red Saber", "KOTOR · In Restored and fixed and Default"),
+        ("Old Cantina", "KOTOR · In Default"),
+        ("Faster Force", "KOTOR II · In no profile"),
+        ("Duel Hall", "Jedi Academy · In no profile"),
         ("broken-one", &cannot),
     ] {
         assert_eq!(window.about(name), about);
     }
+    assert!(!window.shows("Maker"), "{:#?}", window.words());
 }
 
 #[test]
@@ -348,7 +340,7 @@ fn the_pointer_shows_every_profile_and_why_kjk_cannot_read_a_mod() {
     mods[0]["used_by"] = json!(["restored", "default-k1"]);
     let mut window = Window::my_mods("row-hover", mods);
     for (name, more) in [
-        ("Red Saber", "By Claude · In Restored and fixed and Default"),
+        ("Red Saber", "In Restored and fixed and Default"),
         ("broken-one", REASON),
     ] {
         let there = |window: &Window| window.words().iter().any(|words| words == more);
@@ -388,7 +380,7 @@ fn an_empty_page_says_how_to_get_a_mod() {
         assert!(window.shows(words), "{words}: {:#?}", window.words());
     }
     // A filter without mods does not say that the player has no mods.
-    window.list_mods(vec![mine("saber-one", "Red Saber", "You", K1, &[])]);
+    window.list_mods(vec![mine("saber-one", "Red Saber", K1, &[])]);
     window.wait_for("Red Saber");
     window.click("KOTOR II");
     assert!(window.shows("You have no mods for KOTOR II here yet."));
@@ -486,7 +478,7 @@ fn the_last_button_of_a_row_opens_and_closes_its_menu() {
 #[test]
 fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
     // The profile names the folder of a mod in My mods with `..` in it.
-    let mut one = mine("patch-one", "My Patch", "You", K1, &["restored"]);
+    let mut one = mine("patch-one", "My Patch", K1, &["restored"]);
     one["folder"] = json!("/kjk/mods/other/../library/k1cp/1.10.0");
     for game in [K1, TSL] {
         let mut window = Window::mods(&format!("show-in-{game}"), "ok", game);
@@ -509,7 +501,7 @@ fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
 
 #[test]
 fn a_link_in_the_name_of_a_folder_hides_no_mod() {
-    let one = mine("one", "Bigger Blasters", "You", K1, &["restored"]);
+    let one = mine("one", "Bigger Blasters", K1, &["restored"]);
     let mut window = Window::create_with("linked", "ok", vec![one]);
     // The list names the folder by a link to the mod in My mods.
     let link = window.dir.join("bigger-blasters");
@@ -544,7 +536,7 @@ fn a_link_in_the_name_of_a_folder_hides_no_mod() {
 
 #[test]
 fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
-    let mut one = mine("patch-one", "My Patch", "You", K1, &["restored"]);
+    let mut one = mine("patch-one", "My Patch", K1, &["restored"]);
     one["folder"] = json!("/kjk/mods/other/../library/k1cp/1.10.0");
     let covers: [(&str, Opens); 3] = [
         // Mods opens for the first time.
@@ -797,10 +789,10 @@ fn the_launcher_waits_for_an_answer_before_it_asks_again() {
 #[test]
 fn the_rows_line_up_and_long_words_cover_nothing() {
     let mut mods: Vec<Value> = (1..7)
-        .map(|n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "You", K1, &[]))
+        .map(|n| mine(&format!("mod-{n}"), &format!("Mod {n}"), K1, &[]))
         .collect();
     let long = "An extremely long name \u{1f5e1} کائنات ".repeat(40);
-    mods.push(mine("mod-7", &long, &long, "ja", &["restored"]));
+    mods.push(mine("mod-7", &long, "ja", &["restored"]));
     let mut window = Window::create_with("columns", "ok", mods);
     offscreen::draw_every_script(&window.harness.ctx);
     window.wait_for("Mod 6");
