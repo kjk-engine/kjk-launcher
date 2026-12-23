@@ -201,7 +201,7 @@ impl Ready {
             widgets::wrapped_mono(ui, &program.display().to_string(), theme::INK);
             if !self.gamescope {
                 ui.add_space(theme::SPACE_3);
-                if widgets::compact_button(ui, "Open its folder").clicked() {
+                if widgets::compact_button(ui, "Open folder").clicked() {
                     launch::open_folder(&crate::own::folder_of(program));
                 }
             }
@@ -251,7 +251,7 @@ impl Ready {
         let can_collapse = kjk_report::all_ready(report);
         if can_collapse && !self.show_details {
             let label = if report.optional_and_missing(Game::Ja) {
-                "Ready to play (Classic KOTOR)"
+                "Ready to play (Classic combat)"
             } else {
                 "Ready to play"
             };
@@ -552,7 +552,7 @@ impl Ready {
                         }
                     });
                 widgets::hairline(ui);
-                add = widgets::menu_row(ui, "Add your own build", Text::Body, "").clicked();
+                add = widgets::menu_row(ui, "Add a build", Text::Body, "").clicked();
                 show_all = widgets::menu_row(ui, "Show all versions", Text::Body, "").clicked();
             },
         );
@@ -626,7 +626,7 @@ impl Ready {
     /// The notice that kjk did not find Jedi Academy, shown when the
     /// selected kjk version can play without it. Without this notice, a
     /// player whose Jedi Academy is in a folder kjk does not look in would
-    /// play Classic KOTOR without knowing why real-time combat is missing.
+    /// play with Classic combat without knowing why real-time combat is missing.
     fn ja_missing_box(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let checking = self.folder_check.is_some();
         let problem = self.folder_problems.get(Game::Ja.key()).cloned();
@@ -634,7 +634,7 @@ impl Ready {
             widgets::status(ui, Status::Warn, "Jedi Academy not found");
             ui.add_space(theme::SPACE_2);
             ui.label(widgets::text(
-                "kjk needs Jedi Academy for real-time combat. Without it, kjk plays in Classic KOTOR mode. If Jedi Academy is installed, choose its folder.",
+                "kjk needs Jedi Academy for real-time combat. Without it, the game uses Classic combat. If Jedi Academy is installed, choose its folder.",
                 Text::Body,
                 theme::INK_MUTED,
             ));

@@ -41,8 +41,8 @@ const C: &str = "Claude Code";
 
 /// The summary of a restore to the revision before the first change, and
 /// to revision 1.
-const RESTORE_0: &str = "Put the profiles back as they were at revision 0.";
-const RESTORE_1: &str = "Put the profiles back as they were at revision 1.";
+const RESTORE_0: &str = "Restored the profiles to revision 0.";
+const RESTORE_1: &str = "Restored the profiles to revision 1.";
 
 /// A history as (actor, summary) pairs, the undo stack it leaves, and the
 /// revision that a redo applies again.
@@ -240,7 +240,7 @@ fn a_change_can_be_undone_by_its_notice_only_while_it_is_the_newest() {
 #[test]
 fn a_refusal_names_no_plan_by_its_id() {
     let refusal = "The plan p-17-a1 cannot be approved, because the profile changed.";
-    let words = "This plan cannot be approved, because the profile changed.";
+    let words = "This request cannot be approved, because the profile changed.";
     assert_eq!(about_this_plan(refusal, "p-17-a1"), words);
     assert_eq!(about_this_plan(words, ""), words);
 }
@@ -413,7 +413,7 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
         ),
         (
             json!({ "cmd": "combat_mode", "mode": "ja" }),
-            "Set the combat mode to Real-time.".into(),
+            "Set the combat mode to Jedi Academy.".into(),
             "combat-mode ja",
         ),
         (
@@ -423,7 +423,7 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
         ),
         (
             json!({ "cmd": "combat_mode", "mode": "classic" }),
-            "Set the combat mode to Classic.".into(),
+            "Set the combat mode to Classic combat.".into(),
             "combat-mode classic",
         ),
         (
@@ -539,17 +539,17 @@ fn plan_commands_read_as_sentences_and_as_command_lines() {
         ),
         (
             json!({ "cmd": "undo" }),
-            "Take back the last change.".into(),
+            "Undo the last change.".into(),
             "undo",
         ),
         (
             json!({ "cmd": "redo" }),
-            "Apply the last undone change again.".into(),
+            "Redo the last undone change.".into(),
             "redo",
         ),
         (
             json!({ "cmd": "restore", "rev": 12 }),
-            "Put the profiles of both games back as they were at revision 12.".into(),
+            "Restore the profiles of both games to revision 12.".into(),
             "restore 12",
         ),
         (
@@ -673,25 +673,25 @@ fn a_plan_says_who_wants_what_and_what_the_change_does() {
             plan(3, health("ready", 0, 1, &[]), &["M202", "M109"], &[]),
             name,
             "Claude Code wants to make 3 changes",
-            "This solves 1 problem and 1 warning. After these changes, \"Default\" is ready to play. It still has 1 warning.",
+            "This solves 1 problem and 1 warning. After these changes, \"Default\" is ready to play. The profile still has 1 warning.",
         ),
         (
             plan(1, health("ready", 1, 2, &["robes"]), &[], &["M103", "M202"]),
             name,
             "Claude Code wants to make a change",
-            "This brings 1 new problem and 1 new warning. After this change, \"Default\" starts, and kjk pauses 1 mod. It has 2 warnings.",
+            "This brings 1 new problem and 1 new warning. After this change, the game can start with \"Default\", and kjk pauses 1 mod. The profile has 2 warnings.",
         ),
         (
             plan(1, health("ready", 0, 1, &[]), &["M201"], &["M202"]),
             None,
             "Claude Code wants to make a change",
-            "This solves 1 warning and brings 1 new warning. After this change, the profile is ready to play. It has 1 warning.",
+            "This solves 1 warning and brings 1 new warning. After this change, the profile is ready to play. The profile has 1 warning.",
         ),
         (
             needs_mod(plan(1, health("cant_start", 1, 2, &[]), &[], &[])),
             name,
             "Claude Code wants to make a change",
-            "After this change, \"Default\" cannot start. It still has 1 problem and 2 warnings. 12 saves use a mod that this plan turns off, removes or pauses.",
+            "After this change, the game cannot start with \"Default\". The profile still has 1 problem and 2 warnings. 12 saves use a mod that this change turns off, removes or pauses.",
         ),
         (
             plan(2, None, &[], &[]),

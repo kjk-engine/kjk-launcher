@@ -38,7 +38,8 @@ fn a_controller_stays_in_the_library_after_it_added_a_mod() {
     assert_eq!(row(&window).1, first);
 }
 
-const MISSING: &str = "kjk cannot find this folder, so the mods in your profiles miss their files.";
+const MISSING: &str =
+    "kjk cannot find this folder, so the mods in your profiles are missing their files.";
 const QUESTION: &str = "The library is missing";
 
 /// The Mods page of Settings, once it names the library folder.
@@ -82,13 +83,13 @@ fn a_move_without_the_old_files_asks_first() {
     for words in [
         "/kjk/mods/library",
         "/new",
-        "miss their files, and kjk pauses them",
+        "are then missing their files, and kjk pauses them",
     ] {
         assert!(window.shows(words), "{words}: {:#?}", window.words());
     }
     let first = moves(&window);
     assert!(first.len() == 1 && !first[0].contains("without_old_files"));
-    window.click("Go on without the files");
+    window.click("Continue without moving files");
     window.wait_for("kjk uses the new folder now. There were no files to move.");
     assert!(!window.shows(QUESTION) && !window.shows(MISSING));
     let sent = moves(&window);

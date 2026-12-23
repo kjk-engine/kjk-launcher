@@ -16,6 +16,9 @@ pub struct Said {
     pub show: Option<Show>,
 }
 
+/// The button that opens the folder with a log.
+pub const LOG_FOLDER: &str = "Open log folder";
+
 /// A button that opens a folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Show {
@@ -59,7 +62,7 @@ pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
     };
     Some(Said {
         words: format!("Trying {} did not work. {why}", quoted(name)),
-        show: log.and_then(|log| Show::folder_of("Open log folder", &log)),
+        show: log.and_then(|log| Show::folder_of(LOG_FOLDER, &log)),
     })
 }
 

@@ -29,6 +29,23 @@ fn deleted(what: &str, bytes: Option<u64>) -> Line {
     ))
 }
 
+/// What the question about the install folder says about the `count` installed
+/// versions, and the words of its two buttons.
+fn move_words(count: usize) -> (String, &'static str, &'static str) {
+    match count {
+        1 => (
+            "The installed version can move there too. If it stays where it is, the launcher no longer lists it.".into(),
+            "Move it",
+            "Leave it",
+        ),
+        count => (
+            format!("The {count} installed versions can move there too. If they stay where they are, the launcher no longer lists them."),
+            "Move them",
+            "Leave them",
+        ),
+    }
+}
+
 fn path(at: &std::path::Path) -> Line {
     Line::Path(at.display().to_string())
 }
@@ -43,7 +60,7 @@ impl Ready {
                 vec![
                     say("The saves and settings of kjk are replaced with those in this backup."),
                     Line::Path(backup.file_name().unwrap_or_default().to_string_lossy().into()),
-                    say("The launcher backs up the present ones first."),
+                    say("The launcher backs up your current saves and settings first."),
                     say("Close kjk, the save editor and kjk Studio before you restore."),
                 ],
                 "Restore",
@@ -57,10 +74,10 @@ impl Ready {
                 let what = format!("{} is", release_menu::title(tag));
                 let mut text = vec![
                     deleted(&what, self.sizes_of(&dir).map(Sizes::all)),
-                    say("Your saves are not touched."),
+                    say("Your saves are not deleted."),
                 ];
                 if self.studio.is_in(&dir) {
-                    text.insert(1, say("Its kjk Studio is deleted too. Your mods stay."));
+                    text.insert(1, say("kjk Studio for this version is deleted too. Your mods are not deleted."));
                 }
                 if self.config.current.as_deref() == Some(tag.as_str()) {
                     text.push(match self.installed.iter().find(|i| &i.tag != tag) {
@@ -73,10 +90,10 @@ impl Ready {
             Confirm::RemoveStudio(tag) => {
                 let version = self.installed.iter().find(|i| &i.tag == tag);
                 let sizes = version.and_then(|i| self.sizes_of(&i.dir));
-                let what = format!("The kjk Studio of {} is", release_menu::title(tag));
+                let what = format!("kjk Studio for {} is", release_menu::title(tag));
                 let text = vec![
                     deleted(&what, sizes.map(|one| one.studio)),
-                    say("Your mods stay."),
+                    say("Your mods are not deleted."),
                 ];
                 ("Remove kjk Studio", text, "Remove", None)
             }
@@ -99,9 +116,9 @@ impl Ready {
                     text.push(say(format!("{} stays installed.", release_menu::title(current))));
                 }
                 if older.iter().any(|i| self.studio.is_in(&i.dir)) {
-                    text.push(say("The kjk Studio of a deleted version is deleted too."));
+                    text.push(say("kjk Studio for each deleted version is deleted too."));
                 }
-                text.push(say("Your saves are not touched."));
+                text.push(say("Your saves are not deleted."));
                 ("Delete older versions", text, "Delete", None)
             }
             Confirm::UseOlder(tag) => (
@@ -116,19 +133,19 @@ impl Ready {
                 "Select it",
                 None,
             ),
-            Confirm::ChangeFolder(dir) => (
-                "Change the install folder",
-                vec![
-                    say("New versions are installed in this folder."),
-                    path(dir),
-                    say(format!(
-                        "The {} installed versions can move there too. If they stay where they are, the launcher no longer lists them.",
-                        self.installed.len()
-                    )),
-                ],
-                "Move them",
-                Some("Leave them"),
-            ),
+            Confirm::ChangeFolder(dir) => {
+                let (words, moves, stays) = move_words(self.installed.len());
+                (
+                    "Change the install folder",
+                    vec![
+                        say("New versions are installed in this folder."),
+                        path(dir),
+                        say(words),
+                    ],
+                    moves,
+                    Some(stays),
+                )
+            }
             Confirm::MoveKjk(to) => {
                 let from = self.paths.kjk_data.clone().unwrap_or_default();
                 (
@@ -163,9 +180,9 @@ impl Ready {
                     path(from),
                     Line::Label("New folder"),
                     path(to),
-                    say("If you go on without the files, kjk uses the new folder. The mods in your profiles then miss their files, and kjk pauses them until you add them again."),
+                    say("If you continue without moving files, kjk uses the new folder. The mods in your profiles are then missing their files, and kjk pauses them until you add them again."),
                 ],
-                "Go on without the files",
+                "Continue without moving files",
                 None,
             ),
         }
@@ -263,7 +280,7 @@ impl Ready {
         let pad_ui = self.show_pad_ui();
         let Some(add) = &mut self.adding else { return };
         let (mut submit, mut cancel, mut choose) = (false, false, false);
-        let escape = dialog(ctx, "Add your own build", |ui, first| {
+        let escape = dialog(ctx, "Add a build", |ui, first| {
             widgets::muted(
                 ui,
                 "Add a build of kjk that you made yourself or got from someone else. \
@@ -475,4 +492,29 @@ pub(super) fn main_button(ui: &mut egui::Ui, label: &str, first: bool) -> egui::
         button.request_focus();
     }
     button
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_about_the_install_folder_counts_the_versions() {
+        for (count, sentence, buttons) in [
+            (
+                1,
+                "The installed version can move there too. If it stays where it is,",
+                ("Move it", "Leave it"),
+            ),
+            (
+                2,
+                "The 2 installed versions can move there too. If they stay where they are,",
+                ("Move them", "Leave them"),
+            ),
+        ] {
+            let (words, yes, no) = move_words(count);
+            assert!(words.starts_with(sentence), "{words}");
+            assert_eq!((yes, no), buttons);
+        }
+    }
 }

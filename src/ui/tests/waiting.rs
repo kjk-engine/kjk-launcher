@@ -39,7 +39,7 @@ fn the_card_turns_jedi_academy_on_and_the_mods_come_back() {
     window.sent(r#"{"cmd":"foundation","on":true,"part":"ja"}"#);
     window.wait_for("Turned on Jedi Academy. 2 mods are back.");
     window.wait_until("both mods load", |window| {
-        waiting(window).is_empty() && !window.shows("Show")
+        waiting(window).is_empty() && !window.shows("· Show")
     });
 }
 
@@ -89,9 +89,9 @@ fn the_card_asks_for_the_folder_of_a_missing_jedi_academy() {
 fn a_plan_says_which_mods_it_pauses() {
     let mut window = Window::mods("waits-plan", "plan_ja", TSL);
     window.wait_for("Claude Code wants to make 2 changes");
-    let outcome = "This pauses \"Saber Forms Expanded\" and \"Dueling Hilts\". After these changes, \"Default\" starts, and kjk pauses 2 mods.";
+    let outcome = "This pauses \"Saber Forms Expanded\" and \"Dueling Hilts\". After these changes, the game can start with \"Default\", and kjk pauses 2 mods.";
     assert!(window.shows(outcome), "{:#?}", window.words());
-    window.click("Details");
+    window.click("Show details");
     for words in [
         "Turn off Jedi Academy.",
         "Turn off the Steam Workshop item \"The Sith Lords Restored Content Mod (TSLRCM)\".",
@@ -146,7 +146,8 @@ fn an_add_that_restores_files_says_so_and_checks_the_mods_again() {
     });
     window.ready().add_files(vec!["/mods/hk-voice.zip".into()]);
     window.wait_for("kjk puts the missing files of \"HK Voice\" back into the library.");
-    window.click("Update mod");
+    assert!(window.shows("Restore \"HK Voice\""));
+    window.click("Restore mod");
     window.wait_for("kjk put the missing files of \"HK Voice\" back.");
     window.wait_until("the row is as before", |window| {
         !window.shows("Files missing")

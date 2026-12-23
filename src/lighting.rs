@@ -588,11 +588,11 @@ fn kind_words(line: &GameLine, asked: Asked, game: Game, bytes: u64) -> Option<S
         ),
         "in_use" => "Another program is using the files of the new lighting. Close kjk if it is running, then try again.".to_string(),
         "game_not_found" => format!(
-            "kjk did not find {}. Choose the game's folder on the Play page, then try again.",
+            "kjk did not find {}. Choose the game's folder in Settings → Games, then try again.",
             game.name()
         ),
         "game_unreadable" => format!(
-            "kjk could not read the files of {}. Check the game's folder on the Play page, then try again.",
+            "kjk could not read the files of {}. Check the game's folder in Settings → Games, then try again.",
             game.name()
         ),
         "list_unreadable" => {

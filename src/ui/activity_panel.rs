@@ -44,6 +44,7 @@ impl Ready {
     /// is connected, waits for approval, or changed mods in the last
     /// minute.
     pub(super) fn activity_button(&mut self, ui: &mut egui::Ui) {
+        let open = self.side_on_screen(narrow(ui.ctx())) == Some(inspector::Side::Activity);
         let view = self.service.view();
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let active = activity::ai_active(view.live.as_ref(), &view.history, &view.plans, now);
@@ -65,15 +66,15 @@ impl Ready {
                 )
             }
             (None, None, Some(name)) => format!("{name} is connected."),
-            (None, None, None) => "Open the recent changes and the AI access.".into(),
+            (None, None, None) if open => "Hide the Activity panel.".into(),
+            (None, None, None) => "Show recent changes and AI access.".into(),
         };
         let dot = active.then_some(theme::AI);
         if widgets::ghost_button(ui, "Activity", dot)
             .tip(hover)
             .clicked()
         {
-            let shown = self.side_on_screen(narrow(ui.ctx()));
-            if shown == Some(inspector::Side::Activity) {
+            if open {
                 self.close_side();
             } else {
                 self.show_side(inspector::Side::Activity);
@@ -132,7 +133,7 @@ impl Ready {
                             .inner;
                         undo_session = button
                             .tip(format!(
-                                "Takes back what {} changed in this profile in its newest session.",
+                                "Undoes what {} changed in this profile in its newest session.",
                                 actor_name(&newest.actor)
                             ))
                             .clicked();
@@ -149,7 +150,7 @@ impl Ready {
                         undo_line |= log_row(ui, line, marked, undo, &[]);
                     }
                     if !any {
-                        widgets::muted(ui, "Nobody changed this profile yet.");
+                        widgets::muted(ui, "No changes to this profile yet.");
                     }
                 });
             });
@@ -240,7 +241,9 @@ impl Ready {
         let title = format!("Undo {}", count(revs.len(), "change"));
         if !self.undo_revisions(&revs, &title, &profiles, profiles.clone()) {
             self.mark_seen(&profiles);
-            self.notice = Some(Notice::Info("These changes are taken back already.".into()));
+            self.notice = Some(Notice::Info(
+                "These changes have already been undone.".into(),
+            ));
         }
     }
 
@@ -305,7 +308,7 @@ impl Ready {
                             code_line(ui, &activity::command_text(&command));
                         }
                         let rule =
-                            "If the mod list changes before you approve, kjk cancels this plan.";
+                            "If the mod list changes before you approve, kjk cancels this request.";
                         widgets::wrapped(ui, rule, Text::Label, theme::INK_MUTED);
                     }
                     if let Some(problem) = &problem {
@@ -320,14 +323,14 @@ impl Ready {
                 });
             } else {
                 let title = if plan.status == "expired" {
-                    "This plan expired.".to_string()
+                    "This request expired.".to_string()
                 } else {
-                    "This plan is out of date.".to_string()
+                    "This request is out of date.".to_string()
                 };
                 banner_head(ui, &title);
                 card_body(ui, |ui| {
                     let why = if plan.status == "expired" {
-                        "kjk cancels a plan 24 hours after the AI made it.".to_string()
+                        "kjk cancels a request that you do not answer within 24 hours.".to_string()
                     } else {
                         format!(
                             "The profile changed after {} made it.",
@@ -426,9 +429,7 @@ fn log_row(
                 pressed = ui
                     .add_enabled_ui(enabled, |ui| widgets::text_button(ui, "Undo"))
                     .inner
-                    .tip(format!(
-                        "Takes back this change. {UNDO_KEYS} does the same."
-                    ))
+                    .tip(format!("Undoes this change. {UNDO_KEYS} does the same."))
                     .clicked();
             }
         });
@@ -479,9 +480,9 @@ fn banner_head(ui: &mut egui::Ui, title: &str) {
     bar_line_with(ui, title, None, &mut toggle);
 }
 
-/// The banner's first line with `Details` or `Hide details` at its end.
+/// The banner's first line with `Show details` or `Hide details` at its end.
 fn bar_with_toggle(ui: &mut egui::Ui, title: &str, open: bool, toggle: &mut bool) {
-    let words = if open { "Hide details" } else { "Details" };
+    let words = if open { "Hide details" } else { "Show details" };
     bar_line_with(ui, title, Some(words), toggle);
 }
 

@@ -194,7 +194,10 @@ fn try_does_not_work_where_kjk_cannot_start_the_mod() {
     for (name, why) in [
         ("First Mod", ""),
         // kjk cannot find KOTOR II here.
-        ("Faster Force", "Choose the KOTOR II folder on Play first."),
+        (
+            "Faster Force",
+            "Choose the KOTOR II folder in Settings → Games first.",
+        ),
         (
             "Duel Hall",
             "You can try only mods for KOTOR and KOTOR II here.",
@@ -206,12 +209,12 @@ fn try_does_not_work_where_kjk_cannot_start_the_mod() {
     }
     let button = find(&window.harness, "Try @3");
     window.harness.hover_at(button);
-    window.wait_for("Choose the KOTOR II folder on Play first.");
+    window.wait_for("Choose the KOTOR II folder in Settings → Games first.");
     window.harness.hover_at(egui::Pos2::ZERO);
 
     window.start_job();
     window.settle();
-    let why = "Wait until the launcher finished its work.";
+    let why = "Wait until the launcher finishes its current task.";
     assert_eq!(cannot(&mut window, "First Mod"), why);
     window.ready().job = None;
     window.ready().kjk_running = true;

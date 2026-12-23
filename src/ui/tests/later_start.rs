@@ -9,9 +9,9 @@ use egui::ViewportCommand;
 
 const DEFAULT: &str = "default-k1";
 /// The line under the header while Mods shows the profile Default of KOTOR.
-const LINE: &str = r#"You see the profile "Default". KOTOR uses "Restored and fixed"."#;
-const USE: &str = "Make it active";
-const LEAVE: &str = "Show the active one";
+const LINE: &str = r#"You are looking at the profile "Default". The active profile for KOTOR is "Restored and fixed"."#;
+const USE: &str = "Set as active";
+const LEAVE: &str = "Show active profile";
 const PROFILE_USE: &str = r#""cmd":"profile_use""#;
 
 fn asks(game: Option<&str>, profile: Option<&str>) -> ShowMods {
@@ -226,7 +226,7 @@ fn changes_go_to_the_profile_on_screen() {
     let file = window.dir.join("new-mod.zip");
     fs::write(&file, "").unwrap();
     window.ready().add_files(vec![file]);
-    window.wait_for(r#"Load position in "Default""#);
+    window.wait_for(r#"Load order in "Default""#);
     window.click("Add mod");
     window.sent(ADD);
     let log = window.log();
@@ -262,7 +262,7 @@ fn the_line_makes_the_profile_active_or_goes_back() {
         }
         let uses = ![LEAVE, "Restored and fixed"].contains(&words);
         window.wait_until("the line goes", |window| {
-            !window.shows("You see the profile")
+            !window.shows("You are looking at the profile")
         });
         let shown = if uses { DEFAULT } else { "restored" };
         window.lists(shown);
@@ -292,8 +292,8 @@ fn mods_goes_to_a_profile_only_once_kjk_made_it_the_active_one() {
 #[test]
 fn a_new_profile_becomes_the_active_one_only_beside_the_active_one() {
     for (action, button) in [
-        ("New profile", "Make profile"),
-        ("Copy profile", "Copy profile @2"),
+        ("New profile…", "Make profile"),
+        ("Copy profile…", "Copy profile @2"),
     ] {
         for opened in [false, true] {
             let mut window = open_default(&format!("opened-made-{}-{opened}", &action[..3]));
@@ -307,7 +307,11 @@ fn a_new_profile_becomes_the_active_one_only_beside_the_active_one() {
             window.lists("test");
             run_for(&mut window.harness, QUIET);
             assert_eq!(window.uses(), usize::from(!opened), "{action}, {opened}");
-            assert_eq!(window.shows("You see the profile"), opened, "{action}");
+            assert_eq!(
+                window.shows("You are looking at the profile"),
+                opened,
+                "{action}"
+            );
         }
     }
 }
@@ -334,7 +338,7 @@ fn the_menu_marks_the_profile_on_screen_and_the_one_in_use() {
         let mark = |name: &str, about: &str| (name.into(), about.into(), name == shown);
         let wanted = [
             mark("Default", "1"),
-            mark("Restored and fixed", "4 · In use"),
+            mark("Restored and fixed", "4 · Active"),
         ];
         assert_eq!(marks, wanted);
         window.key(egui::Key::Escape);
@@ -374,11 +378,11 @@ fn the_pill_beside_play_opens_the_active_profile_with_the_problems() {
             window.wait_for("Dueling Hilts");
         }
         window.ready().open_tab(Tab::Play);
-        window.wait_for("1 warning · 1 paused");
-        window.click("1 warning · 1 paused");
+        window.wait_for("1 warning · 1 mod paused");
+        window.click("1 warning · 1 mod paused");
         assert!(window.ready().tab == Tab::Mods);
         window.lists("restored");
-        assert!(!window.shows("You see the profile"));
+        assert!(!window.shows("You are looking at the profile"));
     }
 }
 
@@ -444,10 +448,10 @@ fn other_ways_to_mods_show_the_active_profile() {
     let mut window = open_default("opened-other");
     window.click("KOTOR II");
     window.wait_for("Dueling Hilts");
-    assert!(!window.shows("You see the profile"));
+    assert!(!window.shows("You are looking at the profile"));
     window.click("KOTOR");
     window.wait_for("Robes");
-    assert!(!window.shows("You see the profile"));
+    assert!(!window.shows("You are looking at the profile"));
 }
 
 #[test]
@@ -473,7 +477,7 @@ fn a_controller_reaches_the_buttons_of_the_line_in_the_smallest_window() {
     let filter = window.focused();
     window.ready().service.use_profile(DEFAULT);
     window.wait_until("the line goes", |window| {
-        !window.shows("You see the profile")
+        !window.shows("You are looking at the profile")
     });
     assert_eq!(window.focused().0, filter.0);
 }

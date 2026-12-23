@@ -210,7 +210,7 @@ fn the_name_of_a_mod_takes_its_value_for_every_field() {
 
 #[test]
 fn a_search_is_there_from_20_fields_on_and_limits_the_names_of_the_mods() {
-    const HINT: &str = "Search fields";
+    const HINT: &str = "Search records or fields";
     let few = sheet("patch-19", "patch", numbered(19));
     assert!(!few.draws(HINT));
     let mut window = sheet("patch-20", "patch", numbered(20));
@@ -233,7 +233,7 @@ fn a_search_is_there_from_20_fields_on_and_limits_the_names_of_the_mods() {
     assert!(window.has_sheet() && window.chosen() == found(FIRST));
     into_search(&mut window);
     window.type_text("x");
-    assert!(window.shows("No field has these words in its name."));
+    assert!(window.shows("No record or field matches these words."));
     window.click("× @2");
     let shown = window.chosen();
     assert!(shown.contains(&choice("field-1", SECOND)), "{shown:?}");
@@ -582,7 +582,7 @@ fn the_buttons_of_a_sheet_are_on_one_line() {
     let patch = sheet("patch-buttons", "patch", numbered(3));
     let mut add = Window::mods("add-buttons", "ok", TSL);
     add.ready().add_files(vec!["/mods/duel.zip".into()]);
-    add.wait_for("Load position in");
+    add.wait_for("Load order in");
     for (window, main) in [(patch, MAKE), (add, "Add mod")] {
         let [cancel, main] = ["Cancel", main].map(|words| window.rect_of(words).center().y);
         assert!((cancel - main).abs() < 0.6, "{cancel} and {main}");

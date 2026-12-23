@@ -20,8 +20,8 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
   release notes, skip the version, or update.
 - The "Setup" list shows whether kjk finds KOTOR, KOTOR II and
   Jedi Academy. Play stays disabled until kjk finds KOTOR and KOTOR II.
-  From kjk 0.26 on, Jedi Academy is optional. Without it, kjk plays in
-  Classic KOTOR mode. Versions of kjk before 0.26 also need Jedi Academy
+  From kjk 0.26 on, Jedi Academy is optional. Without it, the game uses
+  Classic combat. Versions of kjk before 0.26 also need Jedi Academy
   before Play is enabled.
 - When kjk 0.26 or later does not find Jedi Academy, the Play page shows a
   notice with "Choose folder" and "Dismiss". A player who dismisses it can
@@ -58,7 +58,7 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
 
 ## Mods
 
-The Mods tab and the Mods lines on Play talk to kjk's mod service,
+The Mods page and the Mods lines on Play talk to kjk's mod service,
 `kjk mod serve`, of the version selected for Play. The launcher starts the
 service when it opens and when you select another version, and stops the old
 one. The service tells the launcher about every change to the mods, also the
@@ -72,8 +72,8 @@ changes an AI or the command line makes, so the window shows them at once.
   with the button `Choose the value of each field`. A sheet then lists the fields
   with the value of each mod, and the value that the game uses now is selected.
   A click on the name of a mod selects its value for every field in the list.
-  `Make patch` makes a small mod with the values that you chose, and Undo takes
-  it back. When one of the two mods changes later, Mods offers to make the patch
+  `Make patch` makes a small mod with the values that you chose, and you can undo
+  it. When one of the two mods changes later, Mods offers to make the patch
   again with the same choices or to remove it.
 - When someone else changed the mods while the launcher was closed, Play
   says who and how many changes, such as "Claude Code made 3 changes while
@@ -81,9 +81,10 @@ changes an AI or the command line makes, so the window shows them at once.
   showed for each profile in `launcher.json`.
 - kjk Studio can open Mods with a profile that is not the active one. A line
   under the header then names both profiles. Your changes go to the profile that
-  you see, and Play still starts the active one. `Make it active` switches to the
-  profile that you see, and `Show the active one` goes back. A profile that you
-  make then with `New profile` or `Copy profile` does not become the active one.
+  you are looking at, and Play still starts the active one. `Set as active`
+  switches to the profile that you are looking at, and `Show active profile` goes
+  back. A profile that you make then with `New profile…` or `Copy profile…` does
+  not become the active one.
 - When the service stops, the launcher starts it again, up to 3 times within
   a minute. After that, Mods offers "Restart mod service" and "Copy report".
 - No release of kjk has the mod service yet. With such a version, Mods says
@@ -91,7 +92,7 @@ changes an AI or the command line makes, so the window shows them at once.
 
 The AI page of Settings sets what AIs may do with the mods (Allow, Ask first
 or Off) and has Pause AI. With Off, and while AI is paused, an AI can only read
-your mods. It cannot change, make, build, try or pack a mod, and it cannot make
+and check your mods. It cannot change, make, build, try or pack a mod, or make
 pictures of one. An AI with access can also work in kjk Studio, but only while
 the switch "AI access" in kjk Studio is on.
 
@@ -104,9 +105,9 @@ command is a small shell script. On Windows it is a copy of
 
 ## Create
 
-The Create tab shows the mods that you and your AIs made. It uses the same mod
-service as the Mods tab. When the selected version of kjk is too old for it,
-Create says which version it needs.
+The Create page shows the mods that you and your AIs made. It uses the same mod
+service as the Mods page. When the selected version of kjk is too old for it,
+Create says so and shows how to switch to a newer one.
 
 - Each mod has one row with its name, its game, and the profiles that have it.
   The filter at the top shows the mods for one game. A mod for Jedi Academy
@@ -114,22 +115,22 @@ Create says which version it needs.
 - `Try` starts the game with that mod, and the launcher stays open. The trial
   does not change your saves. When it fails, the launcher says why and can open
   the folder with the game's log.
-- `Open Studio` on a row opens that mod in kjk Studio. A row has this button
-  when kjk Studio can show the mod.
+- `Open in kjk Studio` on a row opens that mod in kjk Studio. A row has this
+  button when kjk Studio can show the mod.
 - The button with three dots at the end of a row opens the menu of the mod. A
   right-click on the row opens the same menu.
   - `Open folder` opens the folder of the mod. `Open folder` at the top of the
     list opens the folder of all your mods.
-  - `Show in Mods` selects the mod in the Mods tab.
+  - `Show in Mods` selects the mod on the Mods page.
   - `Add to` adds the mod to the active profile of its game, and you can undo it.
 - The folder of a mod is the mod, and the game loads it from there. To share a
   mod, send its folder to other players as a `.zip` file, or put it on GitHub.
-- In the Mods tab, the details of one of your own mods have the link `Show in
+- On the Mods page, the details of one of your own mods have the link `Show in
   Create`, which goes to the row of that mod.
 - When kjk cannot read a mod, its row says so. The reason is in the menu and
   in the text that shows when you point at the row.
-- The panel at the top is for kjk Studio. `Open Studio` opens it without a mod,
-  and `Install Studio` downloads it first.
+- The panel at the top is for kjk Studio. `Open kjk Studio` opens it without a
+  mod, and `Install kjk Studio` downloads it first.
 - The list follows changes by itself. A mod that an AI makes appears within a
   second. You never need to load the list again.
 - The links after `Guides` open kjk's modding guide on GitHub, for the version of
@@ -144,26 +145,27 @@ kjk Studio is the 3D editor for areas, conversations and quests. It is an
 optional download, and the launcher never installs it by itself. Each version of
 kjk has its own kjk Studio, because the two must fit together.
 
-- `Open Studio` is on Create, on the rows of your mods, in the menu and the
-  details of your own mods on Mods, and beside `Setup` on Play. When the selected
-  version has no kjk Studio, the launcher asks whether to install it.
+- `Open kjk Studio` is on Create and beside `Setup` on Play. `Open in kjk Studio`
+  is on the rows of your mods on Create, and in the menu and the details of your
+  own mods on Mods. When the selected version has no kjk Studio, the launcher asks
+  whether to install it.
 - The launcher stays open while kjk Studio runs, and you can play at the same
   time. When you open a second mod, kjk Studio shows it in the window that is
   open.
 - When kjk Studio closes with an error in its first 15 seconds, the launcher says
-  so. `Show log` opens the folder with `studio.log`.
-- The Versions page of Settings has a line for the kjk Studio of the selected
-  version, with its size and `Install` or `Remove`. The page lists the kjk Studio
-  of every other installed version too.
+  so. `Open log folder` opens the folder with `studio.log`.
+- The Versions page of Settings has a line for kjk Studio for the selected
+  version, with its size and `Install` or `Remove`. The page also lists kjk Studio
+  for every other installed version.
 - The launcher checks the download against the release's `SHA256SUMS` before it
   unpacks it. A download that fails or that you cancel leaves nothing behind.
 - When you update kjk, the older version keeps its kjk Studio. The launcher then
-  offers the one for the new version. When you uninstall a version, its kjk
-  Studio goes with it.
-- Your mods and projects are in kjk's folder. Removing kjk Studio does not touch
-  them.
-- A release can have no kjk Studio for your computer. The page then says so, and
-  names a newer version that has one.
+  offers kjk Studio for the new version. When you uninstall a version, kjk Studio
+  for that version is deleted too.
+- Your mods and projects are in kjk's folder. When you remove kjk Studio, they are
+  not deleted.
+- kjk Studio may not be available for your computer in a release. The page then
+  says so, and names a newer version that has it.
 - A kjk that you added under `Your builds` uses the kjk Studio in its own folder.
   The launcher does not install one there.
 - kjk Studio needs a mouse, a keyboard and a window of its own, so it does not
@@ -316,8 +318,8 @@ option `--mods` to open the launcher.
 
 | Command | What it does |
 |---|---|
-| `kjk-launcher --mods` | Opens the Mods tab. |
-| `kjk-launcher --mods --game tsl --profile dark-side` | Opens the Mods tab with the profile `dark-side` of KOTOR II. The game is `k1` or `tsl`. You can leave out `--game` or `--profile`. The profile does not become the active one. |
+| `kjk-launcher --mods` | Opens the Mods page. |
+| `kjk-launcher --mods --game tsl --profile dark-side` | Opens the Mods page with the profile `dark-side` of KOTOR II. The game is `k1` or `tsl`. You can leave out `--game` or `--profile`. The profile does not become the active one. |
 | `kjk-launcher --couch`, `kjk-launcher --desktop` | Starts in Couch Mode or in a regular window (see above). |
 | `kjk-launcher --play` | Starts kjk at once, for Steam's launch options (see Steam play time). |
 | `kjk-launcher -- <args>` | Passes `<args>` to kjk when you press Play. |
@@ -383,7 +385,7 @@ Point these variables at scratch folders before a test run:
 | `KJK_LIGHTING_SOURCE=<folder>` | The new lighting comes from this folder instead of the `lighting-` releases. |
 | `KJK_LAUNCHER_OFFLINE=1` | The launcher acts as if GitHub could not be reached. |
 | `KJK_LAUNCHER_SHOT=<file.png>` | The launcher saves a picture of its window and closes. |
-| `KJK_LAUNCHER_TAB=mods` | The window opens on that tab (play, mods, create or settings). `versions` opens the Versions page of Settings. |
+| `KJK_LAUNCHER_TAB=mods` | The window opens on that page (play, mods, create or settings). `versions` opens the Versions page of Settings. |
 | `KJK_LAUNCHER_PAGE=ai` | Settings opens on that page (general, games, mods, saves, versions or ai). |
 | `KJK_LAUNCHER_WAIT=20` | With `KJK_LAUNCHER_SHOT`, the picture is taken no sooner than 20 seconds after the window opened, so a change made meanwhile shows in it. |
 | `KJK_LAUNCHER_MENU=1` | The version menu is open. `move:<folder>` opens the dialog that asks to move the kjk folder there instead. `type:<text>` opens the dialog for a typed folder path with that text in it. |
@@ -392,7 +394,7 @@ Point these variables at scratch folders before a test run:
 | `KJK_LAUNCHER_PAD_KIND=deck` | Chooses the emulated controller's glyph family (`xbox`, `playstation`, `nintendo`, `deck`). |
 | `KJK_LAUNCHER_COUCH=1` | Forces Couch Mode on (`1`) or off (`0`) for the run. |
 | `KJK_LAUNCHER_TYPE_PATHS=1` | Every button that chooses a folder opens the launcher's dialog for a typed path instead of the system's folder dialog. |
-| `KJK_LAUNCHER_SCROLL=400` | The Mods tab or the open page of Settings is scrolled down that many points. |
+| `KJK_LAUNCHER_SCROLL=400` | The Mods page or the open page of Settings is scrolled down that many points. |
 | `KJK_LAUNCHER_FRAME=windows` | The window has the Windows frame on any system. |
 | `KJK_LAUNCHER_SELF_PRERELEASE=1` | The launcher offers its own pre-releases as updates. |
 

@@ -6,15 +6,15 @@
 use super::*;
 use crate::install::CANCELLED;
 use crate::kept::Later;
-use crate::mod_answers::Show;
+use crate::mod_answers::{Show, LOG_FOLDER};
 use crate::my_mods::same_folder;
 use crate::service::view::ModRow;
 use crate::studio::{self, Found, Known, Offer};
 use crate::studio_run::{self, First};
 use std::path::Path;
 
-/// How long every `Open Studio` waits after a start. A second kjk Studio that
-/// starts later finds the first one, and hands its mod to it.
+/// How long every button that opens kjk Studio waits after a start. A second
+/// kjk Studio that starts later finds the first one, and hands its mod to it.
 const OPENS: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
 
 /// What the window knows of kjk Studio.
@@ -94,7 +94,7 @@ impl StudioView {
     /// The words of a button that opens kjk Studio without a mod.
     pub(super) fn open_words(&self) -> &'static str {
         if self.opening.is_some() {
-            "Opening Studio"
+            "Opening kjk Studio"
         } else {
             OPEN_STUDIO
         }
@@ -176,7 +176,7 @@ impl Ready {
         Some(one.folder.clone())
     }
 
-    /// Why `Open Studio` does not work now.
+    /// Why the buttons that open kjk Studio do not work now.
     pub(super) fn cannot_open_studio(&self) -> Option<String> {
         if self.studio.opening.is_some() {
             return Some("kjk Studio is opening.".into());
@@ -188,7 +188,7 @@ impl Ready {
         job.and_then(|_| self.cannot_install_studio())
     }
 
-    /// Why `Install Studio` does not work now. The launcher does one job at a
+    /// Why `Install kjk Studio` does not work now. The launcher does one job at a
     /// time, and that can be the kjk Studio of another version.
     fn cannot_install_studio(&self) -> Option<String> {
         self.job.as_ref()?;
@@ -196,7 +196,7 @@ impl Ready {
             Some(_) if self.installs_studio() => "The launcher is installing kjk Studio.".into(),
             Some(tag) => {
                 let version = release_menu::title(tag);
-                format!("The launcher is installing the kjk Studio of {version}.")
+                format!("The launcher is installing kjk Studio for {version}.")
             }
             None => mod_tools::WAIT.into(),
         })
@@ -398,7 +398,7 @@ impl Ready {
         let Some(version) = self.installed.iter().find(|i| i.tag == tag).cloned() else {
             return;
         };
-        let title = format!("Removing the kjk Studio of {}", release_menu::title(tag));
+        let title = format!("Removing kjk Studio for {}", release_menu::title(tag));
         self.start_job(ctx, title, JobKind::Files, move |progress| {
             progress.stage("Removing");
             Outcome::StudioRemoved {
@@ -429,7 +429,7 @@ impl Ready {
                 tag,
                 result: Ok(()),
             } => Notice::Info(format!(
-                "Removed the kjk Studio of {}. Your mods stay as they are.",
+                "Removed kjk Studio for {}. Your mods stay as they are.",
                 release_menu::title(&tag)
             )),
             Outcome::StudioRemoved { result: Err(e), .. } => Notice::Error(e),
@@ -543,7 +543,7 @@ fn not_opened(first: First) -> Option<Said> {
     };
     Some(Said {
         words,
-        show: log.and_then(|log| Show::folder_of("Show log", &log)),
+        show: log.and_then(|log| Show::folder_of(LOG_FOLDER, &log)),
     })
 }
 
@@ -583,8 +583,11 @@ fn paint_cube(painter: &egui::Painter, rect: egui::Rect) {
 /// The room that the row of kjk Studio keeps for its button.
 const TOOL_CONTROLS: f32 = 150.0;
 
-pub(super) const OPEN_STUDIO: &str = "Open Studio";
-pub(super) const INSTALL_STUDIO: &str = "Install Studio";
+/// The button that opens kjk Studio without a mod.
+pub(super) const OPEN_STUDIO: &str = "Open kjk Studio";
+/// The button that opens a mod in kjk Studio.
+pub(super) const OPEN_IN_STUDIO: &str = "Open in kjk Studio";
+pub(super) const INSTALL_STUDIO: &str = "Install kjk Studio";
 const INSTALL: &str = "Install";
 const REMOVE: &str = "Remove";
 

@@ -111,7 +111,7 @@ fn no_control_opens_the_window_of_another_program() {
             "play",
             K1,
             |window| window.ready().open_tab(Tab::Play),
-            &["Open its folder"],
+            &["Open folder"],
         ),
     ];
     at_once(&places, |(name, game, open, controls)| {

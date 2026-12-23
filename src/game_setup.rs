@@ -14,7 +14,10 @@ use std::collections::HashMap;
 /// How many Steam Workshop items KOTOR II loads.
 pub const MAX_ITEMS: usize = 30;
 
-/// The combat mode "Classic", which is a mod inside kjk.
+/// The combat mode of the original games, as the player knows it.
+const CLASSIC_COMBAT: &str = "Classic combat";
+
+/// The ID of the mod inside kjk that adds Classic combat.
 const CLASSIC: &str = "kjk.kotor.classic_rtwp";
 
 /// The code of the problem that pauses a mod whose requirement is missing.
@@ -97,7 +100,7 @@ impl Part {
             Part::JediAcademy => Some(
                 match setup.jedi_academy.state {
                     AcademyState::On => "Real-time combat and Jedi Academy assets.",
-                    AcademyState::Off => "Classic KOTOR combat is active.",
+                    AcademyState::Off => "Classic combat is active.",
                     AcademyState::Missing => "Not installed",
                 }
                 .into(),
@@ -246,32 +249,37 @@ impl State {
     pub fn label(self) -> &'static str {
         match self {
             State::CantStart => "Can't start",
-            State::Classic => "Classic combat",
+            State::Classic => CLASSIC_COMBAT,
             State::Ready => "Ready",
         }
     }
 }
 
-/// The name of the combat mode `mode`, or `None` for a mode that a mod adds.
+/// The name of the combat mode `mode` in the game's options, or `None` for a
+/// mode that a mod adds.
 pub fn mode_name(mode: &str) -> Option<&'static str> {
     match mode {
-        "ja" => Some("Real-time"),
+        "ja" => Some("Jedi Academy"),
         "advanced" => Some("Advanced"),
-        "classic" | CLASSIC => Some("Classic"),
+        "classic" | CLASSIC => Some(CLASSIC_COMBAT),
         _ => None,
     }
 }
 
 /// The tag of the Jedi Academy row: the combat mode that the profile uses.
 /// Without a mode of the profile, the game's settings choose one, and the
-/// tag only says that Jedi Academy is on.
+/// tag only says that Jedi Academy is on. The row has the name Jedi Academy
+/// already, so the tag of that mode has another word.
 fn academy_tag(listing: &Listing, setup: &Setup) -> String {
     if setup.jedi_academy.state != AcademyState::On {
-        return "Classic".into();
+        return CLASSIC_COMBAT.into();
     }
     let Some(mode) = setup.game.combat_mode.as_deref() else {
         return "On".into();
     };
+    if mode == "ja" {
+        return "Real-time".into();
+    }
     mode_name(mode)
         .or_else(|| listing.find(mode).map(ModRow::title))
         .unwrap_or("Other combat mode")

@@ -128,9 +128,9 @@ impl Ready {
         let missing_words = if light::source().is_some() {
             "The new lighting is not available yet."
         } else if self.problem.is_some() {
-            "The launcher could not reach GitHub, so it cannot tell whether the new lighting is available. Check your internet connection, then press Check for updates now."
+            "The launcher could not reach GitHub, so it cannot tell whether the new lighting is available. Check your internet connection, then press Check for updates."
         } else if self.checked_at.is_none() {
-            "The launcher has not asked GitHub for the new lighting yet. Press Check for updates now."
+            "The launcher has not asked GitHub for the new lighting yet. Press Check for updates."
         } else {
             "The new lighting is not available yet."
         };
@@ -151,7 +151,7 @@ impl Ready {
                     ),
                     State::Broken(_) => widgets::muted(
                         ui,
-                        "The new lighting does not read, so the game does not use it. Remove it, then download it again.",
+                        "The game cannot read the new lighting files, so it does not use them. Remove them, then download them again.",
                     ),
                     State::Failed(why) => widgets::muted(ui, why.as_str()),
                     State::Missing => {}

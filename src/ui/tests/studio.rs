@@ -81,13 +81,13 @@ fn the_page_versions_installs_and_removes_kjk_studio() {
     assert_eq!(window.studio_lines(), installed);
 
     window.click(BUTTON);
-    window.wait_for("The kjk Studio of kjk 0.27.0 is deleted from this computer.");
+    window.wait_for("kjk Studio for kjk 0.27.0 is deleted from this computer.");
     assert!(window.shows("This frees 1 KB."), "{:#?}", window.words());
     window.click("Cancel");
     assert_ne!(names(&dir), before);
     window.click(BUTTON);
     window.answer("Remove");
-    window.wait_for("Removed the kjk Studio of kjk 0.27.0. Your mods stay as they are.");
+    window.wait_for("Removed kjk Studio for kjk 0.27.0. Your mods stay as they are.");
     assert_eq!(names(&dir), before);
     assert_eq!(window.studio_lines(), not_yet);
 }
@@ -155,12 +155,12 @@ fn a_version_without_kjk_studio_says_why_and_has_no_button() {
         (
             vec![plain],
             Some(true),
-            "kjk 0.27.0 has no kjk Studio for this computer.",
+            "kjk Studio is not available for kjk 0.27.0 on this computer.",
         ),
         (
             vec![],
             Some(false),
-            "The launcher cannot reach GitHub, so it cannot look for the kjk Studio of kjk 0.27.0.",
+            "The launcher cannot reach GitHub, so it cannot look for kjk Studio for kjk 0.27.0.",
         ),
         (
             vec![],
@@ -173,7 +173,7 @@ fn a_version_without_kjk_studio_says_why_and_has_no_button() {
         window.settle();
         assert!(window.shows(words), "{:#?}", window.words());
         assert_eq!(window.studio_lines(), [words]);
-        assert!(!window.shows(BUTTON));
+        assert!(!window.words().iter().any(|label| label == BUTTON));
     }
 }
 
@@ -215,12 +215,12 @@ fn each_version_shows_the_size_of_its_own_files() {
             (
                 Confirm::Uninstall("v0.26.0".into()),
                 "kjk 0.26.0 is",
-                "Its kjk Studio is deleted too. Your mods stay.",
+                "kjk Studio for this version is deleted too. Your mods are not deleted.",
             ),
             (
                 Confirm::DeleteOlder,
                 "1 older version is",
-                "The kjk Studio of a deleted version is deleted too.",
+                "kjk Studio for each deleted version is deleted too.",
             ),
         ] {
             window.ready().confirm = Some(question);

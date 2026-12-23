@@ -302,7 +302,7 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// "2 warnings" and "1 paused", without the counts that are 0.
+    /// "2 warnings" and "1 mod paused", without the counts that are 0.
     pub fn parts(self) -> Vec<Part> {
         let words = [
             (
@@ -318,7 +318,7 @@ impl Counts {
             (
                 Meaning::Paused,
                 self.paused,
-                format!("{} paused", self.paused),
+                format!("{} paused", count(self.paused, "mod")),
             ),
         ];
         (words.into_iter())
@@ -412,8 +412,8 @@ impl Access {
     /// The sentence under the buttons.
     pub fn sentence(self) -> &'static str {
         match self.mode {
-            Mode::Off => "Your AI reads mods only.",
-            _ if self.paused => "AI is paused. Your AI reads mods only.",
+            Mode::Off => "Your AI only reads and checks mods.",
+            _ if self.paused => "AI is paused. Your AI only reads and checks mods.",
             Mode::Allow => "Your AI changes mods and tells you.",
             Mode::Ask => "Your AI asks before changing mods.",
         }
@@ -738,6 +738,9 @@ pub struct ModRow {
     pub library: Option<String>,
     /// The code of the problem that pauses the mod, such as `M109`.
     pub paused: Option<String>,
+    /// Where the title comes from: `mod_toml` or `file_name`. An older kjk
+    /// does not say it.
+    pub title_from: Option<String>,
     /// The mod's folder or archive, its install option and its hidden
     /// files, which come from the mod, so the service marks them as written
     /// by others.
@@ -1379,7 +1382,7 @@ mod tests {
                 2,
                 3,
                 &["hk-voice"],
-                "Ready · 3 warnings · 1 paused",
+                "Ready · 3 warnings · 1 mod paused",
                 &[Ready, Warnings, Paused],
             ),
             // kjk pauses no mod for a loop of order rules.
@@ -1413,10 +1416,10 @@ mod tests {
         let cases = [
             (vec![], ""),
             (vec![game(0, &[])], ""),
-            (vec![game(3, &["hk-voice"])], "3 warnings · 1 paused"),
+            (vec![game(3, &["hk-voice"])], "3 warnings · 1 mod paused"),
             (
                 vec![game(1, &["a"]), game(0, &["b"])],
-                "1 warning · 2 paused",
+                "1 warning · 2 mods paused",
             ),
         ];
         for (games, expected) in cases {
@@ -1606,8 +1609,8 @@ mod tests {
             ),
             // The number is a revision here.
             (
-                "Put the profiles back as they were at revision 11.",
-                "Put the profiles back as they were at revision 11.",
+                "Restored the profiles to revision 11.",
+                "Restored the profiles to revision 11.",
             ),
         ];
         for (summary, expected) in cases {

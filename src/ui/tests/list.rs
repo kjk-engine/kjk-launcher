@@ -25,7 +25,7 @@ fn the_menu_of_a_mod_opens_its_folder_only_when_it_is_there() {
     run_for(&mut window.harness, QUIET);
     fs::remove_dir(&folder).unwrap();
     window.click("Open folder");
-    window.wait_for("The folder of \"Bigger Blasters\" is not there any more.");
+    window.wait_for("The launcher cannot find the folder of \"Bigger Blasters\".");
     assert!(opened(&folder) == 1 && !folder.exists());
 }
 

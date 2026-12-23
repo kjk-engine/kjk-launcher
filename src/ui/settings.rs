@@ -144,7 +144,7 @@ impl Ready {
         }
         ui.add_space(theme::SPACE_1);
         let check = ui.add_enabled_ui(self.checking.is_none(), |ui| {
-            widgets::compact_button(ui, "Check for updates now")
+            widgets::compact_button(ui, "Check for updates")
         });
         if check.inner.clicked() {
             self.not_now = false;
@@ -324,7 +324,7 @@ impl Ready {
         widgets::section_label(ui, "Unused mods");
         widgets::muted(
             ui,
-            "The library keeps every mod you added, also the mods that no profile uses.",
+            "The library keeps every mod that you added, including the mods that no profile uses.",
         );
         ui.add_space(theme::SPACE_1);
         if widgets::compact_button(ui, "Clean up unused library mods").clicked() {
@@ -741,7 +741,7 @@ fn missing_words(folders: &mod_view::Folders, mods: bool) -> Option<&'static str
         return None;
     }
     if mods {
-        Some("kjk cannot find this folder, so the mods in your profiles miss their files. If the folder is on another disk, connect the disk.")
+        Some("kjk cannot find this folder, so the mods in your profiles are missing their files. If the folder is on another disk, connect the disk.")
     } else if folders.library != folders.default_library {
         Some("kjk cannot find this folder. If the folder is on another disk, connect the disk.")
     } else {
@@ -849,7 +849,7 @@ mod tests {
 
     #[test]
     fn the_page_says_when_the_library_folder_is_missing() {
-        let mods = "kjk cannot find this folder, so the mods in your profiles miss their files. If the folder is on another disk, connect the disk.";
+        let mods = "kjk cannot find this folder, so the mods in your profiles are missing their files. If the folder is on another disk, connect the disk.";
         let folder =
             "kjk cannot find this folder. If the folder is on another disk, connect the disk.";
         for (library, exists, has_mods, expected) in [

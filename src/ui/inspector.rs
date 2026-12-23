@@ -47,7 +47,7 @@ pub(super) enum InspectorTab {
     Overview,
     Options,
     Conflicts,
-    Details,
+    Info,
 }
 
 impl InspectorTab {
@@ -56,10 +56,13 @@ impl InspectorTab {
             InspectorTab::Overview => "Overview",
             InspectorTab::Options => "Options",
             InspectorTab::Conflicts => "Conflicts",
-            InspectorTab::Details => "Details",
+            InspectorTab::Info => "Info",
         }
     }
 }
+
+/// The button that makes kjk use this mod's copy of a file.
+const USE_FILE: &str = "Use this mod's file";
 
 /// How many file names a conflict card lists before "And N more.".
 const FILES_SHOWN_IN_CARD: usize = 8;
@@ -93,8 +96,24 @@ pub(super) fn kind_words(row: &ModRow, mine: bool) -> &'static str {
         "tsl_patch" => "Patcher",
         "kjkmod" => "kjk mod",
         "workshop" => "Workshop",
+        // A mod with a mod.toml can also be a folder.
+        _ if row.title_from.as_deref() == Some("mod_toml") => "kjk mod",
         _ => "Plain files",
     }
+}
+
+/// What the mod needs: whether kjk finds the game, then the mod's problems.
+fn needs(layout: &Layout, row: &ModRow) -> Vec<String> {
+    let game = game_name(&layout.listing.game);
+    let folder = if layout.listing.health.cant_start() {
+        format!("kjk cannot find the {game} folder.")
+    } else {
+        format!("{game} is installed.")
+    };
+    let problems = (layout.issues_of(&row.name)).filter(|issue| issue.is_problem());
+    std::iter::once(folder)
+        .chain(problems.map(|issue| sentence_of(issue.title())))
+        .collect()
 }
 
 /// The history lines that touched the mod `name`.
@@ -204,7 +223,7 @@ impl Ready {
         let focus = (selected.focus()).or_else(|| layout.first_of(selected.names()));
         let row = focus.and_then(|name| layout.row(name).cloned());
         let Some(row) = row else {
-            if side_header(ui, "Details", "", back) {
+            if side_header(ui, "Mod details", "", back) {
                 self.close_side();
             }
             pad(ui, |ui| {
@@ -247,7 +266,7 @@ impl Ready {
         if options.len() >= 2 {
             tabs.push(InspectorTab::Options);
         }
-        tabs.extend([InspectorTab::Conflicts, InspectorTab::Details]);
+        tabs.extend([InspectorTab::Conflicts, InspectorTab::Info]);
         let open = if tabs.contains(&self.mods.tab) {
             self.mods.tab
         } else {
@@ -287,7 +306,7 @@ impl Ready {
                     }
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
                     InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
-                    InspectorTab::Details => self.details(ui, &row, entry),
+                    InspectorTab::Info => self.info(ui, &row, entry),
                 });
             });
         for act in acts {
@@ -317,7 +336,7 @@ impl Ready {
         })
     }
 
-    fn details(&self, ui: &mut egui::Ui, row: &ModRow, entry: Option<&LibraryEntry>) {
+    fn info(&self, ui: &mut egui::Ui, row: &ModRow, entry: Option<&LibraryEntry>) {
         let files = match entry {
             Some(entry) => format!(
                 "{} in all. kjk keeps them in the library.",
@@ -423,14 +442,11 @@ fn overview(
         let size = crate::size::size(entry.bytes);
         fact(ui, "Size", &[format!("{files}, {size}")]);
     }
-    let mut needs = vec![format!("{} is installed.", game_name(&layout.listing.game))];
-    let problems = (layout.issues_of(&row.name)).filter(|issue| issue.is_problem());
-    needs.extend(problems.map(|issue| sentence_of(issue.title())));
-    fact(ui, "Needs", &needs);
+    fact(ui, "Needs", &needs(layout, row));
     let unknown = "kjk does not know where this mod came from.";
     let source = match entry.map(LibraryEntry::source) {
         Some(Some(source)) => quoted(source),
-        None if layout.is_mine(row) => "This is one of your mods in My mods.".into(),
+        None if layout.is_mine(row) => "My mods".into(),
         _ => unknown.into(),
     };
     fact_with(ui, "Source", &[source], |ui| {
@@ -454,7 +470,7 @@ fn overview(
             acts.push(Act::Remove);
         }
         if let Some(folder) = places.studio {
-            let open = |ui: &mut egui::Ui| widgets::compact_button(ui, studio::OPEN_STUDIO);
+            let open = |ui: &mut egui::Ui| widgets::compact_button(ui, studio::OPEN_IN_STUDIO);
             if studio::unless(ui, places.cannot_studio, open).clicked() {
                 acts.push(Act::OpenStudio(folder));
             }
@@ -591,7 +607,7 @@ fn conflict_card(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_1);
         if let Some(file) = prefer {
-            if widgets::compact_button(ui, "Use this mod's file").clicked() {
+            if widgets::compact_button(ui, USE_FILE).clicked() {
                 acts.push(Act::Prefer(file.to_string()));
             }
         }
@@ -617,7 +633,7 @@ fn file_line(ui: &mut egui::Ui, file: &str, can_prefer: bool) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if can_prefer {
-                pressed = widgets::text_button(ui, "Use mine")
+                pressed = widgets::text_button(ui, USE_FILE)
                     .tip("kjk uses this mod's copy of the file.")
                     .clicked();
             }
@@ -792,4 +808,60 @@ pub(super) fn radio(
     widgets::name_choice(&response, on, name);
     ui.add_space(theme::SPACE_1);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mod_list::Filter;
+    use crate::service::view::{Health, Listing};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_folder_with_a_mod_toml_is_a_kjk_mod() {
+        for (kind, title_from, mine, words) in [
+            ("mod_folder", Some("mod_toml"), false, "kjk mod"),
+            ("mod_folder", Some("file_name"), false, "Plain files"),
+            // An older kjk does not say where the title is from.
+            ("mod_folder", None, false, "Plain files"),
+            ("mod_folder", Some("mod_toml"), true, "My mod"),
+            ("kjkmod", Some("mod_toml"), false, "kjk mod"),
+            ("tsl_patch", Some("file_name"), false, "Patcher"),
+            ("workshop", Some("file_name"), false, "Workshop"),
+        ] {
+            let row = ModRow {
+                kind: kind.into(),
+                title_from: title_from.map(String::from),
+                ..ModRow::default()
+            };
+            assert_eq!(kind_words(&row, mine), words, "{kind} {title_from:?}");
+        }
+    }
+
+    #[test]
+    fn needs_says_when_kjk_cannot_find_the_game() {
+        for (game, state, words) in [
+            ("k1", "ready", "KOTOR is installed."),
+            ("k1", "cant_start", "kjk cannot find the KOTOR folder."),
+            ("tsl", "cant_start", "kjk cannot find the KOTOR II folder."),
+        ] {
+            let listing = Listing {
+                game: game.into(),
+                health: Health {
+                    state: state.into(),
+                    ..Health::default()
+                },
+                mods: vec![ModRow::default()],
+                ..Listing::default()
+            };
+            let layout = Layout::new(
+                Arc::new(listing),
+                &Filter::default(),
+                &BTreeSet::new(),
+                Default::default(),
+            );
+            assert_eq!(needs(&layout, &layout.listing.mods[0]), [words]);
+        }
+    }
 }

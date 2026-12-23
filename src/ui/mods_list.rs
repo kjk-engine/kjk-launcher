@@ -627,7 +627,7 @@ impl Ready {
             )
         } else {
             format!(
-                "Choose the {} folder in Setup to manage its mods.",
+                "Choose the {} folder in Settings → Games to manage its mods.",
                 game.name()
             )
         };
@@ -939,9 +939,7 @@ impl Ready {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_3;
                 ui.add_enabled_ui(false, |ui| widgets::text_button(ui, "Sort"))
                     .response
-                    .tip_disabled(
-                        "Sort waits for kjk's load order rules, which come in a later version.",
-                    );
+                    .tip_disabled("Automatic sorting is not available in this version of kjk yet.");
                 if frame.filtering {
                     clear = widgets::text_button(ui, "Clear filter").clicked();
                     let note = format!(
@@ -1762,10 +1760,10 @@ impl Ready {
             MenuAction::Pin(!pinned),
         );
         menu_line(ui);
-        item(ui, "Details".into(), MenuAction::Details);
+        item(ui, "Show details".into(), MenuAction::Details);
         if let Some((folder, title)) = studio {
             let action = MenuAction::OpenStudio(folder, title.to_string());
-            item(ui, studio::OPEN_STUDIO.into(), action);
+            item(ui, studio::OPEN_IN_STUDIO.into(), action);
         }
         if let Some((folder, title)) = folder {
             let action = MenuAction::OpenFolder(folder, title.to_string());

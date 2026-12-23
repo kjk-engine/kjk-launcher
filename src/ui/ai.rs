@@ -5,7 +5,7 @@ use super::*;
 use crate::service::view::Mode;
 
 /// What Off and Pause AI do. kjk refuses everything else then.
-const ONLY_READS: &str = "With Off, and while AI is paused, an AI can only read your mods. It cannot change, make, build, try or pack a mod, and it cannot make pictures of one.";
+const ONLY_READS: &str = "With Off, and while AI is paused, an AI can only read and check your mods. It cannot change, make, build, try or pack a mod, or make pictures of one.";
 
 /// The switch is in the window of kjk Studio, so the launcher only names it.
 const IN_STUDIO: &str = "An AI with access can also work in kjk Studio, but only while the switch \"AI access\" in kjk Studio is on.";
@@ -55,7 +55,7 @@ impl Ready {
         if access.is_none() {
             widgets::muted(
                 ui,
-                "These settings need the mod service. The Mods tab says why it is not running.",
+                "These settings need kjk's mod manager. Open Mods to see why it is not available.",
             );
         }
         if let Some(mode) = mode {

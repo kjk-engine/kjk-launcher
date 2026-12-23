@@ -106,7 +106,7 @@ fn one_way_to_start_a_game_stops_the_others() {
 /// ends, which can happen while the player holds the button of the mouse.
 #[test]
 fn a_click_on_play_counts_when_the_words_beside_it_change() {
-    const WARNINGS: &str = "1 warning · 1 paused";
+    const WARNINGS: &str = "1 warning · 1 mod paused";
     let mut window = Window::with_games("games-pill", "ok");
     window.ready().config.keep_open_after_play = true;
     let play = window.starts(Tab::Play, "Play")[0].0;

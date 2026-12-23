@@ -412,7 +412,14 @@ impl Ready {
             let place = egui::Align2::LEFT_CENTER.align_size_within_rect(size, head);
             let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place));
             let words = &mut sheet.search;
-            widgets::search_field(ui, search_id(), size.x, "Search fields", words, false);
+            widgets::search_field(
+                ui,
+                search_id(),
+                size.x,
+                "Search records or fields",
+                words,
+                false,
+            );
         }
         let shown = choices.found(&sheet.search);
         for (side, cell) in cells(head).into_iter().enumerate() {
@@ -442,7 +449,7 @@ impl Ready {
         let list = |ui: &mut egui::Ui| {
             if shown.is_empty() {
                 ui.add_space(theme::SPACE_3);
-                widgets::muted(ui, "No field has these words in its name.");
+                widgets::muted(ui, "No record or field matches these words.");
                 return;
             }
             let rows = Rows::new(ui, choices, names);

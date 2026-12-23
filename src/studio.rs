@@ -130,7 +130,7 @@ impl<'a> Offer<'a> {
             return Offer::None(match known {
                 Known::Asking => format!("The launcher is looking for {NAME} on GitHub."),
                 Known::Offline => format!(
-                    "The launcher cannot reach GitHub, so it cannot look for the {NAME} of {name}."
+                    "The launcher cannot reach GitHub, so it cannot look for {NAME} for {name}."
                 ),
                 Known::Listed => format!(
                     "GitHub does not list {name}, so the launcher cannot install {NAME} for it."
@@ -146,9 +146,12 @@ impl<'a> Offer<'a> {
             let date = other.published_at.as_deref();
             has_studio(other) && compare(&other.tag_name, date, tag, published) == Ordering::Greater
         });
-        let mut words = format!("{name} has no {NAME} for this computer.");
+        let mut words = format!("{NAME} is not available for {name} on this computer.");
         if let Some(newest) = github::newest(&newer) {
-            words.push_str(&format!(" {} has one.", title(&newest.tag_name)));
+            words.push_str(&format!(
+                " It is available for {}.",
+                title(&newest.tag_name)
+            ));
         }
         Offer::None(words)
     }
@@ -219,7 +222,7 @@ pub fn remove(version: &Installed) -> Result<(), String> {
 fn not_open(version: &Installed) -> Result<(), String> {
     if Programs::now().any_in(&folder(version)) {
         return Err(format!(
-            "The {NAME} of {} is open. Close it and the game that it started, then try again.",
+            "{NAME} for {} is open. Close it and any game that it started, then try again.",
             title(&version.tag)
         ));
     }
@@ -656,7 +659,7 @@ pub(crate) mod tests {
         let older = with_studio(sums(release("v0.26.9", "2027-02-01T10:00:00Z", false)));
         let newer = with_studio(sums(release("v0.28.0", "2027-02-10T10:00:00Z", false)));
         let next = with_studio(sums(release("v0.29.0-rc.1", "2027-03-01T10:00:00Z", true)));
-        let none = "kjk 0.27.0 has no kjk Studio for this computer.";
+        let none = "kjk Studio is not available for kjk 0.27.0 on this computer.";
         let listed = Known::Listed;
         for (version, list, prereleases, known, expected) in [
             (&version, vec![full.clone()], false, listed, None),
@@ -669,14 +672,14 @@ pub(crate) mod tests {
                 vec![next.clone(), newer.clone(), plain.clone()],
                 false,
                 listed,
-                Some(format!("{none} kjk 0.28.0 has one.")),
+                Some(format!("{none} It is available for kjk 0.28.0.")),
             ),
             (
                 &version,
                 vec![next, newer.clone(), plain],
                 true,
                 listed,
-                Some(format!("{none} kjk 0.29.0-rc.1 has one.")),
+                Some(format!("{none} It is available for kjk 0.29.0-rc.1.")),
             ),
             (
                 &version,
@@ -690,7 +693,7 @@ pub(crate) mod tests {
                 vec![],
                 false,
                 Known::Offline,
-                Some("The launcher cannot reach GitHub, so it cannot look for the kjk Studio of kjk 0.27.0.".into()),
+                Some("The launcher cannot reach GitHub, so it cannot look for kjk Studio for kjk 0.27.0.".into()),
             ),
             (
                 &version,
@@ -739,7 +742,7 @@ pub(crate) mod tests {
             unpacked(new)
         });
         let mut running = running.unwrap();
-        let open = "The kjk Studio of kjk 0.27.0 is open.";
+        let open = "kjk Studio for kjk 0.27.0 is open.";
         let again = install(&version, &release, &paths.downloads, &Progress::default());
         for refused in [remove(&version), again, during] {
             let refused = refused.unwrap_err();

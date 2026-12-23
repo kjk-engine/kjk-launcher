@@ -201,7 +201,7 @@ impl Ready {
                         widgets::wrapped_mono(ui, &program.display().to_string(), color);
                         if gone {
                             ui.label(widgets::text(
-                                "There is no program at this path any more.",
+                                "There is no program at this path.",
                                 Text::Body,
                                 theme::ERROR,
                             ));

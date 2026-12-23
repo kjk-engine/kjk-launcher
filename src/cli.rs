@@ -31,8 +31,8 @@ kjk-launcher-cli <command>
   lighting download <k1|tsl>  download and install the new lighting for a game
   lighting remove <k1|tsl>    remove the new lighting of a game
   studio              the installed versions that have kjk Studio, the 3D editor
-  studio install [tag]  install the kjk Studio of a version (the current one by default)
-  studio remove [tag]   remove the kjk Studio of a version
+  studio install [tag]  install kjk Studio for a version (the current one by default)
+  studio remove [tag]   remove kjk Studio for a version
 ";
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
@@ -444,7 +444,7 @@ fn studio(
             let version = version()?;
             if let Some(found) = studio::find(&version) {
                 println!(
-                    "The kjk Studio of {} is already installed in {}.",
+                    "kjk Studio for {} is already installed in {}.",
                     version.tag,
                     found.program.display()
                 );
@@ -464,13 +464,13 @@ fn studio(
                 studio::install(&version, &release, &downloads, progress)
             })
             .map_err(|e| format!("kjk Studio was not installed. {e}"))?;
-            println!("The kjk Studio of {tag} is installed.");
+            println!("kjk Studio for {tag} is installed.");
             Ok(())
         }
         Some("remove") => {
             let version = version()?;
             studio::remove(&version)?;
-            println!("The kjk Studio of {} is removed.", version.tag);
+            println!("kjk Studio for {} is removed.", version.tag);
             Ok(())
         }
         Some(other) => Err(format!("studio {other}? Use install or remove.")),

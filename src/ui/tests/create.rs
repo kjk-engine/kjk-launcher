@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 /// How the launcher asks for the player's own mods.
 const ASK: &str = r#""op":"my_mods""#;
 
+/// The items that add a mod to the active profile of its game.
+const ADD_TO_DEFAULT: &str = r#"Add to "Default""#;
+const ADD_TO_RESTORED: &str = r#"Add to "Restored and fixed""#;
+
 /// A mod as kjk lists it: its ID, its name, its game and the profiles that have
 /// it. The launcher does not say who made it.
 pub(super) fn mine(id: &str, name: &str, game: &str, used_by: &[&str]) -> Value {
@@ -246,8 +250,12 @@ fn the_top_bar_has_four_tabs_in_order_that_fit_the_smallest_window() {
 #[test]
 fn create_shows_the_states_of_the_service_in_the_words_of_mods() {
     let cases = [
-        ("old", "The mod manager needs a newer kjk", "Show versions"),
-        ("newer", "The launcher needs an update", "Show versions"),
+        (
+            "old",
+            "The mod manager needs a newer kjk",
+            "Show all versions",
+        ),
+        ("newer", "The launcher needs an update", "Show all versions"),
         ("crash", "The mod service stopped.", "Restart mod service"),
         ("refuse", "The mod service refused the launcher", ""),
         ("ok", "My mods", ""),
@@ -288,7 +296,7 @@ fn mods_knows_the_own_mods_of_the_player_from_the_list_of_my_mods() {
         window.shows_own_mods();
         window.click(name);
         assert_eq!(window.shows("My mod"), own, "{mode}, {listed}");
-        let says = window.shows("This is one of your mods in My mods.");
+        let says = window.words().iter().any(|words| words == "My mods");
         assert_eq!(says, own, "{mode}, {listed}");
         window.ready().set_inspector(false);
         window.ready().mods.filter.only = Some(crate::mod_list::Only::Mine);
@@ -301,7 +309,7 @@ fn mods_knows_the_own_mods_of_the_player_from_the_list_of_my_mods() {
 fn a_kjk_that_cannot_list_my_mods_has_mods_but_not_create() {
     let mut window = Window::create("create-m4", "m4");
     window.wait_for("Create needs a newer kjk");
-    assert!(window.shows("Create needs kjk 0.26.0 or newer. You selected"));
+    assert!(window.shows("cannot make mods. Create needs a newer version of kjk."));
     assert!(!window.shows("My mods"));
     window.add_release("v0.99.0");
     assert!(
@@ -309,7 +317,7 @@ fn a_kjk_that_cannot_list_my_mods_has_mods_but_not_create() {
         "{:#?}",
         window.words()
     );
-    window.click("Show versions");
+    window.click("Show all versions");
     assert!(window.ready().tab == Tab::Settings);
     window.ready().open_tab(Tab::Mods);
     window.wait_for("Game setup");
@@ -323,8 +331,11 @@ fn a_row_names_the_game_and_the_profiles_and_not_who_made_the_mod() {
     let window = Window::my_mods("row-words", mods);
     let cannot = format!("kjk cannot read this mod. {REASON}");
     for (name, about) in [
-        ("Red Saber", "KOTOR · In Restored and fixed and Default"),
-        ("Old Cantina", "KOTOR · In Default"),
+        (
+            "Red Saber",
+            r#"KOTOR · In "Restored and fixed" and "Default""#,
+        ),
+        ("Old Cantina", r#"KOTOR · In "Default""#),
         ("Faster Force", "KOTOR II · In no profile"),
         ("Duel Hall", "Jedi Academy · In no profile"),
         ("broken-one", &cannot),
@@ -340,7 +351,7 @@ fn the_pointer_shows_every_profile_and_why_kjk_cannot_read_a_mod() {
     mods[0]["used_by"] = json!(["restored", "default-k1"]);
     let mut window = Window::my_mods("row-hover", mods);
     for (name, more) in [
-        ("Red Saber", "In Restored and fixed and Default"),
+        ("Red Saber", r#"In "Restored and fixed" and "Default""#),
         ("broken-one", REASON),
     ] {
         let there = |window: &Window| window.words().iter().any(|words| words == more);
@@ -398,12 +409,9 @@ fn the_menu_of_a_row_fits_the_place_of_the_mod() {
     // The items of a menu follow the reason why kjk cannot read a mod.
     for (name, items) in [
         ("Red Saber", &["Try", "Open folder", "Show in Mods"][..]),
-        (
-            "Old Cantina",
-            &["Try", "Open folder", "Add to Restored and fixed"],
-        ),
+        ("Old Cantina", &["Try", "Open folder", ADD_TO_RESTORED]),
         // kjk cannot find KOTOR II here.
-        ("Faster Force", &["Open folder", "Add to Default"]),
+        ("Faster Force", &["Open folder", ADD_TO_DEFAULT]),
         ("Duel Hall", &["Open folder"]),
         ("broken-one", &["Open folder"]),
     ] {
@@ -580,7 +588,7 @@ fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
 fn add_to_adds_the_folder_and_offers_undo() {
     let mut window = Window::my_mods("add-to", every_kind());
     let folder = window.folder("rules-one").display().to_string();
-    window.pick("Faster Force", "Add to Default");
+    window.pick("Faster Force", ADD_TO_DEFAULT);
     window.wait_for("Added \"Faster Force\" to \"Default\".");
     let log = window.log();
     let line = log.lines().find(|line| line.contains(r#""cmd":"add""#));
@@ -601,7 +609,7 @@ fn add_to_adds_the_folder_and_offers_undo() {
 fn undo_waits_for_the_history_and_asks_about_a_locked_profile() {
     let mut window = Window::create_with("undo-early", "locked", every_kind());
     window.wait_for("Old Cantina");
-    window.pick("Old Cantina", "Add to Restored and fixed");
+    window.pick("Old Cantina", ADD_TO_RESTORED);
     window.wait_for("Change it");
     // The history with the change comes later than the answer to the add.
     window.hold_back(Some(ADD));
@@ -633,7 +641,7 @@ fn undo_waits_for_the_history_and_asks_about_a_locked_profile() {
 fn a_second_mod_waits_until_kjk_added_the_first_one() {
     let mut window = Window::my_mods("add-two", every_kind());
     window.hold_back(Some(ADD));
-    window.pick("Old Cantina", "Add to Restored and fixed");
+    window.pick("Old Cantina", ADD_TO_RESTORED);
     window.right_click("Faster Force");
     assert_eq!(window.menu_items(), ["Open folder"]);
     window.key(egui::Key::Escape);
@@ -648,7 +656,7 @@ fn a_second_mod_waits_until_kjk_added_the_first_one() {
     window.hold_back(None);
     window.wait_for("Added \"Old Cantina\" to \"Restored and fixed\".");
     assert_eq!(window.log().matches(ADD).count(), 1);
-    window.pick("Faster Force", "Add to Default");
+    window.pick("Faster Force", ADD_TO_DEFAULT);
     window.wait_for("Added \"Faster Force\" to \"Default\".");
 }
 
@@ -656,7 +664,7 @@ fn a_second_mod_waits_until_kjk_added_the_first_one() {
 fn add_to_a_locked_profile_asks_first() {
     let mut window = Window::create_with("add-locked", "locked", every_kind());
     window.wait_for("Old Cantina");
-    window.pick("Old Cantina", "Add to Restored and fixed");
+    window.pick("Old Cantina", ADD_TO_RESTORED);
     window.wait_for("Change it");
     window.never_sent(r#""cmd":"add""#);
     window.click("Change it");
@@ -667,7 +675,7 @@ fn add_to_a_locked_profile_asks_first() {
 fn a_refused_add_says_why() {
     let mut window = Window::create_with("add-refused", "conflict", every_kind());
     window.wait_for("Old Cantina");
-    window.pick("Old Cantina", "Add to Restored and fixed");
+    window.pick("Old Cantina", ADD_TO_RESTORED);
     window.wait_for("Another program changed the mods first");
     assert!(!window.shows("Undo"), "{:#?}", window.words());
 }
@@ -690,7 +698,7 @@ fn every_open_folder_opens_the_right_folder() {
     // The launcher does not make the folder of a deleted mod again.
     fs::remove_dir(&folder).unwrap();
     window.pick("broken-one", "Open folder");
-    window.wait_for("The folder of \"broken-one\" is not there any more.");
+    window.wait_for("The launcher cannot find the folder of \"broken-one\".");
     assert_eq!(opened(&folder), 1);
 }
 
@@ -720,7 +728,7 @@ fn the_launcher_asks_for_the_mods_when_they_can_have_changed() {
         }),
         ("a change of the profile", |window| {
             let before = window.ready().service.view().rev;
-            window.pick("Faster Force", "Add to Default");
+            window.pick("Faster Force", ADD_TO_DEFAULT);
             window.wait_until("the change", |window| {
                 window.ready().service.view().rev > before
             });

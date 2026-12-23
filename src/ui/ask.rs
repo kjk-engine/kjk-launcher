@@ -251,13 +251,13 @@ impl Ready {
             return;
         }
         let place = if here {
-            "This change is also in another profile than the one that you see."
+            "This change also affects another profile."
         } else {
-            "This change is in another profile than the one that you see."
+            "This change affects another profile, not the one that you are looking at."
         };
         let effect = match cmd {
-            "undo" => "Undo takes it back there:",
-            _ => "Redo applies it again there:",
+            "undo" => "If you continue, kjk undoes this change:",
+            _ => "If you continue, kjk redoes this change:",
         };
         self.mods.undo_ask = Some(UndoAsk {
             title: title.into(),
@@ -315,7 +315,7 @@ impl Ready {
             return;
         }
         let intro = format!(
-            "kjk puts the profiles of both games back as they were at revision {}. That also takes back {} that you may not expect:",
+            "kjk restores the profiles of both games to revision {}. That also undoes {} that you may not expect:",
             plan.to,
             count(plan.others.len(), "change")
         );

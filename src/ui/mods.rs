@@ -423,7 +423,7 @@ impl Ready {
         } else if cant_start {
             "kjk cannot find the game files for this game.".to_string()
         } else if blocked {
-            "Choose the missing game folder on Play first.".to_string()
+            "Choose the missing game folder in Settings → Games first.".to_string()
         } else if self.current().is_none() {
             "Install kjk first.".to_string()
         } else if self.service.has("play_game") {
@@ -521,10 +521,14 @@ impl Ready {
         };
         let shown = quoted(view.profile_name(slug).unwrap_or(slug));
         let plays = match view.game(game.key()).filter(|line| line.active.is_some()) {
-            Some(line) => format!("uses {}", quoted(line.profile_words())),
-            None => "has no active profile".to_string(),
+            Some(line) => format!(
+                "The active profile for {} is {}.",
+                game.name(),
+                quoted(line.profile_words())
+            ),
+            None => format!("{} has no active profile.", game.name()),
         };
-        let words = format!("You see the profile {shown}. {} {plays}.", game.name());
+        let words = format!("You are looking at the profile {shown}. {plays}");
         let back = view.active(game.key()).is_some();
         let slug = slug.clone();
         let (mut use_it, mut leave) = (false, false);
@@ -538,9 +542,9 @@ impl Ready {
                         ui.add(egui::Label::new(label).truncate());
                     });
                     widgets::at_end(ui, egui::Align::Center, |ui| {
-                        leave = back && widgets::text_button(ui, "Show the active one").clicked();
+                        leave = back && widgets::text_button(ui, "Show active profile").clicked();
                         ui.add_space(theme::SPACE_2);
-                        use_it = widgets::text_button(ui, "Make it active").clicked();
+                        use_it = widgets::text_button(ui, "Set as active").clicked();
                     });
                 });
             });
@@ -742,7 +746,7 @@ impl Ready {
                     let label = format!("Switch to {}", release_menu::title(&release.tag_name));
                     switch = widgets::secondary_button(ui, &label).clicked();
                 }
-                versions = widgets::secondary_button(ui, "Show versions").clicked();
+                versions = widgets::secondary_button(ui, "Show all versions").clicked();
             });
         });
         if let Some(release) = newest.filter(|_| switch) {
@@ -918,7 +922,10 @@ impl Ready {
         widgets::section_label(ui, "Mods");
         ui.add_space(theme::SPACE_2);
         if installed.is_empty() {
-            widgets::muted(ui, "Choose a game folder in Setup to manage its mods.");
+            widgets::muted(
+                ui,
+                "Choose a game folder in Settings → Games to manage its mods.",
+            );
             return true;
         }
         // The lines touch, as rows of a list do.
@@ -1049,7 +1056,7 @@ fn game_args(args: &[String], game: Option<Game>) -> Vec<String> {
 
 /// The profile menu: the game's profiles with their mod counts, then what the
 /// player can do with the profile that Mods shows, which is in `shown`. That
-/// one has the check mark, and the active one has the words `In use`. The
+/// one has the check mark, and the active one has the word `Active`. The
 /// items for one profile are disabled when Mods shows none, or one that kjk
 /// cannot read.
 fn profile_menu(
@@ -1063,7 +1070,7 @@ fn profile_menu(
     for profile in profiles {
         let mut about = profile.mods.to_string();
         if profile.active {
-            about.push_str(" · In use");
+            about.push_str(" · Active");
         }
         let checked = shown.active.as_ref() == Some(&profile.slug);
         if menu_item(ui, &profile.name, &about, checked, true).clicked() {
@@ -1085,10 +1092,10 @@ fn profile_menu(
         _ => None,
     };
     let mut items = vec![
-        ("History", ProfileAction::History, needs_one),
-        ("New profile", ProfileAction::New, None),
-        ("Copy profile", ProfileAction::Copy, needs_one),
-        ("Rename profile", ProfileAction::Rename, needs_one),
+        ("Profile history", ProfileAction::History, needs_one),
+        ("New profile…", ProfileAction::New, None),
+        ("Copy profile…", ProfileAction::Copy, needs_one),
+        ("Rename profile…", ProfileAction::Rename, needs_one),
     ];
     if can_export_import {
         items.push(("Export profile…", ProfileAction::Export, needs_one));

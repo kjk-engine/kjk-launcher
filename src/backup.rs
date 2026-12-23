@@ -55,7 +55,7 @@ pub fn create(paths: &Paths, label: &str) -> Result<Option<PathBuf>, String> {
     })();
     if let Err(e) = written {
         let _ = fs::remove_file(&part);
-        return Err(format!("could not back up the saves: {e}"));
+        return Err(format!("The launcher could not back up the saves: {e}."));
     }
     fs::rename(&part, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(Some(out))
@@ -124,7 +124,7 @@ pub fn describe(name: &str) -> (String, String) {
         return (name.to_string(), String::new());
     };
     let why = match label {
-        "manual" => "Made by hand".to_string(),
+        "manual" => "Manual backup".to_string(),
         "before-restore" => "Before a restore".to_string(),
         other => match other.strip_prefix("before-") {
             Some(tag) => format!("Before {}", crate::versions::number(tag)),
@@ -149,7 +149,7 @@ pub fn restore(paths: &Paths, backup: &Path) -> Result<Option<PathBuf>, String> 
     }
     let saves = paths
         .saves()
-        .ok_or("could not tell where kjk's saves are")?;
+        .ok_or("The launcher cannot find the folder with kjk's saves.")?;
     let file = File::open(backup).map_err(|e| format!("{}: {e}", backup.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", backup.display()))?;
 
@@ -192,7 +192,7 @@ pub fn restore(paths: &Paths, backup: &Path) -> Result<Option<PathBuf>, String> 
         if saves.exists() {
             let old = saves.with_file_name(format!("{}.old-{}", file_name(&saves), stamp()));
             fs::rename(&saves, &old)
-                .map_err(|e| format!("could not move the present saves aside: {e}"))?;
+                .map_err(|e| format!("The launcher could not move your current saves: {e}."))?;
             let _ = fs::remove_dir_all(&old);
         }
         fs::rename(&staging, &saves).map_err(|e| format!("{}: {e}", saves.display()))?;
@@ -226,7 +226,7 @@ mod tests {
             (
                 "2026-11-02_08-00-00_manual.zip",
                 "2 November 2026, 08:00",
-                "Made by hand",
+                "Manual backup",
             ),
             (
                 "2026-11-02_08-00-00_before-restore.zip",

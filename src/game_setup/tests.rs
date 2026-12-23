@@ -143,17 +143,22 @@ fn the_jedi_academy_row_names_the_combat_mode() {
             AcademyState::On,
             Some("kjk.kotor.classic_rtwp"),
             on,
-            "Classic",
+            "Classic combat",
         ),
         (AcademyState::On, Some("x"), on, "x"),
         (AcademyState::On, Some("gone"), on, "Other combat mode"),
         (
             AcademyState::Off,
             Some("ja"),
-            "Classic KOTOR combat is active.",
-            "Classic",
+            "Classic combat is active.",
+            "Classic combat",
         ),
-        (AcademyState::Missing, None, "Not installed", "Classic"),
+        (
+            AcademyState::Missing,
+            None,
+            "Not installed",
+            "Classic combat",
+        ),
     ];
     for (state, mode, line, tag) in cases {
         let mut list = tsl();

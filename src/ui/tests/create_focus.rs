@@ -334,7 +334,7 @@ fn only_a_mod_that_create_lists_has_the_link_to_it() {
     ] {
         let mut window = inspected(&format!("link-{mode}"), mode);
         assert_eq!(
-            window.shows("This is one of your mods in My mods."),
+            window.words().iter().any(|words| words == "My mods"),
             own,
             "{mode}"
         );

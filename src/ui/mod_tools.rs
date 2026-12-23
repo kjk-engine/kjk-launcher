@@ -67,7 +67,10 @@ impl Ready {
         } else if self.job.is_some() {
             Some(WAIT.into())
         } else if self.game_there(game) == Some(false) {
-            Some(format!("Choose the {} folder on Play first.", game.name()))
+            Some(format!(
+                "Choose the {} folder in Settings → Games first.",
+                game.name()
+            ))
         } else {
             None
         }
@@ -75,7 +78,7 @@ impl Ready {
 }
 
 /// Why nothing starts while the launcher changes files.
-pub(super) const WAIT: &str = "Wait until the launcher finished its work.";
+pub(super) const WAIT: &str = "Wait until the launcher finishes its current task.";
 
 /// Why the buttons of a folder that kjk cannot read do not work.
 const UNREADABLE: &str = "kjk cannot read this mod.";

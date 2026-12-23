@@ -324,7 +324,7 @@ impl Ready {
                     "kjk deletes the files of {which} from the library. That frees {}.",
                     size(entry.bytes)
                 ),
-                "No profile uses this mod now. An older revision of a profile that used it cannot load it after the delete.".into(),
+                "No profile uses this mod now. Older revisions of profiles that used it will not be able to load it after you delete it.".into(),
                 "Undo cannot bring deleted files back.".into(),
             ];
             for line in words {
@@ -349,7 +349,7 @@ impl Ready {
     fn history_pane(&mut self, ui: &mut egui::Ui, layout: &Layout) {
         let listing = &layout.listing;
         let mut back = false;
-        pane_header(ui, "History", &listing.name, &mut back, |_| {});
+        pane_header(ui, "Profile history", &listing.name, &mut back, |_| {});
         if back {
             self.close_pane();
             return;
@@ -363,7 +363,7 @@ impl Ready {
         let scroll = self.pending_scroll_delta;
         pad_to(ui, 0.0, |ui| {
             if lines.is_empty() {
-                widgets::muted(ui, "Nobody changed this profile yet.");
+                widgets::muted(ui, "No changes to this profile yet.");
                 return;
             }
             table_rows(ui, "history", lines.len(), scroll, |ui, at| {
@@ -388,7 +388,7 @@ impl Ready {
                             .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, "Restore"))
                             .inner
                             .tip(format!(
-                                "Puts the profiles of both games back as they were at revision {}. Undo takes the restore back.",
+                                "Restores the profiles of both games to revision {}. You can undo the restore.",
                                 line.rev
                             ));
                         if button.clicked() {
@@ -439,7 +439,7 @@ fn no_rows(total: usize, unused: bool, search: &str) -> &'static str {
     match (total, search.trim().is_empty()) {
         (0, _) => "The library is empty. Mods that you add are kept here.",
         (_, true) if unused => "Every mod in the library is in a profile.",
-        (_, true) => "The library shows no mod.",
+        (_, true) => "No mod in the library matches this filter.",
         (_, false) if unused => "No unused mod in the library matches the search.",
         (_, false) => "No mod in the library matches the search.",
     }

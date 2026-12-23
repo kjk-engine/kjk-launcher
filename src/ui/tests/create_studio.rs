@@ -1,9 +1,11 @@
-//! kjk Studio outside of Settings: its panel on Create, `Open Studio` on
-//! a mod, on Mods and on Play, and what the launcher says when kjk Studio does
-//! not open. The kjk Studio of these tests is a script without a window.
+//! kjk Studio outside of Settings: its panel on Create, `Open in kjk Studio`
+//! on a mod, `Open kjk Studio` on Play, and what the launcher says when kjk
+//! Studio does not open. The kjk Studio of these tests is a script without a
+//! window.
 
 use super::controller::Opens;
-use super::create::mine;
+use super::create::{every_kind, mine};
+use super::turned_text::painted;
 use super::*;
 use crate::launch::tests::OPENED;
 use crate::studio::tests::{served, Wrong};
@@ -12,8 +14,10 @@ use egui_kittest::kittest::{self, AccessKitNode};
 use serde_json::{json, Value};
 
 const TAG: &str = "v0.27.0";
-const OPEN: &str = "Open Studio";
-const INSTALL: &str = "Install Studio";
+const OPEN: &str = "Open kjk Studio";
+/// The same for one mod, on its row and in its menu.
+const OPEN_IN: &str = "Open in kjk Studio";
+const INSTALL: &str = "Install kjk Studio";
 const WHAT: &str = "Edit areas, conversations and quests.";
 const OPENING: &str = "Opening in kjk Studio";
 const QUESTION: &str = "kjk Studio opens this mod.";
@@ -129,6 +133,32 @@ impl Window {
     }
 }
 
+/// A long name takes the room of the line after it, and the buttons of kjk
+/// Studio take some of it at the other end.
+#[test]
+fn a_small_window_shows_the_whole_line_of_a_mod_that_kjk_cannot_read() {
+    let mut mods = every_kind();
+    let long = "A mod with a name that is far too long for its row";
+    mods[0] = mine("saber-one", long, K1, &["restored"]);
+    mods[0]["studio"] = json!(true);
+    let mut window = Window::with_studio("row-small", mods, "exit 0");
+    let line = |window: &Window| {
+        let all = painted(&window.harness);
+        let found = all
+            .iter()
+            .find(|(words, _)| words == "kjk cannot read this mod");
+        found.expect("the line of the row").1
+    };
+    window.harness.set_size(egui::vec2(1200.0, 700.0));
+    window.settle();
+    let whole = line(&window).width();
+    window.harness.set_size(egui::vec2(800.0, 520.0));
+    window.settle();
+    let small = line(&window);
+    assert!((small.width() - whole).abs() < 1.0, "{small:?} {whole}");
+    assert!(small.right() < window.rect_of(OPEN_IN).left(), "{small:?}");
+}
+
 #[test]
 fn the_panel_offers_what_the_launcher_can_do_about_kjk_studio() {
     let release = served(Wrong::Nothing, false);
@@ -198,9 +228,9 @@ fn a_row_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
     // The game of the mod does not matter for the button.
     mods[1]["game"] = json!("ja");
     let more = ["More"];
-    let studio = ["Open Studio", "More"];
+    let studio = [OPEN_IN, "More"];
     let folder = ["Open folder"];
-    let menu = ["Open Studio", "Open folder"];
+    let menu = [OPEN_IN, "Open folder"];
     let with = || Window::with_studio("row-with", mods.clone(), "exit 0");
     let without = || Window::with_version("row-without", mods.clone(), vec![]);
     let offered = || {
@@ -230,7 +260,9 @@ fn a_row_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
         }
         window.ready().gamescope = true;
         window.settle();
-        assert!(!window.buttons_of("Old Cantina").contains(&OPEN.to_string()));
+        assert!(!window
+            .buttons_of("Old Cantina")
+            .contains(&OPEN_IN.to_string()));
     }
 }
 
@@ -242,12 +274,12 @@ fn a_second_press_opens_no_second_window() {
     let folder = |window: &Window, id: &str| window.folder(id).display().to_string();
     let (area, quest) = (folder(&window, "area-one"), folder(&window, "quest-one"));
 
-    window.press_on("Old Cantina", OPEN);
+    window.press_on("Old Cantina", OPEN_IN);
     assert!(window.about("Old Cantina").ends_with(OPENING));
     assert!(!window.about("Lost Droid").contains(OPENING));
     // Every other way to open it waits, and nothing starts by it.
-    assert!(!window.works("Old Cantina", OPEN) && !window.works("Lost Droid", OPEN));
-    window.says_why("Opening Studio", "kjk Studio is opening.");
+    assert!(!window.works("Old Cantina", OPEN_IN) && !window.works("Lost Droid", OPEN_IN));
+    window.says_why("Opening kjk Studio", "kjk Studio is opening.");
     window.started("", 1);
     assert!(!window.shows("closed right after"), "{:#?}", window.words());
 
@@ -255,10 +287,10 @@ fn a_second_press_opens_no_second_window() {
     // takes the mod then.
     window.wait_until("the start", |window| window.ready().studio_is_quiet());
     window.settle();
-    assert!(window.works("Lost Droid", OPEN));
+    assert!(window.works("Lost Droid", OPEN_IN));
     assert!(!window.about("Old Cantina").contains(OPENING));
     assert_eq!(window.opened_with(""), std::slice::from_ref(&area));
-    window.press_on("Lost Droid", OPEN);
+    window.press_on("Lost Droid", OPEN_IN);
     assert_eq!(window.started("", 2), [area.clone(), quest.clone()]);
     window.wait_until("the start", |window| window.ready().studio_is_quiet());
     window.settle();
@@ -271,14 +303,14 @@ fn a_row_offers_to_install_kjk_studio_first() {
     let releases = vec![served(Wrong::Nothing, false)];
     let mut window = Window::with_version("open-install", three(), releases);
     let dir = window.ready().current().unwrap().dir.join("studio");
-    window.press_on("Old Cantina", OPEN);
+    window.press_on("Old Cantina", OPEN_IN);
     assert!(window.shows(QUESTION), "{:#?}", window.words());
     assert!(window.shows("The download is"));
     window.click("Cancel");
     assert!(!window.shows(QUESTION));
     assert!(window.ready().job.is_none() && !dir.exists());
 
-    window.press_on("Old Cantina", OPEN);
+    window.press_on("Old Cantina", OPEN_IN);
     window.answer(INSTALL);
     window.wait_for("Installed kjk Studio for kjk 0.27.0.");
     assert!(dir.is_dir());
@@ -297,7 +329,7 @@ fn the_panel_shows_the_download_and_cancels_it() {
     window.click(INSTALL);
     window.wait_for("Downloading");
     assert!(!window.shows(INSTALL), "{:#?}", window.words());
-    assert!(!window.works("Old Cantina", OPEN));
+    assert!(!window.works("Old Cantina", OPEN_IN));
     assert_eq!(
         find(&window.harness, "My mods"),
         header,
@@ -321,14 +353,14 @@ fn a_download_for_one_version_leaves_the_other_versions_alone() {
     // The other version has no kjk Studio yet, and only one download runs.
     window.choose(OTHER);
     window.wait_for(INSTALL);
-    let why = "The launcher is installing the kjk Studio of kjk 0.27.0.";
+    let why = "The launcher is installing kjk Studio for kjk 0.27.0.";
     window.says_why(INSTALL, why);
-    assert!(!window.shows("Downloading") && !window.works("Old Cantina", OPEN));
+    assert!(!window.shows("Downloading") && !window.works("Old Cantina", OPEN_IN));
     // Its own kjk Studio opens during the download.
     stand_in(&other.join("studio"), "exit 0");
     window.ready().refresh();
     window.wait_for(&format!("Version 0.28.0. {WHAT}"));
-    assert!(window.works("Old Cantina", OPEN));
+    assert!(window.works("Old Cantina", OPEN_IN));
     window.press_on("kjk Studio", OPEN);
     window.wait_until("kjk Studio", |_| other.join("studio/starts").exists());
 
@@ -345,18 +377,18 @@ fn a_job_that_changes_files_keeps_kjk_studio_from_starting() {
     offered.start_job();
     offered.settle();
     assert!(!offered.works("kjk Studio", INSTALL));
-    assert!(!offered.works("Old Cantina", OPEN));
+    assert!(!offered.works("Old Cantina", OPEN_IN));
 
     let mut window = Window::with_studio("job-there", three(), "exit 0");
     window.start_job();
     for (kind, works) in [(JobKind::Download, true), (JobKind::Files, false)] {
         window.ready().job.as_mut().unwrap().kind = kind;
         window.settle();
-        for name in ["kjk Studio", "Old Cantina"] {
-            assert_eq!(window.works(name, OPEN), works, "{name}");
+        for (name, words) in [("kjk Studio", OPEN), ("Old Cantina", OPEN_IN)] {
+            assert_eq!(window.works(name, words), works, "{name}");
         }
     }
-    let wait = "Wait until the launcher finished its work.";
+    let wait = "Wait until the launcher finishes its current task.";
     for (tab, words) in [(Tab::Create, "My mods"), (Tab::Play, "Setup")] {
         window.ready().open_tab(tab);
         window.wait_for(words);
@@ -376,15 +408,15 @@ fn an_error_in_the_first_seconds_shows_a_notice_with_the_log() {
         window.click(OPEN);
         window.wait_for("kjk Studio closed right after it opened.");
         assert_eq!(window.shows("Its log can say why."), log, "{name}");
-        assert_eq!(window.shows("Show log"), log, "{name}");
+        assert_eq!(window.shows("Open log folder"), log, "{name}");
         assert!(
             !window.shows("graphics"),
             "{name}: the words are for the player"
         );
         // The player can try again at once.
-        assert!(window.works("Old Cantina", OPEN), "{name}");
+        assert!(window.works("Old Cantina", OPEN_IN), "{name}");
         if log {
-            window.click("Show log");
+            window.click("Open log folder");
             let logs = window.ready().paths.root.join("logs");
             assert!(OPENED.lock().unwrap().contains(&logs));
             let words = fs::read_to_string(logs.join("studio.log")).unwrap();
@@ -397,10 +429,10 @@ fn an_error_in_the_first_seconds_shows_a_notice_with_the_log() {
 fn a_mod_whose_folder_is_gone_does_not_open() {
     let mut window = Window::with_studio("open-gone", three(), "exit 0");
     fs::remove_dir_all(window.folder("area-one")).unwrap();
-    window.press_on("Old Cantina", OPEN);
-    window.wait_for("The folder of \"Old Cantina\" is not there any more.");
+    window.press_on("Old Cantina", OPEN_IN);
+    window.wait_for("The launcher cannot find the folder of \"Old Cantina\".");
     assert_eq!(window.opened_with(""), [""; 0]);
-    assert!(window.works("Lost Droid", OPEN));
+    assert!(window.works("Lost Droid", OPEN_IN));
 }
 
 #[test]
@@ -463,10 +495,10 @@ fn mods_opens_a_mod_of_my_mods_in_kjk_studio() {
         for (at, (name, show)) in ways.into_iter().enumerate() {
             show(&mut window);
             window.wait_for("Open folder");
-            assert_eq!(window.shows(OPEN), studio, "{name}");
+            assert_eq!(window.shows(OPEN_IN), studio, "{name}");
             if studio {
                 // The item of the menu is above the button of the details.
-                window.click(OPEN);
+                window.click(OPEN_IN);
                 let starts = window.started("", at + 1);
                 assert_eq!(starts[at], folder, "{name}");
                 window.wait_until("the end", |window| window.ready().studio_is_quiet());
@@ -474,7 +506,7 @@ fn mods_opens_a_mod_of_my_mods_in_kjk_studio() {
             window.key(egui::Key::Escape);
         }
         window.click("Robes");
-        assert!(!window.shows(OPEN), "{:#?}", window.words());
+        assert!(!window.shows(OPEN_IN), "{:#?}", window.words());
     }
 }
 

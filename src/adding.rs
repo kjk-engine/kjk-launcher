@@ -203,9 +203,11 @@ pub fn updates<'a>(found: &Inspection, listing: &'a Listing) -> Option<&'a ModRo
 }
 
 /// The sheet's title, such as `Add "New Mod"` or `Update "K1 Community
-/// Patch" to 1.10.0`.
-pub fn title(found: &Inspection, update: Option<&ModRow>) -> String {
+/// Patch" to 1.10.0`. With `restores`, kjk only puts missing files of the mod
+/// back.
+pub fn title(found: &Inspection, update: Option<&ModRow>, restores: bool) -> String {
     match (update, found.version()) {
+        (Some(row), _) if restores => format!("Restore {}", quoted(row.title())),
         (Some(row), Some(version)) => format!("Update {} to {version}", quoted(row.title())),
         (Some(row), None) => format!("Update {}", quoted(row.title())),
         (None, _) => format!("Add {}", quoted(found.name())),
@@ -459,28 +461,39 @@ mod tests {
             (
                 found("enclave", None, Some("2.1")),
                 Some("enclave"),
+                false,
                 "Update \"enclave\" to 2.1",
             ),
             (
                 found("enclave", None, None),
                 Some("enclave"),
+                false,
                 "Update \"enclave\"",
+            ),
+            // kjk already has this version, but its files are missing.
+            (
+                found("enclave", None, Some("2.1")),
+                Some("enclave"),
+                true,
+                "Restore \"enclave\"",
             ),
             (
                 found("install", None, None),
                 None,
+                false,
                 "Add \"Dantooine Enclave Expansion\"",
             ),
             (
                 found("other", None, Some("1")),
                 None,
+                false,
                 "Add \"Dantooine Enclave Expansion\"",
             ),
         ];
-        for (found, update, sheet_title) in cases {
+        for (found, update, restores, sheet_title) in cases {
             let row = updates(&found, &listing);
             assert_eq!(row.map(|r| r.name.as_str()), update);
-            assert_eq!(title(&found, row), sheet_title);
+            assert_eq!(title(&found, row, restores), sheet_title);
         }
     }
 

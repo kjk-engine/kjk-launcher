@@ -21,7 +21,7 @@ fn the_line_for_steam_is_found_once_and_kept() {
 
 #[test]
 fn versions_says_that_the_program_of_a_build_is_gone() {
-    const GONE: &str = "There is no program at this path any more.";
+    const GONE: &str = "There is no program at this path.";
     let mut window = Window::mods("build-gone", "ok", K1);
     let program = window.dir.join("kjk-stub");
     window.ready().open_page(settings::Page::Versions);

@@ -9,6 +9,7 @@ use super::*;
 use crate::adding::has_profiles;
 use crate::kept::Later;
 use crate::my_mods::{self, MyMod};
+use crate::service::names::quoted;
 use crate::service::view::{Access, Listing, ModRow, View};
 use crate::service::Query;
 use crate::widgets::Cell;
@@ -208,8 +209,7 @@ impl Ready {
     /// own mods yet.
     fn create_needs_newer_kjk(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let line = format!(
-            "Create needs kjk {} or newer. You selected {}.",
-            mod_link::SERVICE_SINCE,
+            "{} cannot make mods. Create needs a newer version of kjk.",
             self.selected_title()
         );
         self.other_kjk(ui, ctx, "Create needs a newer kjk", vec![line], true);
@@ -386,13 +386,22 @@ impl Ready {
         let starts = widgets::columns(ui, &cells);
         let try_it = space.max - theme::COMPACT - widgets::ghost_width(ui, TRY);
         let studio = if self.can_have_studio() && mods.iter().any(|one| one.studio) {
-            try_it - widgets::ghost_width(ui, studio::OPEN_STUDIO)
+            try_it - widgets::ghost_width(ui, studio::OPEN_IN_STUDIO)
         } else {
             try_it
         };
+        // A row that kjk cannot read says so in full. A long name is cut
+        // earlier when that line has too little room.
+        let line = if mods.iter().any(|one| one.error().is_some()) {
+            widgets::width(ui, CANNOT_READ, Text::Label)
+        } else {
+            0.0
+        };
+        let end = space.min + starts[2] + line;
+        let back = (end - (studio - theme::SPACE_4)).max(0.0);
         Columns {
-            game: space.min + starts[1],
-            about: space.min + starts[2],
+            game: space.min + starts[1] - back,
+            about: space.min + starts[2] - back,
             studio,
             try_it,
         }
@@ -452,7 +461,8 @@ impl Ready {
             Some(InMods::CanAdd(profile)) => {
                 menu_line(ui);
                 let cannot = self.adding().then(|| ask::ADDING.to_string());
-                item(ui, &format!("Add to {profile}"), Act::AddToProfile, cannot);
+                let words = format!("Add to {}", quoted(&profile));
+                item(ui, &words, Act::AddToProfile, cannot);
             }
             None => {}
         }
@@ -461,14 +471,14 @@ impl Ready {
 
     /// What the player can do with a mod and its files, and why something does
     /// not work now. The menu has all of it, and the row has a button for
-    /// `Open Studio` and for `Try`. A mod has `Open Studio` when kjk Studio can
-    /// show it. Steam Deck Game Mode has no place for the windows of kjk Studio
-    /// and of a folder.
+    /// `Open in kjk Studio` and for `Try`. A mod has the first one when kjk
+    /// Studio can show it. Steam Deck Game Mode has no place for the windows of
+    /// kjk Studio and of a folder.
     fn tools_of(&self, one: &MyMod) -> Vec<(Act, &'static str, Option<String>)> {
         let mut tools = vec![(Act::Try, TRY, self.cannot_try(one))];
         if one.studio && self.can_have_studio() {
             let cannot = self.cannot_open_studio();
-            tools.push((Act::OpenStudio, studio::OPEN_STUDIO, cannot));
+            tools.push((Act::OpenStudio, studio::OPEN_IN_STUDIO, cannot));
         }
         if !self.gamescope {
             tools.push((Act::OpenFolder, "Open folder", None));
@@ -541,8 +551,8 @@ impl Ready {
         let Some(name) = self.gone.1.try_iter().last() else {
             return;
         };
-        let name = crate::service::names::quoted(&name);
-        let words = format!("The folder of {name} is not there any more.");
+        let name = quoted(&name);
+        let words = format!("The launcher cannot find the folder of {name}.");
         self.notice = Some(Notice::Warn(words));
         self.create.due = true;
         self.mods.folder = Later::default();
@@ -596,7 +606,7 @@ fn profile_name(view: &View, slug: &str) -> String {
 struct Columns {
     game: f32,
     about: f32,
-    /// `Open Studio`, or the same place as `try_it` when no row has it.
+    /// `Open in kjk Studio`, or the same place as `try_it` when no row has it.
     studio: f32,
     try_it: f32,
 }
@@ -675,7 +685,7 @@ impl Page<'_> {
     /// reader.
     fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<RowEvent> {
         let mut event = None;
-        // `Try` is in one column, also when a row has no `Open Studio`.
+        // `Try` is in one column, also when a row has no other button.
         let tools = self.ready.tools_of(one);
         for wanted in [Act::OpenStudio, Act::Try] {
             let Some((act, words, cannot)) = tools.iter().find(|(act, ..)| *act == wanted) else {

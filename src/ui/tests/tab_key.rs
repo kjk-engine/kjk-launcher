@@ -135,7 +135,7 @@ fn the_add_sheet_opens_with_the_focus_on_add_mod() {
             assert_eq!(early.as_deref(), couch.then_some("Cancel"), "{name}");
             window.hold_back(None);
         }
-        window.wait_for("Load position in");
+        window.wait_for("Load order in");
         assert_eq!(window.focused().0, "Add mod", "{name}");
         window.key(egui::Key::Escape);
         window.wait_until("the end of the sheet", |window| {
@@ -163,7 +163,7 @@ fn the_add_sheet_leaves_the_focus_where_the_player_put_it() {
         }
         assert_eq!(window.focused().0, "Skip", "couch: {couch}");
         window.hold_back(None);
-        window.wait_for("Load position in");
+        window.wait_for("Load order in");
         assert_eq!(window.focused().0, "Skip", "couch: {couch}");
     }
 }

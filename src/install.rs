@@ -8,6 +8,7 @@ use crate::github::{self, compare, Asset, Release};
 use crate::launch::Programs;
 use crate::place::{self, Place};
 use crate::unpack;
+use crate::versions::title;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -363,7 +364,7 @@ pub(crate) fn not_open(programs: &Programs, folder: &Path, tag: &str) -> Result<
     if programs.game_or_editor_in(folder) {
         Err(format!(
             "A program of {} is open. Close kjk, the save editor and kjk Studio, then try again.",
-            crate::versions::title(tag)
+            title(tag)
         ))
     } else {
         Ok(())
@@ -612,7 +613,7 @@ pub fn uninstall(paths: &Paths, tag: &str) -> Result<(), String> {
     if crate::own::is_own(tag) {
         return crate::own::remove(paths, tag);
     }
-    let version = find(paths, tag).ok_or_else(|| format!("{tag} is not installed"))?;
+    let version = find(paths, tag).ok_or_else(|| format!("{} is not installed.", title(tag)))?;
     delete(&Programs::now(), &version)
 }
 
@@ -622,7 +623,10 @@ fn delete(programs: &Programs, version: &Installed) -> Result<(), String> {
     let _alone = Place::of_version(&version.dir).alone(&version.tag)?;
     not_open(programs, &version.dir, &version.tag)?;
     place::delete_folder(&version.dir)
-        .map_err(|e| format!("could not uninstall {} (is it running?): {e}", version.tag))
+        .map_err(|e| {
+            let title = title(&version.tag);
+            format!("The launcher could not uninstall {title}: {e}. Close {title} if it is running, then try again.")
+        })
 }
 
 /// As `uninstall`. When it was the current version, the newest one left
@@ -683,7 +687,7 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
     for (i, (version, size)) in versions.iter().zip(&sizes).enumerate() {
         progress.stage(format!(
             "Moving {} ({} of {})",
-            crate::versions::title(&version.tag),
+            title(&version.tag),
             i + 1,
             versions.len()
         ));
@@ -691,7 +695,7 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
             continue;
         };
         let target = to.join(name);
-        let title = crate::versions::title(&version.tag);
+        let title = title(&version.tag);
         let places = [&version.dir, &target].map(|folder| Place::of_version(folder));
         let locks: Result<Vec<_>, _> =
             (places.iter().map(|place| place.alone(&version.tag))).collect();
@@ -727,8 +731,7 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
         match moved {
             Ok(()) => result.moved += 1,
             Err(e) => result.problems.push(format!(
-                "could not move {} (is it running?): {e}",
-                version.tag
+                "The launcher could not move {title}: {e}. Close {title} if it is running, then try again"
             )),
         }
         progress

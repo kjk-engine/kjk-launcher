@@ -64,7 +64,7 @@ impl Game {
             (Game::K1, _) => "kjk needs KOTOR for the campaign.",
             (Game::Tsl, _) => "kjk needs KOTOR II for the look of its screens.",
             (Game::Ja, true) => {
-                "kjk uses Jedi Academy for real-time combat. Without it, kjk plays in Classic KOTOR mode."
+                "kjk needs Jedi Academy for real-time combat. Without it, the game uses Classic combat."
             }
             (Game::Ja, false) => "kjk needs Jedi Academy for movement, lightsabers and the Force.",
         }

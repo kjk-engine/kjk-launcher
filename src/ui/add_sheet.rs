@@ -56,6 +56,11 @@ impl Item {
         matches!(self.state, Found::Ready(_))
     }
 
+    /// Whether the add only puts missing files of the mod back.
+    fn restores(&self) -> bool {
+        (self.outcome.as_ref()).is_some_and(|outcome| outcome.restores)
+    }
+
     /// Takes kjk's answer about the file. A mod for the other game is not
     /// added until the player says so.
     fn read(&mut self, answer: Answer) {
@@ -229,8 +234,11 @@ impl Sheet {
         // files that the player accepted before.
         let rest = last && failed && others > 0;
         let (main, act) = match (last, others) {
-            (false, _) => ("Add and go on".to_string(), Act::Accept),
+            (false, _) => ("Add and continue".to_string(), Act::Accept),
             (true, n) if rest => (add(n), Act::Skip),
+            (true, 0) if current.is_some_and(Item::restores) => {
+                ("Restore mod".to_string(), Act::Accept)
+            }
             (true, 0) if update => ("Update mod".to_string(), Act::Accept),
             (true, 0) => ("Add mod".to_string(), Act::Accept),
             (true, n) => (add(n + 1), Act::Accept),
@@ -573,7 +581,7 @@ impl Ready {
             _ => None,
         };
         let title = match &item.state {
-            Found::Ready(found) => adding::title(found, update),
+            Found::Ready(found) => adding::title(found, update, item.restores()),
             _ => format!("Add {}", quoted(&file_name(&item.file))),
         };
         // An add from the Library must be answered before the sheet adds.
@@ -617,13 +625,13 @@ impl Ready {
                         None => "",
                     };
                     if let Some(row) = update {
-                        sheet_section(ui, "Update");
-                        let restores = outcome.is_some_and(|outcome| outcome.restores);
+                        let restores = item.restores();
+                        sheet_section(ui, if restores { "Restore" } else { "Update" });
                         body(ui, update_words(row.title(), restores));
                         widgets::wrapped(ui, warnings, Text::Label, theme::INK_FAINT);
                     } else {
                         let name = quoted(&self.shown_name(&item.game));
-                        sheet_section(ui, &format!("Load position in {name}"));
+                        sheet_section(ui, &format!("Load order in {name}"));
                         let warnings = Some(warnings).filter(|words| !words.is_empty());
                         radio(ui, "place", "End of list", warnings, true, false);
                     }
@@ -842,9 +850,9 @@ fn sheet_section(ui: &mut egui::Ui, label: &str) {
 fn update_words(name: &str, restores: bool) -> String {
     let name = quoted(name);
     if restores {
-        format!("kjk puts the missing files of {name} back into the library. The mod keeps its place in the list, its options, its pin and its group.")
+        format!("kjk puts the missing files of {name} back into the library. The mod keeps its place in the load order, its options, its pin and its group.")
     } else {
-        format!("{name} keeps its place in the list, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.")
+        format!("{name} keeps its place in the load order, its options, its pin and its group. The old version stays in the library, so Undo can go back to it.")
     }
 }
 
@@ -965,7 +973,7 @@ mod tests {
         let mut two = sheet(&[("k1", Ready), ("k1", Reading)]);
         assert_eq!(two.buttons(false).act, None);
         two.at = 0;
-        assert_eq!(two.buttons(false).main, "Add and go on");
+        assert_eq!(two.buttons(false).main, "Add and continue");
         assert_eq!(sheet(&[("k1", Ready)]).buttons(true).main, "Update mod");
     }
 
@@ -1015,7 +1023,7 @@ mod tests {
         assert_eq!(sheet.at, 0);
         assert_eq!(sheet.added, [("k1".into(), 1)]);
         // The player goes through the two files again.
-        assert_eq!(sheet.buttons(false).main, "Add and go on");
+        assert_eq!(sheet.buttons(false).main, "Add and continue");
     }
 
     #[test]

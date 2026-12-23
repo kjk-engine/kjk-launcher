@@ -9,7 +9,7 @@
 use crate::adding::game_name;
 use crate::folders::comparable;
 use crate::kjk_report::Game;
-use crate::service::names::one_line;
+use crate::service::names::{one_line, quoted};
 use crate::service::view::and_list;
 use serde::Deserialize;
 use serde_json::Value;
@@ -106,8 +106,8 @@ impl MyMod {
         game.is_none_or(|game| self.game.as_deref() == Some(game.key()))
     }
 
-    /// The profiles that have the mod, such as "In Restored and fixed and 1
-    /// more". `profile` names a profile by its slug.
+    /// The profiles that have the mod, such as `In "Restored and fixed" and 1
+    /// more`. `profile` names a profile by its slug.
     pub fn place(&self, profile: impl Fn(&str) -> String) -> String {
         match self.profiles(profile).as_slice() {
             [] => NOWHERE.into(),
@@ -118,7 +118,7 @@ impl MyMod {
 
     fn profiles(&self, profile: impl Fn(&str) -> String) -> Vec<String> {
         (self.used_by.iter())
-            .map(|slug| one_line(&profile(slug), LONGEST))
+            .map(|slug| quoted(&profile(slug)))
             .collect()
     }
 
@@ -277,18 +277,18 @@ mod tests {
             (json!([]), "In no profile", "In no profile"),
             (
                 json!(["k1cp"]),
-                "In Restored and fixed",
-                "In Restored and fixed",
+                r#"In "Restored and fixed""#,
+                r#"In "Restored and fixed""#,
             ),
             (
                 json!(["k1cp", "test"]),
-                "In Restored and fixed and 1 more",
-                "In Restored and fixed and Test",
+                r#"In "Restored and fixed" and 1 more"#,
+                r#"In "Restored and fixed" and "Test""#,
             ),
             (
                 json!(["test", "gone", "k1cp"]),
-                "In Test and 2 more",
-                "In Test, gone and Restored and fixed",
+                r#"In "Test" and 2 more"#,
+                r#"In "Test", "gone" and "Restored and fixed""#,
             ),
         ] {
             let one = entry(|entry| entry["used_by"] = used_by);

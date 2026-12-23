@@ -146,7 +146,7 @@ const OPENINGS: &[Opening] = &[
         name: "profile-menu",
         start: wide,
         steps: &[A("Restored and fixed")],
-        open: &[("New profile", "Close")],
+        open: &[("New profile…", "Close")],
     },
     Opening {
         name: "filter-menu",
@@ -208,7 +208,7 @@ const OPENINGS: &[Opening] = &[
     Opening {
         name: "history",
         start: wide,
-        steps: &[A("Restored and fixed"), A("History")],
+        steps: &[A("Restored and fixed"), A("Profile history")],
         open: &[("← Mod list", "Back")],
     },
     Opening {
@@ -220,7 +220,7 @@ const OPENINGS: &[Opening] = &[
     Opening {
         name: "inspector-narrow",
         start: narrow,
-        steps: &[X("Bigger Blasters"), A("Details")],
+        steps: &[X("Bigger Blasters"), A("Show details")],
         open: &[("← Mod list", "Back")],
     },
     Opening {
@@ -244,19 +244,19 @@ const OPENINGS: &[Opening] = &[
     Opening {
         name: "new-profile",
         start: wide,
-        steps: &[A("Restored and fixed"), A("New profile")],
+        steps: &[A("Restored and fixed"), A("New profile…")],
         open: &[("Make profile", "Cancel")],
     },
     Opening {
         name: "copy-profile",
         start: wide,
-        steps: &[A("Restored and fixed"), A("Copy profile")],
+        steps: &[A("Restored and fixed"), A("Copy profile…")],
         open: &[("The copy starts with the same mods", "Cancel")],
     },
     Opening {
         name: "rename-profile",
         start: wide,
-        steps: &[A("Restored and fixed"), A("Rename profile")],
+        steps: &[A("Restored and fixed"), A("Rename profile…")],
         open: &[("Rename", "Cancel")],
     },
     Opening {
@@ -297,10 +297,10 @@ const OPENINGS: &[Opening] = &[
             A("Choose file"),
             Do(|window| {
                 type_path(window, "mod.zip");
-                window.wait_for("Load position");
+                window.wait_for("Load order in");
             }),
         ],
-        open: &[("Load position", "Cancel")],
+        open: &[("Load order in", "Cancel")],
     },
     Opening {
         name: "patch",
@@ -351,7 +351,7 @@ const OPENINGS: &[Opening] = &[
             Do(|window| window.ready().open_page(Page::Versions)),
             A("Add a build"),
         ],
-        open: &[("Add your own build", "Cancel")],
+        open: &[("It never copies, changes or deletes it.", "Cancel")],
     },
 ];
 

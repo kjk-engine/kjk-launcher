@@ -7,7 +7,7 @@ fn an_old_kjk_names_the_first_version_with_the_mod_manager() {
     let mut window = Window::open("old-kjk", "old", |_| {});
     window.wait_for("The mod manager needs a newer kjk");
     assert!(window.shows("The mod manager needs kjk 0.26.0 or newer. You selected"));
-    assert!(window.shows("Show versions"));
+    assert!(window.shows("Show all versions"));
     assert!(!window.shows("Switch to"), "no release has the mod manager");
 }
 
@@ -21,7 +21,7 @@ fn the_launcher_offers_a_newer_kjk_only_when_kjk_is_too_old() {
         window.wait_for(title);
         window.add_release("v0.99.0");
         assert_eq!(window.shows("Switch to"), offers, "{mode}");
-        assert!(window.shows("Show versions"), "{mode}");
+        assert!(window.shows("Show all versions"), "{mode}");
         // No second install starts while a job runs. A version that is
         // installed already needs no install.
         window.start_job();

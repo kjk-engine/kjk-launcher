@@ -11,29 +11,29 @@ const CHOICES: [Choice; 8] = [
     ("Ask first", "Your AI asks before changing mods.", None),
     (
         "Off",
-        "Your AI reads mods only.",
+        "Your AI only reads and checks mods.",
         Some("Your AI cannot make one, because AI access is off."),
     ),
     ("Allow", "Your AI changes mods and tells you.", None),
     (
         "Pause AI",
-        "AI is paused. Your AI reads mods only.",
+        "AI is paused. Your AI only reads and checks mods.",
         Some("Your AI cannot make one, because AI is paused."),
     ),
     (
         "Ask first",
-        "AI is paused. Your AI reads mods only.",
+        "AI is paused. Your AI only reads and checks mods.",
         Some("Your AI cannot make one, because AI is paused."),
     ),
     (
         "Off",
-        "Your AI reads mods only.",
+        "Your AI only reads and checks mods.",
         Some("Your AI cannot make one, because AI access is off."),
     ),
     // Off stays the reason after a second click ends the pause.
     (
         "Pause AI",
-        "Your AI reads mods only.",
+        "Your AI only reads and checks mods.",
         Some("Your AI cannot make one, because AI access is off."),
     ),
     ("Allow", "Your AI changes mods and tells you.", None),
@@ -71,10 +71,26 @@ fn the_ai_page_names_the_rule_and_the_switch_of_kjk_studio() {
     window.ready().open_page(settings::Page::Ai);
     window.wait_for("Pause AI");
     for words in [
-        "With Off, and while AI is paused, an AI can only read your mods.",
-        "It cannot change, make, build, try or pack a mod, and it cannot make pictures of one.",
+        "With Off, and while AI is paused, an AI can only read and check your mods.",
+        "It cannot change, make, build, try or pack a mod, or make pictures of one.",
         "An AI with access can also work in kjk Studio, but only while the switch \"AI access\" in kjk Studio is on.",
     ] {
         assert!(window.shows(words), "{words}");
+    }
+}
+
+#[test]
+fn the_pointer_on_activity_says_what_a_click_does() {
+    let mut window = Window::mods("activity-hover", "ok", K1);
+    let button = find(&window.harness, "Activity");
+    for words in [
+        "Show recent changes and AI access.",
+        "Hide the Activity panel.",
+        "Show recent changes and AI access.",
+    ] {
+        window.harness.hover_at(button);
+        window.wait_for(words);
+        click(&mut window.harness, button, egui::PointerButton::Primary);
+        window.settle();
     }
 }

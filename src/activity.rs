@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The summary of an undo and of a redo in kjk's history, and the start of
 /// the summary of a restore. The number of the revision follows it.
-pub const UNDO_SUMMARY: &str = "Took back a change.";
-pub const REDO_SUMMARY: &str = "Applied a change again.";
-pub const RESTORE_SUMMARY: &str = "Put the profiles back as they were at revision ";
+pub const UNDO_SUMMARY: &str = "Undid a change.";
+pub const REDO_SUMMARY: &str = "Redid a change.";
+pub const RESTORE_SUMMARY: &str = "Restored the profiles to revision ";
 
 /// How long after an AI's change the Activity dot stays on, in seconds.
 pub const RECENT: u64 = 60;
@@ -228,15 +228,16 @@ pub fn only_change_after(history: &[HistoryLine], before: u64) -> Option<u64> {
     }
 }
 
-/// `sentence` about the plan with the id `plan`, without that id. The id,
-/// such as `p-1766130000-a1b2c3`, says nothing to a player.
+/// kjk's `sentence` about the plan with the id `plan`, in the words of the
+/// banner. The player reads "request" there, and the id, such as
+/// `p-1766130000-a1b2c3`, says nothing to them.
 pub fn about_this_plan(sentence: &str, plan: &str) -> String {
     if plan.is_empty() {
         return sentence.to_string();
     }
     sentence
-        .replace(&format!("The plan {plan}"), "This plan")
-        .replace(&format!("the plan {plan}"), "this plan")
+        .replace(&format!("The plan {plan}"), "This request")
+        .replace(&format!("the plan {plan}"), "this request")
 }
 
 /// The restore to the revision `to` from the history of `profile`. The
@@ -451,10 +452,10 @@ pub fn command_sentence(cmd: &Value, view: &View) -> String {
             let id = text("key").split('@').next().unwrap_or_default();
             format!("Delete {} from the library.", mods(&[id]))
         }
-        "undo" => "Take back the last change.".into(),
-        "redo" => "Apply the last undone change again.".into(),
+        "undo" => "Undo the last change.".into(),
+        "redo" => "Redo the last undone change.".into(),
         "restore" => format!(
-            "Put the profiles of both games back as they were at revision {}.",
+            "Restore the profiles of both games to revision {}.",
             rev(cmd)
         ),
         _ => format!(
@@ -669,10 +670,10 @@ fn counts_words(problems: usize, warnings: usize, new: &str) -> Option<String> {
 /// brings, how the profile is after it, and how many saves use a mod that
 /// the plan takes away. `view` has the names of the mods.
 pub fn plan_outcome(plan: &Plan, profile: Option<&str>, view: &View) -> String {
-    let these = if plan.commands().len() > 1 {
-        "these changes"
+    let (these, take) = if plan.commands().len() > 1 {
+        ("these changes", "turn off, remove or pause")
     } else {
-        "this change"
+        ("this change", "turns off, removes or pauses")
     };
     let profile = profile.map_or("the profile".into(), quoted);
     let predicted = &plan.predicted;
@@ -700,23 +701,23 @@ pub fn plan_outcome(plan: &Plan, profile: Option<&str>, view: &View) -> String {
         Some(health) => {
             let counts = health.counts();
             sentences.push(if health.cant_start() {
-                format!("After {these}, {profile} cannot start.")
+                format!("After {these}, the game cannot start with {profile}.")
             } else if counts.paused > 0 {
                 let mods = count(counts.paused, "mod");
-                format!("After {these}, {profile} starts, and kjk pauses {mods}.")
+                format!("After {these}, the game can start with {profile}, and kjk pauses {mods}.")
             } else {
                 format!("After {these}, {profile} is ready to play.")
             });
             if let Some(left) = counts_words(counts.problems, counts.warnings, "") {
                 let still = if added { "" } else { "still " };
-                sentences.push(format!("It {still}has {left}."));
+                sentences.push(format!("The profile {still}has {left}."));
             }
         }
     }
     if plan.reason == "saves_need_mod" {
         let saves = plan.saves_count.unwrap_or(0);
         sentences.push(format!(
-            "{} {} a mod that this plan turns off, removes or pauses.",
+            "{} {} a mod that {these} {take}.",
             count(saves, "save"),
             if saves == 1 { "uses" } else { "use" }
         ));

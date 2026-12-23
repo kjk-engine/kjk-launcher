@@ -49,7 +49,7 @@ fn jedi_academy_turns_off_and_on_at_once_and_in_the_service() {
     assert!(window.shows(on), "{:#?}", window.words());
     assert!(window.shows("Real-time combat and Jedi Academy assets.\nOn"));
     for (state, summary, line) in [
-        (false, off, "Classic KOTOR combat is active.\nClassic"),
+        (false, off, "Classic combat is active.\nClassic combat"),
         (true, on, "Real-time combat and Jedi Academy assets.\nOn"),
     ] {
         window.click("Jedi Academy");
