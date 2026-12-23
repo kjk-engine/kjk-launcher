@@ -18,15 +18,15 @@ pub mod check;
 pub mod names;
 pub mod view;
 
+use crate::helper::{self, Ender, Kind, Program, Signal};
 use names::Names;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use view::{
     Access, Change, GameLine, HistoryLine, Issue, Library, Listing, Mode, Playing, Profile, View,
@@ -60,6 +60,9 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a service that the launcher stops may take to end before it
 /// is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a service that is killed can take until it is gone.
+const END_WAIT: Duration = Duration::from_secs(1);
 
 /// How many lines of the service's error output the report keeps.
 const LOG_LINES: usize = 40;
@@ -365,7 +368,7 @@ enum Event {
 
 /// One run of the service.
 struct Run {
-    child: Arc<Mutex<Child>>,
+    program: Ender,
     stdin: Option<ChildStdin>,
     events: mpsc::Receiver<Event>,
     started: Instant,
@@ -427,8 +430,8 @@ pub struct Client {
     answers: HashMap<Query, Answer>,
     /// The newest `progress` message of each request that is out.
     progress: HashMap<u64, Progress>,
-    /// The threads that wait for a stopped service to end.
-    ending: Vec<JoinHandle<()>>,
+    /// The services that the client stopped and that may still run.
+    ending: Vec<Signal>,
     /// The full checks that the client asked for.
     checks: check::Checks,
     /// The library folder that the service named last.
@@ -544,14 +547,18 @@ impl Client {
     /// first to start it again later.
     pub fn stop(&mut self) {
         if let Some(run) = self.run.take() {
-            let Run { child, stdin, .. } = run;
+            let Run { program, stdin, .. } = run;
             // The end of its input stops the service by itself. One that
             // does not stop in time is killed.
             drop(stdin);
-            self.ending.retain(|ending| !ending.is_finished());
-            self.ending.push(std::thread::spawn(move || {
-                reap(&child);
-            }));
+            let gone = program.gone();
+            self.ending.retain(|ending| !ending.given());
+            self.ending.push(gone.clone());
+            std::thread::spawn(move || {
+                if !gone.wait(STOP_GRACE) {
+                    program.end();
+                }
+            });
         }
         self.state = State::Idle;
         self.forget();
@@ -589,20 +596,18 @@ impl Client {
     }
 
     /// Stops the service and waits until it ended. The launcher does so
-    /// before it exits, so that no service stays behind, and before an
-    /// action that moves or removes the service's files, because Windows
-    /// cannot move or remove a running program.
+    /// before it exits, so that no service stays behind.
     pub fn shut_down(&mut self) {
         self.want(None);
-        self.wait_for_the_end();
+        helper::wait_for_all(&self.ending, STOP_GRACE + END_WAIT);
+        self.ending.clear();
     }
 
-    /// Waits for each service that the client stopped. Windows cannot remove
-    /// the folder of a version whose service still ends.
-    pub fn wait_for_the_end(&mut self) {
-        for ending in self.ending.drain(..) {
-            let _ = ending.join();
-        }
+    /// The signals of the stopped services that still run. An action that
+    /// moves or removes the service's files waits for them, because Windows
+    /// cannot move or remove a running program.
+    pub fn ending(&self) -> &[Signal] {
+        &self.ending
     }
 
     fn start(&mut self) {
@@ -1442,17 +1447,16 @@ fn spawn(target: &Target, wake: Wake, log: Arc<Mutex<VecDeque<String>>>) -> Resu
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::run::no_window(&mut command);
-    let mut child = command.spawn().map_err(|e| {
+    let mut program = Program::start(command, Kind::Helper).map_err(|e| {
         format!(
             "The launcher could not start {}: {e}",
             target.program.display()
         )
     })?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child = Arc::new(Mutex::new(child));
+    let ender = program.ender();
+    let stdin = program.child.stdin.take();
+    let stdout = program.child.stdout.take();
+    let stderr = program.child.stderr.take();
     let (tx, events) = mpsc::channel();
     if let Some(stderr) = stderr {
         std::thread::spawn(move || {
@@ -1461,24 +1465,23 @@ fn spawn(target: &Target, wake: Wake, log: Arc<Mutex<VecDeque<String>>>) -> Resu
             }
         });
     }
-    let reaped = child.clone();
     std::thread::spawn(move || {
         if let Some(stdout) = stdout {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(Event::Line(line)).is_err() {
-                    return;
+                if tx.send(Event::Line(line)).is_ok() {
+                    wake();
                 }
-                wake();
             }
         }
-        let status = reap(&reaped);
+        // A service without output says nothing more, so it has to end.
+        let status = program.wait(STOP_GRACE).or_else(|| program.end());
         // The error output may still be on its way when the service ends.
         std::thread::sleep(Duration::from_millis(50));
         let _ = tx.send(Event::Ended(status));
         wake();
     });
     Ok(Run {
-        child,
+        program: ender,
         stdin,
         events,
         started: Instant::now(),
@@ -1492,26 +1495,6 @@ fn existing(dir: &Path) -> &Path {
         dir
     } else {
         Path::new(".")
-    }
-}
-
-/// Waits for the service to end, and kills it when it takes longer than
-/// `STOP_GRACE`.
-fn reap(child: &Mutex<Child>) -> Option<ExitStatus> {
-    let deadline = Instant::now() + STOP_GRACE;
-    loop {
-        {
-            let mut child = child.lock().ok()?;
-            match child.try_wait() {
-                Ok(Some(status)) => return Some(status),
-                Ok(None) if Instant::now() < deadline => {}
-                _ => {
-                    let _ = child.kill();
-                    return child.wait().ok();
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

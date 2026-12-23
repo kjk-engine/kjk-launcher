@@ -13,6 +13,14 @@ if [ "$1" = "mod" ] && [ "$2" != "serve" ]; then
   export STUB_MOD
   exec "$tests/stub_mod.sh" "$@"
 fi
+case "$1" in
+  "" | --*)
+    # The game. It is open until the file `play.go` is there, or until the
+    # test removes its folder.
+    echo "$*" >> "$here/games"
+    while [ -d "$here" ] && [ ! -f "$here/play.go" ]; do sleep 0.05; done
+    exit 0 ;;
+esac
 STUB_SERVE_MODE=$(cat "$here/mode")
 STUB_SERVE_LOG=$here/log
 STUB_SERVE_RUNS=$here/runs

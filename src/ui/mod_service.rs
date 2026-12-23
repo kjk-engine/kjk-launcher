@@ -1,9 +1,10 @@
 //! The window's side of the mod service: which version's service runs,
-//! the kjk command for AI tools, the changes made while the launcher was
-//! closed, and the game that Play started while the launcher stays open.
+//! the kjk command for AI tools, and the changes made while the launcher was
+//! closed.
 
 use super::*;
 use crate::game_setup::{self, Part};
+use crate::helper::Signal;
 
 /// How often the launcher asks whether a game that started elsewhere still
 /// runs, for a service without `state` messages, which does not say when
@@ -102,26 +103,30 @@ impl Ready {
     }
 
     /// Stops every kjk that works for the launcher before the launcher ends
-    /// or hides, so that none stays behind.
+    /// or hides, so that none stays behind. Does not wait for them.
     pub(super) fn leave(&mut self) {
         self.leaving = true;
         self.stop_helpers();
     }
 
     /// Stops the mod service and the commands that make a picture or a
-    /// package, and waits until they stopped. The service starts again by
-    /// itself when the launcher needs it.
-    pub(super) fn stop_helpers(&mut self) {
-        self.create.pictures.stop_now();
-        self.create.tools.stop_now();
-        self.service.shut_down();
+    /// package. Does not wait: the signals that it returns say when they are
+    /// gone. The service starts again by itself when the launcher needs it.
+    pub(super) fn stop_helpers(&mut self) -> Vec<Signal> {
+        self.create.pictures.stop();
+        self.create.tools.stop_pack();
+        self.service.want(None);
+        let commands = [self.create.pictures.gone(), self.create.tools.pack_gone()];
+        let service = self.service.ending().iter().cloned();
+        commands.into_iter().flatten().chain(service).collect()
     }
 
     /// The service the launcher wants: the one of the version selected for
     /// Play, once that version's report says whether it is new enough. No
     /// service runs while a job moves its files, or while the launcher ends.
     fn service_target(&mut self) -> Option<mod_link::Target> {
-        if self.leaving || self.job.as_ref().is_some_and(|job| job.stops_service) {
+        let moving = |job: &Job| job.kind == JobKind::KjkFiles;
+        if self.leaving || self.job.as_ref().is_some_and(moving) {
             return None;
         }
         let current = self.current()?.clone();
@@ -250,15 +255,6 @@ impl Ready {
         Some(matches!(status, GameStatus::Found { .. }))
     }
 
-    /// Whether kjk runs: the game that Play or `Try` started, or a kjk that
-    /// the service says runs.
-    pub(super) fn game_running(&self) -> bool {
-        self.kjk_running
-            || self.playing.is_some()
-            || self.create.tools.trying()
-            || (self.service.is_ready() && self.service.view().running)
-    }
-
     /// While a kjk that started elsewhere runs, asks the service every few
     /// seconds whether it still runs. A service with `state` messages says
     /// so by itself, so the launcher never asks it.
@@ -277,32 +273,6 @@ impl Ready {
             self.service.refresh();
         }
         ctx.request_repaint_after(RUNNING_CHECK);
-    }
-
-    /// Keeps the window open while the game that Play started runs, and
-    /// asks the service again when it ends.
-    pub(super) fn watch_game(&mut self, ctx: &egui::Context, mut child: std::process::Child) {
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            let _ = tx.send(());
-            ctx.request_repaint();
-        });
-        self.playing = Some(rx);
-    }
-
-    /// Notices that the game Play started has ended.
-    pub(super) fn poll_game(&mut self, ctx: &egui::Context) {
-        let ended = self
-            .playing
-            .as_ref()
-            .is_some_and(|rx| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
-        if ended {
-            self.playing = None;
-            self.start_pad_poller(ctx);
-            self.service.refresh();
-        }
     }
 
     /// The Settings page `page`, opened, and remembered for next time.

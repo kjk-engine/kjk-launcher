@@ -2,11 +2,13 @@
 
 use crate::backup;
 use crate::config::{Config, Paths};
+use crate::folders::{comparable, inside};
 use crate::install::{self, Installed};
 use crate::kjk_report;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// What Play did besides starting kjk.
 pub struct Started {
@@ -50,8 +52,8 @@ pub fn from_steam() -> Result<i32, SteamReason> {
             Ok(code)
         }
         PlayNow::NeedsWindow(sentence) => Err(SteamReason {
+            update_offered: sentence == UPDATE_OFFERED,
             sentence,
-            update_offered: offered,
         }),
     }
 }
@@ -66,7 +68,7 @@ pub enum PlayNow {
 /// For --play: starts the selected version when nothing needs the player.
 /// NeedsWindow carries the sentence to show: no version installed, the
 /// selected version's folder is gone, an update is offered, a game folder
-/// is missing, or the backup failed.
+/// is missing, a game is open already, or the backup failed.
 pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
     let Some(tag) = config.current.clone() else {
         return PlayNow::NeedsWindow(
@@ -79,10 +81,11 @@ pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
             crate::versions::title(&tag)
         ));
     };
+    if let Err(why) = no_game_open(paths) {
+        return PlayNow::NeedsWindow(why);
+    }
     if offered {
-        return PlayNow::NeedsWindow(
-            "A new version of kjk is available. Update or skip it, then press Play.".into(),
-        );
+        return PlayNow::NeedsWindow(UPDATE_OFFERED.into());
     }
     let report = kjk_report::ask(&version.binary());
     if let Some(game) = kjk_report::blocked_by(report.as_ref()) {
@@ -94,19 +97,54 @@ pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
     }
 }
 
-/// Starts the current version with `args`. Before a version's first start
-/// the saves are backed up; if that fails, kjk is not started.
+/// Why `--play` opens the window when a newer version is offered.
+const UPDATE_OFFERED: &str =
+    "A new version of kjk is available. Update or skip it, then press Play.";
+
+/// Why no game starts while another one is open.
+pub const ALREADY_OPEN: &str = "A game is already open. Close it first.";
+
+/// An error while a game is open. Every way to start a game asks this right
+/// before the start: Play, Play KOTOR, Try, Steam and the command line.
+pub fn no_game_open(paths: &Paths) -> Result<(), String> {
+    if game_open(paths) {
+        Err(ALREADY_OPEN.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Starts the current version with `args`, and notes in the settings that it
+/// started.
 pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Started, String> {
+    let started = begin(paths, config, args)?;
+    if note_start(config, &started.tag) {
+        config.save(paths)?;
+    }
+    Ok(started)
+}
+
+/// Notes that the version `tag` started, so that its next start needs no
+/// backup. Returns whether that is new.
+pub fn note_start(config: &mut Config, tag: &str) -> bool {
+    let new = !config.launched.iter().any(|launched| launched == tag);
+    if new {
+        config.launched.push(tag.to_string());
+    }
+    new
+}
+
+/// Starts the current version with `args`, unless a game is open. Before a
+/// version's first start the saves are backed up; if that fails, kjk is not
+/// started. The settings stay as they are, so any thread can call this.
+pub fn begin(paths: &Paths, config: &Config, args: &[String]) -> Result<Started, String> {
     let version = current(paths, config)?;
+    no_game_open(paths)?;
     let tag = version.tag.clone();
     let mut taken = None;
-    if !config.launched.contains(&tag) {
-        if config.backup_before_new_version {
-            taken = backup::create(paths, &format!("before-{tag}"))?;
-            backup::prune(paths, config.keep_backups);
-        }
-        config.launched.push(tag.clone());
-        config.save(paths)?;
+    if !config.launched.contains(&tag) && config.backup_before_new_version {
+        taken = backup::create(paths, &format!("before-{tag}"))?;
+        backup::prune(paths, config.keep_backups);
     }
     let child = start(&version.dir, &version.exe(), args, &play_env(config))?;
     Ok(Started {
@@ -205,9 +243,9 @@ pub fn mod_command(
     let mut command = Command::new(version.binary());
     command
         .args(["mod", what])
-        .arg(folder)
         .args(more)
-        .args(["--json", "--actor", "You"])
+        .args(["--json", "--actor", "You", "--"])
+        .arg(folder)
         .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(&version.dir);
     command
@@ -261,63 +299,167 @@ pub fn game_or_editor_running(install_dir: &Path) -> bool {
 
 /// Whether `args`, a program's name and its arguments, start a kjk that uses
 /// no saves. This is `kjk mod`, or the second kjk that it starts to draw the
-/// picture of a mod: `kjk --profile <file> draw-preview <folder>`.
+/// picture of a mod.
 fn uses_no_saves(args: &[OsString]) -> bool {
-    match args.get(1..) {
-        Some([command, ..]) if command == "mod" => true,
-        Some([profile, _, command, ..]) => profile == "--profile" && command == "draw-preview",
-        _ => false,
+    matches!(command_in(args), Some("mod" | "draw-preview"))
+}
+
+/// The options of kjk that go before its command and have a value.
+const WITH_VALUE: [&str; 7] = [
+    "--cmds",
+    "--load",
+    "--game",
+    "--size",
+    "--lighting",
+    "--profile",
+    "--bake",
+];
+
+/// The commands of kjk that open a window in which the player plays. A kjk
+/// without a command does so too. Every other command is a tool.
+const GAMES: [&str; 6] = ["play", "host", "join", "module", "setup", "run-trial"];
+
+/// The command in `args`, a program's name and its arguments, such as `mod`.
+fn command_in(args: &[OsString]) -> Option<&str> {
+    let mut args = args.iter().skip(1).filter_map(|arg| arg.to_str());
+    loop {
+        match args.next()? {
+            option if WITH_VALUE.contains(&option) => {
+                args.next();
+            }
+            option if option.starts_with('-') => {}
+            command => return Some(command),
+        }
     }
+}
+
+/// kjk's variable for how long a run may take. Only a run without a window
+/// has it, such as the trial of an AI.
+const RUN_LIMIT: &str = "KJK_RUN_LIMIT=";
+
+/// Whether a kjk with `args` and with the variables `env` shows a game in a
+/// window.
+fn shows_game(args: &[OsString], env: &[OsString]) -> bool {
+    let hidden = args.iter().any(|arg| arg == "--headless")
+        || (env.iter()).any(|var| var.to_str().is_some_and(|var| var.starts_with(RUN_LIMIT)));
+    !hidden && command_in(args).is_none_or(|command| GAMES.contains(&command))
+}
+
+/// Whether a game is open: one that the player plays, or the trial of a mod.
+/// It counts whoever started it, because the answer comes from the programs
+/// that run now. It looks for the installed versions and for the builds that
+/// the player added. This takes a moment, so the window asks on another
+/// thread.
+pub fn game_open(paths: &Paths) -> bool {
+    let known = Known::new(paths);
+    let about = ProcessRefreshKind::nothing()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet)
+        .with_environ(UpdateKind::OnlyIfNotSet);
+    any_process(about, |process| {
+        let kjk = process.exe().is_some_and(|exe| known.is_kjk(&real(exe)));
+        kjk && shows_game(process.cmd(), process.environ())
+    })
+}
+
+/// Whether the program with the number `parent` has started another one that
+/// still runs.
+pub fn has_child(parent: u32) -> bool {
+    let parent = sysinfo::Pid::from_u32(parent);
+    any_process(ProcessRefreshKind::nothing(), |process| {
+        process.parent() == Some(parent)
+    })
+}
+
+/// Where the kjk programs are that this launcher can start.
+struct Known {
+    versions: PathBuf,
+    /// The builds that the player added: a program, or an app of macOS.
+    own: Vec<PathBuf>,
+}
+
+impl Known {
+    fn new(paths: &Paths) -> Known {
+        Known {
+            versions: real(&paths.versions),
+            own: (crate::own::list(paths).iter())
+                .map(|build| real(&build.program))
+                .collect(),
+        }
+    }
+
+    fn is_kjk(&self, exe: &Path) -> bool {
+        let own = || self.own.iter().any(|program| inside(exe, program));
+        (is_installed_kjk(exe, &self.versions) && !is_editor(exe)) || own()
+    }
+}
+
+/// `path` without links. The system can name a program by a path with links.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether a program of this computer runs that `counts` says yes to.
+fn any_process(about: ProcessRefreshKind, counts: impl Fn(&Process) -> bool) -> bool {
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, about);
+    system.processes().values().any(counts)
 }
 
 /// Whether kjk or its save editor from `install_dir` runs with arguments
 /// that `counts` says yes to.
 fn runs(install_dir: &Path, counts: impl Fn(&[OsString]) -> bool) -> bool {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let Ok(mut system) = System::new() else {
-        return false;
+    let about = ProcessRefreshKind::nothing()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet);
+    let install_dir = real(install_dir);
+    any_process(about, |process| {
+        let kjk = process
+            .exe()
+            .is_some_and(|exe| is_installed_kjk(&real(exe), &install_dir));
+        kjk && counts(process.cmd())
+    })
+}
+
+/// The names of the save editor of kjk: its program and its app of macOS.
+const EDITOR: [&str; 2] = ["kjk-save-editor", "kjk save editor.app"];
+
+fn is_editor(exe: &Path) -> bool {
+    let exe = comparable(exe);
+    let named = |name: Option<&OsStr>| {
+        let name = name.map(|name| name.to_string_lossy().to_ascii_lowercase());
+        name.is_some_and(|name| EDITOR.contains(&name.as_str()))
     };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_exe(UpdateKind::OnlyIfNotSet)
-            .with_cmd(UpdateKind::OnlyIfNotSet),
-    );
-    let install_dir = install_dir
-        .canonicalize()
-        .unwrap_or_else(|_| install_dir.to_path_buf());
-    system
-        .processes()
-        .values()
-        .filter(|process| counts(process.cmd()))
-        .filter_map(|process| process.exe())
-        .any(|exe| is_installed_kjk(exe, &install_dir))
+    named(exe.file_stem()) || exe.ancestors().any(|folder| named(folder.file_name()))
 }
 
 /// Whether the program at `exe` is kjk or its save editor from a version
 /// in `install_dir`. On macOS the program is inside `kjk.app` or
 /// `kjk Save Editor.app`.
 pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
-    if !exe.starts_with(install_dir) {
+    if !inside(exe, install_dir) {
         return false;
     }
     let stem = exe
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_ascii_lowercase());
-    let named = matches!(stem.as_deref(), Some("kjk" | "kjk-save-editor"));
     let bundled = exe.ancestors().any(|folder| {
         let name = folder.file_name().map(|name| name.to_string_lossy());
         matches!(name.as_deref(), Some("kjk.app" | "kjk Save Editor.app"))
     });
-    named || bundled
+    stem.as_deref() == Some("kjk") || is_editor(exe) || bundled
 }
 
 /// Opens a folder in the system's file manager. A test only notes the folder
 /// in `OPENED`, because a file manager is a real window.
 pub fn open_folder(path: &Path) {
+    // A whole path starts with no dash, so the file manager takes no name of
+    // a folder for an option.
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     #[cfg(test)]
-    tests::OPENED.lock().unwrap().push(path.to_path_buf());
+    tests::OPENED.lock().unwrap().push(path.clone());
     #[cfg(not(test))]
     {
         let _ = std::fs::create_dir_all(path);
@@ -335,10 +477,37 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::helper::{Kind, Program};
+    use std::process::Stdio;
     use std::sync::Mutex;
 
     /// The folders that the launcher opened during the tests.
     pub(crate) static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Makes this test program wait as a game does. Without the variable the
+    /// test below does nothing.
+    const AS_GAME: &str = "KJK_TEST_AS_GAME";
+
+    /// The game of `game_at`. `kjk join` opens a game, and this test program
+    /// takes the word for the name of the tests that it runs.
+    #[test]
+    fn a_game_to_join() {
+        if std::env::var_os(AS_GAME).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// Starts a game whose program is `kjk` in the folder `version`. The
+    /// program is a copy of this test program, because the system must know
+    /// it by that path. It ends when nobody has it any more.
+    pub(crate) fn game_at(version: &Path) -> Program {
+        std::fs::create_dir_all(version).unwrap();
+        let program = version.join("kjk");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let mut command = Command::new(program);
+        command.arg("join").env(AS_GAME, "1").stdout(Stdio::null());
+        Program::start(command, Kind::Helper).unwrap()
+    }
 
     /// Launcher folders in a fresh temporary folder.
     fn scratch(name: &str) -> Paths {
@@ -387,6 +556,132 @@ pub(crate) mod tests {
         for (args, expected) in cases {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
             assert_eq!(uses_no_saves(&args), expected, "{args:?}");
+        }
+    }
+
+    /// kjk's variable for a run without a window.
+    const LIMITED: &str = "KJK_RUN_LIMIT=180";
+
+    #[test]
+    fn only_a_kjk_with_a_window_shows_a_game() {
+        let cases: [(&[&str], &str, bool); 12] = [
+            (&["kjk"], "", true),
+            (&["kjk", "--game", "tsl"], "", true),
+            (&["kjk", "--game", "mod", "module", "end_m01aa"], "", true),
+            (&["kjk", "join", "ABCD"], "", true),
+            (
+                &["kjk", "--profile", "p", "run-trial", "saber", "1"],
+                "",
+                true,
+            ),
+            (
+                &["kjk", "--profile", "p", "run-trial", "saber", "1"],
+                LIMITED,
+                false,
+            ),
+            (&["kjk", "--headless", "module", "end_m01aa"], "", false),
+            (&["kjk", "mod", "serve"], "", false),
+            // This waits for its game, which is a program of its own.
+            (&["kjk", "mod", "try", "--window", "--", "saber"], "", false),
+            (
+                &["kjk", "--profile", "p", "draw-preview", "saber"],
+                "",
+                false,
+            ),
+            (&["kjk", "installs", "--json"], "", false),
+            (&["kjk", "lighting", "download"], "", false),
+        ];
+        for (args, var, expected) in cases {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let env = [OsString::from("HOME=/home/p"), OsString::from(var)];
+            assert_eq!(shows_game(&args, &env), expected, "{args:?} {var}");
+        }
+    }
+
+    #[test]
+    fn a_game_comes_from_a_version_or_from_an_added_build() {
+        let known = Known {
+            versions: "/home/p/kjk/versions".into(),
+            own: vec![
+                "/code/target/release/kjk-dev".into(),
+                "/apps/kjk.app".into(),
+            ],
+        };
+        for (exe, expected) in [
+            ("/home/p/kjk/versions/0.26.0/kjk", true),
+            (
+                "/home/p/kjk/versions/0.26.0/kjk.app/Contents/MacOS/kjk",
+                true,
+            ),
+            ("/home/p/kjk/versions/0.26.0/kjk-save-editor", false),
+            (
+                "/home/p/kjk/versions/0.26.0/kjk Save Editor.app/Contents/MacOS/save_editor",
+                false,
+            ),
+            ("/code/target/release/kjk-dev", true),
+            ("/apps/kjk.app/Contents/MacOS/kjk", true),
+            ("/code/target/release/kjk", false),
+            ("/usr/local/bin/kjk", false),
+        ] {
+            assert_eq!(known.is_kjk(Path::new(exe)), expected, "{exe}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_way_to_start_a_game_works_while_one_is_open() {
+        let paths = scratch("open");
+        // Nothing here starts this build, which would do nothing.
+        let next = paths.root.join("kjk-next");
+        std::fs::write(&next, "#!/bin/sh\nexit 0\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&next, mode).unwrap();
+        let mut config = Config {
+            current: Some(crate::own::add(&paths, "next", &next).unwrap()),
+            ..Config::default()
+        };
+        assert!(!game_open(&paths));
+        let mut game = game_at(&paths.versions.join("v0.19.0"));
+        assert!(game_open(&paths));
+        for offered in [false, true] {
+            // Steam starts the launcher while a trial from before is open.
+            match play_now(&paths, &mut config, offered) {
+                PlayNow::NeedsWindow(why) => assert_eq!(why, ALREADY_OPEN),
+                PlayNow::Started(_) => panic!("two games are open"),
+            }
+        }
+        for started in [
+            play(&paths, &mut config, &[]),
+            begin(&paths, &config, &["join".into()]),
+        ] {
+            assert_eq!(started.err().as_deref(), Some(ALREADY_OPEN));
+        }
+        assert!(config.launched.is_empty(), "it did not start");
+        game.end();
+        assert!(!game_open(&paths), "nothing keeps Play from working");
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn no_folder_reads_as_an_option_of_a_program() {
+        open_folder(Path::new("-odd folder"));
+        let whole = std::env::current_dir().unwrap().join("-odd folder");
+        assert!(OPENED.lock().unwrap().contains(&whole));
+
+        let version = Installed {
+            tag: "v0.26.0".into(),
+            published_at: None,
+            prerelease: false,
+            installed_at: String::new(),
+            dir: "/kjk/0.26.0".into(),
+            adopted: false,
+            program: None,
+        };
+        for more in [&["--window"][..], &[]] {
+            let command = mod_command(&version, "try", Path::new("-odd"), more, &[]);
+            let args: Vec<&OsStr> = command.get_args().collect();
+            assert_eq!(args[args.len() - 2..], ["--", "-odd"]);
+            assert_eq!(args[2..2 + more.len()], *more);
         }
     }
 

@@ -2045,6 +2045,7 @@ dependencies = [
  "flate2",
  "gilrs",
  "image",
+ "libc",
  "rfd",
  "semver",
  "serde",
@@ -2053,6 +2054,7 @@ dependencies = [
  "sysinfo",
  "tar",
  "ureq",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

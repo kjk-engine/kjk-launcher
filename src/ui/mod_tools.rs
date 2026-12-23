@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::command::{End, Running};
+use crate::helper::Signal;
 use crate::mod_answers::{self, Said};
 use crate::my_mods::MyMod;
 use std::path::Path;
@@ -51,27 +52,38 @@ impl Tools {
         }
     }
 
-    /// Stops the pack and waits until kjk is gone. A trial is a game that the
-    /// player plays, so it goes on.
-    pub(super) fn stop_now(&mut self) {
-        if let Some(work) = self.pack.take() {
-            work.command.stop_now();
+    /// Stops the pack. A trial is a game that the player plays, so it goes
+    /// on.
+    pub(super) fn stop_pack(&self) {
+        if let Some(work) = &self.pack {
+            work.command.stop();
+        }
+    }
+
+    /// The signal that the kjk which packs a mod now is gone.
+    pub(super) fn pack_gone(&self) -> Option<Signal> {
+        self.pack.as_ref().map(|work| work.command.gone())
+    }
+
+    /// The number of the command that runs the trial, once it started.
+    pub(super) fn trial_number(&self) -> Option<u32> {
+        self.trial.as_ref()?.command.number()
+    }
+
+    /// Stops the command of the trial, because it runs on without a game.
+    pub(super) fn give_up_trial(&self) {
+        if let Some(work) = &self.trial {
+            work.command.give_up();
         }
     }
 }
 
 impl Work {
-    fn start(
-        ctx: &egui::Context,
-        one: &MyMod,
-        command: std::process::Command,
-        limit: Option<Duration>,
-    ) -> Work {
-        let wake = ctx.clone();
+    fn new(one: &MyMod, command: Running) -> Work {
         Work {
             folder: one.folder.clone(),
             name: one.name().to_string(),
-            command: Running::start(command, limit, move || wake.request_repaint()),
+            command,
         }
     }
 }
@@ -89,8 +101,7 @@ impl Ready {
         let trial = ended(&mut self.create.tools.trial, mod_answers::after_trial);
         let pack = ended(&mut self.create.tools.pack, mod_answers::after_pack);
         if trial.is_some() {
-            self.start_pad_poller(ctx);
-            self.service.refresh();
+            self.game_ended(ctx);
         }
         for said in [trial, pack].into_iter().flatten() {
             // Both can change what the cards show.
@@ -108,9 +119,16 @@ impl Ready {
         };
         let env = launch::play_env(&self.config);
         let command = launch::mod_command(version, "try", &one.folder, &["--window"], &env);
-        self.make_way_for_a_game();
+        let way = self.make_way_for_a_game();
         self.clear_error();
-        self.create.tools.trial = Some(Work::start(ctx, one, command, None));
+        self.watch.again();
+        let (paths, wake) = (self.paths.clone(), ctx.clone());
+        let before = move || {
+            way();
+            launch::no_game_open(&paths)
+        };
+        let command = Running::start_game(command, before, move || wake.request_repaint());
+        self.create.tools.trial = Some(Work::new(one, command));
     }
 
     pub(super) fn pack_mod(&mut self, ctx: &egui::Context, one: &MyMod) {
@@ -120,7 +138,9 @@ impl Ready {
         let env = config::kjk_env();
         let command = launch::mod_command(version, "pack", &one.folder, &[], &env);
         self.clear_error();
-        self.create.tools.pack = Some(Work::start(ctx, one, command, Some(PACK_LIMIT)));
+        let wake = ctx.clone();
+        let command = Running::start(command, Some(PACK_LIMIT), move || wake.request_repaint());
+        self.create.tools.pack = Some(Work::new(one, command));
     }
 
     /// Why `Try` does not work for the mod now.
@@ -152,14 +172,6 @@ impl Ready {
         } else {
             None
         }
-    }
-
-    /// Stops what must not run beside a game: the thread that reads the
-    /// controllers, so that kjk is the only program that uses them, and the
-    /// kjk that makes a picture.
-    pub(super) fn make_way_for_a_game(&mut self) {
-        self.stop_pad_poller();
-        self.create.pictures.stop_now();
     }
 }
 

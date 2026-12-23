@@ -186,8 +186,7 @@ fn kjk_makes_a_picture_for_each_mod_that_it_can_draw() {
     window.settle();
     assert!(!window.shows(MAKING));
     window.some_time();
-    let folder = window.folder("saber-one");
-    let line = format!("mod preview {} --json --actor You", folder.display());
+    let line = window.command_line("preview", "saber-one", "");
     // The rules have nothing to draw, kjk cannot find KOTOR II here, and it
     // draws no mod for Jedi Academy.
     assert_eq!(window.commands("preview"), [line]);
@@ -297,6 +296,6 @@ fn kjk_makes_no_picture_away_from_create_and_none_beside_a_game_or_a_job() {
         (stops.go_on)(&mut window);
         let pid = window.started_by("preview");
         window.ready().leave();
-        assert!(!runs(&pid), "{}: it stays behind", stops.name);
+        window.wait_until("the end after the window", |_| !runs(&pid));
     });
 }

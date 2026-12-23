@@ -10,6 +10,7 @@ use kjk_launcher::args::{self, Mode};
 fn main() -> eframe::Result {
     kjk_launcher::couch::prepare_linux_env();
     kjk_launcher::launch::vulkan_alone_under_reshade();
+    kjk_launcher::helper::end_on_signals();
     if let Some(home) = kjk_launcher::selfupdate::home() {
         kjk_launcher::selfupdate::clean(&home);
     }

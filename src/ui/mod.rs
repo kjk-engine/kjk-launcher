@@ -10,6 +10,7 @@ mod create_help;
 mod dialogs;
 mod drawings;
 mod frame;
+mod games;
 pub mod glyphs;
 mod inspector;
 mod lighting;
@@ -166,8 +167,25 @@ enum Outcome {
         to: PathBuf,
         result: Result<(), String>,
     },
-    /// The launcher's update failed (on success the new launcher runs and
-    /// this one has closed).
+    /// kjk's folder did not move to `to`, because kjk runs.
+    KjkRuns {
+        to: PathBuf,
+    },
+    /// A version was uninstalled, or why it was not.
+    Uninstalled {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// How many older versions were deleted.
+    DeletedOlder(usize),
+    /// The new launcher runs, and this one has to go.
+    SelfUpdated {
+        launcher: std::process::Child,
+        /// Steam counts the time while this launcher runs, so it waits for
+        /// the new one.
+        wait: bool,
+    },
+    /// The launcher's update failed.
     SelfUpdateFailed {
         link: String,
     },
@@ -183,15 +201,22 @@ enum Outcome {
     },
 }
 
+/// What a job does with files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    /// It downloads files, so the player can cancel it.
+    Download,
+    /// It changes files that no other program uses.
+    Files,
+    /// It moves or deletes the files of the mod service's version or of
+    /// kjk's folder, so the service stays stopped until the job ends.
+    KjkFiles,
+}
+
 struct Job {
     title: String,
+    kind: JobKind,
     progress: Arc<Progress>,
-    cancellable: bool,
-    /// The progress counts files and folders, not bytes.
-    items: bool,
-    /// The job moves the files of the mod service's version or of kjk's
-    /// folder, so the service stays stopped until the job ends.
-    stops_service: bool,
     done: mpsc::Receiver<Outcome>,
 }
 
@@ -389,8 +414,12 @@ struct Ready {
     catch_up: Vec<HistoryLine>,
     /// Whether this session looked for those changes yet.
     catch_up_checked: bool,
+    /// The game that Play starts now, on another thread.
+    starting: Option<games::Starting>,
     /// The end of the game that Play started while the launcher stays open.
     playing: Option<mpsc::Receiver<()>>,
+    /// What the launcher knows of games that it does not wait for.
+    watch: games::Watch,
     /// When the launcher last asked whether a game started elsewhere still
     /// runs.
     running_checked: Option<std::time::Instant>,
@@ -553,7 +582,9 @@ impl App {
                     leaving: false,
                     catch_up: Vec::new(),
                     catch_up_checked: false,
+                    starting: None,
                     playing: None,
+                    watch: games::Watch::default(),
                     running_checked: None,
                     mods,
                     create: create::CreateView::default(),
@@ -612,13 +643,22 @@ impl eframe::App for App {
         }
     }
 
-    /// The window closed. The mod service must not stay behind.
+    /// The window closed. No helper may stay behind, and no frame is drawn
+    /// any more, so the launcher waits for them here.
     fn on_exit(&mut self) {
         if let App::Ready(ready) = self {
             ready.leave();
+            ready.service.shut_down();
+        }
+        // The tests of the window run beside each other in one program.
+        if !cfg!(test) {
+            crate::helper::end_all();
         }
     }
 }
+
+/// How long a job that moves or deletes files waits for the helpers.
+const HELPERS_END: Duration = Duration::from_secs(5);
 
 /// "Checked for updates 3 minutes ago."
 fn checked_ago(minutes: u64) -> String {
@@ -735,6 +775,60 @@ impl Ready {
         }
     }
 
+    /// Runs `work` on another thread, and shows `title` with its progress
+    /// until it ends. No job starts while another one runs.
+    fn start_job(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        kind: JobKind,
+        work: impl FnOnce(&Arc<Progress>) -> Outcome + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        self.clear_error();
+        let progress = Arc::new(Progress::default());
+        let (tx, done) = mpsc::channel();
+        let worker = progress.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&worker));
+            ctx.request_repaint();
+        });
+        self.job = Some(Job {
+            title,
+            kind,
+            progress,
+            done,
+        });
+    }
+
+    /// As `start_job`, for a job that moves or deletes files of kjk. A
+    /// program that runs keeps its files, so the job first waits for the
+    /// helpers that end now: every one with `stop`, or only those that the
+    /// launcher stopped before.
+    fn start_kjk_files_job(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        stop: bool,
+        work: impl FnOnce(&Arc<Progress>) -> Outcome + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        let (kind, helpers) = if stop {
+            (JobKind::KjkFiles, self.stop_helpers())
+        } else {
+            (JobKind::Files, self.service.ending().to_vec())
+        };
+        self.start_job(ctx, title, kind, move |progress| {
+            crate::helper::wait_for_all(&helpers, HELPERS_END);
+            work(progress)
+        });
+    }
+
     fn start_install(&mut self, ctx: &egui::Context, release: Release, make_current: bool) {
         if self.job.is_some() {
             return;
@@ -749,52 +843,41 @@ impl Ready {
             self.notice = Some(Notice::Info(text));
             return;
         }
-        self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let paths = self.paths.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
         let title = format!("Installing {name}");
-        std::thread::spawn(move || {
-            let result = install::install(&paths, &release, &worker);
-            let _ = tx.send(Outcome::Installed {
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            Outcome::Installed {
                 make_current,
-                result,
-            });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title,
-            progress,
-            cancellable: true,
-            items: false,
-            stops_service: false,
-            done: rx,
+                result: install::install(&paths, &release, progress),
+            }
         });
     }
 
     fn start_move(&mut self, ctx: &egui::Context, to: PathBuf) {
-        self.clear_error();
-        // A running program cannot move on Windows.
-        self.stop_helpers();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let versions = self.installed.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let moved = install::move_installs(&versions, &to, &worker);
-            let _ = tx.send(Outcome::Moved { to, moved });
-            ctx.request_repaint();
+        let title = "Moving installed versions".to_string();
+        self.start_kjk_files_job(ctx, title, true, move |progress| {
+            let moved = install::move_installs(&versions, &to, progress);
+            Outcome::Moved { to, moved }
         });
-        self.job = Some(Job {
-            title: "Moving installed versions".into(),
-            progress,
-            cancellable: false,
-            items: false,
-            stops_service: true,
-            done: rx,
+    }
+
+    fn uninstall(&mut self, ctx: &egui::Context, tag: String) {
+        // The service of the selected version runs from its folder.
+        let selected = self.config.current.as_deref() == Some(tag.as_str());
+        let paths = self.paths.clone();
+        let title = format!("Uninstalling {}", release_menu::title(&tag));
+        self.start_kjk_files_job(ctx, title, selected, move |_| {
+            let result = install::uninstall(&paths, &tag);
+            Outcome::Uninstalled { tag, result }
+        });
+    }
+
+    fn delete_older(&mut self, ctx: &egui::Context) {
+        let (paths, config) = (self.paths.clone(), self.config.clone());
+        let title = "Deleting older versions".to_string();
+        self.start_kjk_files_job(ctx, title, false, move |_| {
+            Outcome::DeletedOlder(install::delete_older(&paths, &config).len())
         });
     }
 
@@ -860,15 +943,6 @@ impl Ready {
                 ctx.set_zoom_factor(1.0);
             }
         }
-    }
-
-    /// Stops and drops the hardware `gilrs` poller cleanly before spawning kjk.
-    pub(super) fn stop_pad_poller(&mut self) {
-        if let Some(mut poller) = self.pad_poller.take() {
-            poller.stop();
-        }
-        self.scroll_velocity = 0.0;
-        self.pending_pad_actions.clear();
     }
 
     /// Restarts the hardware `gilrs` poller (e.g. if spawning kjk failed).
@@ -1030,39 +1104,25 @@ impl Ready {
         }
     }
 
-    /// Moves kjk's folder to `to` on a background thread. While kjk runs it
-    /// does not start, and says why.
-    fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) -> Result<(), String> {
-        // The service of the launcher keeps files of kjk's folder open. It
-        // starts again by itself when the move does not start.
-        self.stop_helpers();
-        if launch::kjk_running(&self.paths.versions) {
-            return Err("kjk is still running. Close it, then press Move again.".into());
-        }
+    /// Moves kjk's folder to `to` on another thread. While kjk runs it stays,
+    /// and the question comes back and says why. The mod service keeps files
+    /// of the folder open, so it stops first.
+    fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) {
         let (Some(from), Some(default)) =
             (self.paths.kjk_data.clone(), config::default_kjk_folder())
         else {
-            return Ok(());
+            return;
         };
-        self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = folders::move_kjk_folder(&from, &to, &default, &worker);
-            let _ = tx.send(Outcome::KjkMoved { from, to, result });
-            ctx.request_repaint();
+        let versions = self.paths.versions.clone();
+        let title = "Moving the kjk folder".to_string();
+        self.start_kjk_files_job(ctx, title, true, move |progress| {
+            if launch::kjk_running(&versions) {
+                return Outcome::KjkRuns { to };
+            }
+            progress.items.store(true, Ordering::Relaxed);
+            let result = folders::move_kjk_folder(&from, &to, &default, progress);
+            Outcome::KjkMoved { from, to, result }
         });
-        self.job = Some(Job {
-            title: "Moving the kjk folder".into(),
-            progress,
-            cancellable: false,
-            items: true,
-            stops_service: true,
-            done: rx,
-        });
-        Ok(())
     }
 
     /// Makes `to`, which already has kjk's files, kjk's folder. The
@@ -1136,7 +1196,7 @@ impl Ready {
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_folder_check();
         self.poll_lighting();
-        self.poll_game(ctx);
+        self.keep_games(ctx);
         if let Some(rx) = &self.checking {
             if let Ok((releases, launcher)) = rx.try_recv() {
                 self.checking = None;
@@ -1185,6 +1245,33 @@ impl Ready {
                     Err(e) => Notice::Error(format!("The kjk folder could not be moved. {e}")),
                 });
                 self.reload_paths(false);
+            }
+            Outcome::KjkRuns { to } => {
+                self.confirm = Some(Confirm::MoveKjk(to));
+                self.confirm_problem =
+                    Some("kjk is still running. Close it, then press Move again.".into());
+            }
+            Outcome::Uninstalled { tag, result } => {
+                let name = release_menu::title(&tag);
+                self.notice = Some(match result {
+                    Ok(()) => Notice::Info(format!("Uninstalled {name}.")),
+                    Err(e) => Notice::Error(e),
+                });
+            }
+            Outcome::DeletedOlder(deleted) => {
+                self.notice = Some(Notice::Info(match deleted {
+                    0 => "No version was deleted. Close kjk and try again.".to_string(),
+                    1 => "Deleted 1 older version.".to_string(),
+                    n => format!("Deleted {n} older versions."),
+                }));
+            }
+            Outcome::SelfUpdated { launcher, wait } => {
+                if wait {
+                    self.hide_until_the_end(ctx, launcher);
+                } else {
+                    self.leave();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             Outcome::SelfUpdateFailed { link } => {
                 self.self_update_failed = Some((
@@ -1670,44 +1757,22 @@ impl Ready {
     /// arguments, then closes this window (or waits under Steam). A failure
     /// leaves this launcher running.
     fn start_self_update(&mut self, ctx: &egui::Context, release: Release) {
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let downloads = self.paths.downloads.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
         let forward_args: Vec<String> = std::env::args().skip(1).collect();
-        let stay_alive = self.from_steam || couch::under_steam();
+        let wait = self.stays_for_steam();
         let title = format!(
             "Updating the launcher to {}",
             release_menu::number(&release.tag_name)
         );
-        std::thread::spawn(move || {
-            match crate::selfupdate::update(&release, &downloads, &worker, &forward_args) {
-                Ok(mut child) => {
-                    if stay_alive {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
-                        std::process::exit(code);
-                    } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            match crate::selfupdate::update(&release, &downloads, progress, &forward_args) {
+                Ok(launcher) => Outcome::SelfUpdated { launcher, wait },
                 Err(e) => {
                     eprintln!("launcher update: {e}");
-                    let link = release.html_url.clone();
-                    let _ = tx.send(Outcome::SelfUpdateFailed { link });
+                    let link = release.html_url;
+                    Outcome::SelfUpdateFailed { link }
                 }
             }
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title,
-            progress,
-            cancellable: true,
-            items: false,
-            stops_service: false,
-            done: rx,
         });
     }
 
@@ -1770,8 +1835,9 @@ impl Ready {
     fn progress(&mut self, ui: &mut egui::Ui) {
         let Some(job) = &self.job else { return };
         let (stage, done, total) = job.progress.snapshot();
-        let items = job.items || job.progress.items.load(Ordering::Relaxed);
-        let cancellable = job.cancellable && !job.progress.locked.load(Ordering::Relaxed);
+        let items = job.progress.items.load(Ordering::Relaxed);
+        let locked = job.progress.locked.load(Ordering::Relaxed);
+        let cancellable = job.kind == JobKind::Download && !locked;
         let fraction = if total > 0 {
             done as f32 / total as f32
         } else {

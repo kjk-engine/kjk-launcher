@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::command::{End, Running};
+use crate::helper::Signal;
 use crate::my_mods::MyMod;
 use crate::pictures::{self, Files, Picture, Stamp};
 use std::collections::BTreeMap;
@@ -230,18 +231,15 @@ impl Pictures {
 
     /// Lets kjk stop making the picture. The launcher starts it again when
     /// it can.
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         if let Some(making) = &self.making {
             making.command.stop();
         }
     }
 
-    /// As `stop`, and waits until kjk is gone.
-    pub(super) fn stop_now(&mut self) {
-        if let Some(making) = self.making.take() {
-            making.command.stop_now();
-            self.tried.remove(&making.folder);
-        }
+    /// The signal that the kjk which makes a picture now is gone.
+    pub(super) fn gone(&self) -> Option<Signal> {
+        self.making.as_ref().map(|making| making.command.gone())
     }
 
     /// Notices that kjk made the picture, or that it did not. Returns
@@ -253,7 +251,7 @@ impl Pictures {
         let Some(Making { folder, .. }) = self.making.take() else {
             return false;
         };
-        let made = matches!(&end, End::Answer(answer) if answer["ok"] == true);
+        let made = matches!(&end, End::Answer { said, worked: true } if said["ok"] == true);
         if end == End::Stopped {
             self.tried.remove(&folder);
         } else if !made {

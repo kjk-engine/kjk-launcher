@@ -210,10 +210,8 @@ impl Window {
         let (_, done) = mpsc::channel();
         self.ready().job = Some(Job {
             title: "Installing".into(),
+            kind: JobKind::Files,
             progress: Arc::default(),
-            cancellable: false,
-            items: false,
-            stops_service: false,
             done,
         });
     }
@@ -291,10 +289,11 @@ impl Window {
 }
 
 impl Drop for Window {
-    /// Stops the service, so that no process stays behind.
+    /// Stops the helpers, so that no process stays behind.
     fn drop(&mut self) {
         if let App::Ready(ready) = self.harness.state_mut() {
-            ready.leave();
+            ready.leaving = true;
+            crate::helper::wait_for_all(&ready.stop_helpers(), PATIENCE);
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -326,6 +325,7 @@ mod controller;
 mod create;
 mod create_focus;
 mod create_help;
+mod games;
 mod gamescope;
 mod leaving;
 mod library;

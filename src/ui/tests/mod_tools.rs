@@ -15,7 +15,7 @@ fn rules(id: &str, name: &str) -> Value {
 }
 
 /// Create with two mods. `modes` says how the commands of kjk act.
-fn two_mods(name: &str, modes: &[(&str, &str)]) -> Window {
+pub(super) fn two_mods(name: &str, modes: &[(&str, &str)]) -> Window {
     let mods = vec![rules("one", "First Mod"), rules("two", "Second Mod")];
     let mut window = Window::making(name, mods, modes);
     window.wait_until("the report of kjk", |window| {
@@ -43,10 +43,10 @@ impl Window {
         fs::write(self.dir.join(format!("{command}.go")), "").unwrap();
     }
 
-    fn command_line(&self, command: &str, id: &str, more: &str) -> String {
+    pub(super) fn command_line(&self, command: &str, id: &str, more: &str) -> String {
         let folder = self.folder(id);
         format!(
-            "mod {command} {} {more}--json --actor You",
+            "mod {command} {more}--json --actor You -- {}",
             folder.display()
         )
     }
@@ -109,49 +109,6 @@ fn the_focus_goes_to_the_card_when_its_button_stops_working() {
 }
 
 #[test]
-fn play_and_try_never_start_two_games() {
-    let mut window = two_mods("try-and-play", &[("try", "wait")]);
-    fs::write(window.dir.join("every_game"), "").unwrap();
-    window.ready().games = Games::Stale;
-    let ready = |window: &mut Window| window.ready().game_there(Game::Tsl) == Some(true);
-    window.wait_until("every game", ready);
-    // How many controls with these words work.
-    let working = |window: &mut Window, tab: Tab, words: &str| {
-        window.ready().open_tab(tab);
-        window.settle();
-        let nodes = (window.harness).query_all(egui_kittest::kittest::by().recursive(true));
-        let nodes = nodes.map(|node| node.accesskit_node());
-        let named = nodes.filter(|node| node.label().as_deref() == Some(words));
-        let click = egui::accesskit::Action::Click;
-        named
-            .filter(|node| !node.is_disabled() && node.data().supports_action(click))
-            .count()
-    };
-    // The tab has the name Play too.
-    assert_eq!(working(&mut window, Tab::Play, "Play"), 2);
-    assert_eq!(working(&mut window, Tab::Mods, "Play KOTOR"), 1);
-    window.ready().open_tab(Tab::Create);
-    window.settle();
-    window.click("Try");
-    assert_eq!(working(&mut window, Tab::Play, "Play"), 1);
-    for (tab, words) in [
-        (Tab::Play, "Running"),
-        (Tab::Mods, "Running"),
-        (Tab::Mods, "Play KOTOR"),
-    ] {
-        assert_eq!(working(&mut window, tab, words), 0, "{words}");
-    }
-    window.go("try");
-    window.wait_until("the end", |window| !window.ready().game_running());
-    window.ready().open_tab(Tab::Create);
-    // The game that Play started counts for `Try` too.
-    let (_game, playing) = mpsc::channel();
-    window.ready().playing = Some(playing);
-    window.settle();
-    assert!(!window.works("First Mod", "Try"));
-}
-
-#[test]
 fn a_trial_ends_the_picture_that_kjk_makes() {
     let mods = vec![mine("saber-one", "Red Saber", "Claude", K1, &[])];
     let modes = [("preview", "hang"), ("try", "wait")];
@@ -161,6 +118,7 @@ fn a_trial_ends_the_picture_that_kjk_makes() {
     let one = window.ready().create.mods().unwrap()[0].clone();
     window.ready().try_mod(&ctx, &one);
     assert!(window.ready().game_running());
+    window.wait_until("the game", |window| !window.commands("try").is_empty());
     assert!(!runs(&pid), "both use the graphics card");
 }
 
@@ -290,7 +248,7 @@ fn closing_the_launcher_ends_a_pack_but_not_a_game() {
     window.click("KOTOR II");
     assert!(window.shows("You have no mods for KOTOR II here yet."));
     window.ready().leave();
-    assert!(!runs(&pack), "the pack stays behind");
+    window.wait_until("the end of the pack", |_| !runs(&pack));
     assert!(runs(&game), "the player still plays");
     let kill = std::process::Command::new("kill").arg(&game).status();
     assert!(kill.unwrap().success());

@@ -27,9 +27,15 @@ pub struct Show {
 /// What to say after the trial of the mod `name` in `folder`, or `None` when
 /// the game ended as it should.
 pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
-    let (why, log) = match end {
-        End::Answer(answer) if answer["ok"] == true => {
-            let failure = answer["failure"].as_str()?;
+    // An older kjk answers `"ok": true` also when the trial failed, and a newer
+    // one answers `"ok": false`. `failure` says why in both.
+    let ended = match end {
+        End::Answer { said, .. } => said["failure"].as_str().map(|failure| (said, failure)),
+        _ => None,
+    };
+    let (why, log) = match (ended, end) {
+        (None, End::Answer { said, worked: true }) if said["ok"] == true => return None,
+        (Some((answer, failure)), _) => {
             let log = answer["log_files"][0].as_str().map(PathBuf::from);
             // Without a log the game did not start, and kjk's reason is only
             // that the mod has mistakes. The first mistake says more.
@@ -38,7 +44,7 @@ pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
             let mistake = first_problem(issues, folder).filter(|_| log.is_none());
             (mistake.unwrap_or_else(|| problem(failure, folder)), log)
         }
-        other => (other_reason(other, folder)?, None),
+        (None, _) => (other_reason(end, folder)?, None),
     };
     Some(Said {
         done: false,
@@ -53,10 +59,8 @@ pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
 /// What to say after kjk packed the mod `name` in `folder`, or did not.
 pub fn after_pack(end: &End, name: &str, folder: &Path) -> Option<Said> {
     let name = quoted(name);
-    if let End::Answer(answer) = end {
-        let file = answer["output"]
-            .as_str()
-            .filter(|_| answer["status"] == "ok");
+    if let End::Answer { said, worked: true } = end {
+        let file = said["output"].as_str().filter(|_| said["status"] == "ok");
         if let Some(file) = file.map(Path::new) {
             return Some(Said {
                 done: true,
@@ -83,8 +87,9 @@ fn other_reason(end: &End, folder: &Path) -> Option<String> {
         End::Stopped => return None,
         End::TooLong => "kjk took too long, so the launcher stopped it.".into(),
         End::NotStarted(why) => format!("kjk could not start. {}", sentence(why)),
+        End::NotNow(why) => why.clone(),
         End::NoAnswer => NO_ANSWER.into(),
-        End::Answer(answer) => {
+        End::Answer { said: answer, .. } => {
             let errors = answer["diagnostics"].as_array().into_iter().flatten();
             let mut errors = errors.filter(|one| one["severity"] == "error");
             let first = errors.next().and_then(|one| one["message"].as_str());
@@ -109,9 +114,13 @@ mod tests {
         after_pack(&end, "Red \"Saber\"", Path::new(FOLDER))
     }
 
+    fn answer(said: Value, worked: bool) -> End {
+        End::Answer { said, worked }
+    }
+
     /// An answer of `kjk mod try`, with `change` made to it.
     fn tried(change: impl FnOnce(&mut Value)) -> End {
-        let mut answer = json!({
+        let mut said = json!({
             "failure": null,
             "game": "k1",
             "log_files": ["/kjk/mods/trials/17-red-saber/log.txt"],
@@ -125,8 +134,9 @@ mod tests {
                 "issues": [], "log": [], "said": [], "shown": [], "untrusted": true,
             },
         });
-        change(&mut answer);
-        End::Answer(answer)
+        change(&mut said);
+        let worked = said["failure"].is_null();
+        answer(said, worked)
     }
 
     #[test]
@@ -156,6 +166,31 @@ mod tests {
         let button = "Open log folder";
         assert_eq!(said.show, Some(Show { button, folder }));
         assert!(!said.done);
+    }
+
+    #[test]
+    fn a_failed_trial_reads_the_same_from_an_older_and_a_newer_kjk() {
+        let failed = |ok: bool, worked: bool| {
+            let End::Answer { mut said, .. } = tried(|_| {}) else {
+                unreachable!()
+            };
+            said["ok"] = json!(ok);
+            said["failure"] = json!("The game did not open.");
+            trial(answer(said, worked)).unwrap()
+        };
+        let newer = failed(false, false);
+        assert_eq!(
+            newer.words,
+            "Trying \"Red 'Saber'\" did not work. The game did not open."
+        );
+        assert!(newer.show.is_some());
+        assert_eq!(failed(true, false), newer);
+        assert_eq!(failed(true, true), newer);
+        // An error without a reason is still an error.
+        let End::Answer { said, .. } = tried(|_| {}) else {
+            unreachable!()
+        };
+        assert!(!trial(answer(said, false)).unwrap().done);
     }
 
     #[test]
@@ -200,7 +235,7 @@ mod tests {
     #[test]
     fn a_packed_mod_says_where_its_file_is() {
         let file = "/kjk/studio/projects/red-saber-0.1.0.kjkmod";
-        let said = pack(End::Answer(json!({
+        let packed = json!({
             "bytes": 1401,
             "converted": [],
             "entries": 3,
@@ -210,8 +245,8 @@ mod tests {
             "status": "ok",
             "version": "0.1.0",
             "warnings": [],
-        })));
-        let said = said.unwrap();
+        });
+        let said = pack(answer(packed.clone(), true)).unwrap();
         assert!(said.done);
         assert_eq!(
             said.words,
@@ -220,19 +255,22 @@ mod tests {
         let folder = PathBuf::from("/kjk/studio/projects");
         let button = "Show file";
         assert_eq!(said.show, Some(Show { button, folder }));
+        // A command that ended with an error made no package.
+        assert!(!pack(answer(packed, false)).unwrap().done);
     }
 
     #[test]
     fn a_failed_pack_names_the_file_and_the_line() {
-        let answer = |message: &str| {
-            End::Answer(json!({
+        let refused = |message: &str| {
+            let said = json!({
                 "diagnostics": [
                     { "code": "KJK-W001", "message": "A warning.", "severity": "warning" },
                     { "code": "KJK-M004", "hint": "Correct it.", "message": message, "severity": "error" },
                 ],
                 "schema_version": 1,
                 "status": "error",
-            }))
+            });
+            answer(said, false)
         };
         for (message, sentence) in [
             (
@@ -244,7 +282,7 @@ mod tests {
                 "Line 1 of mod.toml has a mistake (invalid basic string).",
             ),
         ] {
-            let said = pack(answer(message)).unwrap();
+            let said = pack(refused(message)).unwrap();
             let words = format!("kjk could not pack \"Red 'Saber'\". {sentence}");
             assert_eq!((said.done, said.words), (false, words));
         }
@@ -259,11 +297,16 @@ mod tests {
         });
         for (end, reason) in [
             (
-                End::Answer(refused),
+                answer(refused, false),
                 "This works only with mods for KOTOR and KOTOR II.",
             ),
-            (End::Answer(json!({})), "kjk ended without an answer."),
+            (answer(json!({}), true), "kjk ended without an answer."),
+            (answer(json!({}), false), "kjk ended without an answer."),
             (End::NoAnswer, "kjk ended without an answer."),
+            (
+                End::NotNow("A game is already open. Close it first.".into()),
+                " A game is already open. Close it first.",
+            ),
             (
                 End::NotStarted("no such file".into()),
                 "kjk could not start. No such file.",

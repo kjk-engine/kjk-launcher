@@ -15,6 +15,7 @@ pub mod folders;
 pub mod game_setup;
 pub mod github;
 pub mod guides;
+pub mod helper;
 pub mod install;
 pub mod kept;
 pub mod kjk_report;

@@ -6,6 +6,7 @@
 //! about kjk running, and the changes made while the launcher was closed.
 
 use super::ask::Held;
+use super::games::Then;
 use super::mods_list::{self, menu_item, menu_line};
 use super::*;
 use crate::activity;
@@ -451,14 +452,7 @@ impl Ready {
     fn play_from_mods(&mut self, ctx: &egui::Context, game: Game) {
         let direct = self.service.has("play_game").then_some(game);
         let args = game_args(&self.args, direct);
-        self.make_way_for_a_game();
-        match launch::play(&self.paths, &mut self.config, &args) {
-            Ok(started) => self.watch_game(ctx, started.child),
-            Err(e) => {
-                self.start_pad_poller(ctx);
-                self.notice = Some(Notice::Error(e));
-            }
-        }
+        self.start_game(ctx, args, Then::Stay);
     }
 
     /// Offers Undo for a deleted profile, once the service deleted it and

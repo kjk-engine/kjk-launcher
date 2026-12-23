@@ -539,19 +539,20 @@ fn untar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
 
 /// Uninstalls a version. The folder is renamed first, which Windows
 /// refuses while the version runs, so a running kjk is never half deleted.
-/// When it was the current version, the newest one left becomes current.
 /// A build the player added is only taken off the list; its files stay.
-pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), String> {
+pub fn uninstall(paths: &Paths, tag: &str) -> Result<(), String> {
     if crate::own::is_own(tag) {
-        crate::own::remove(paths, tag)?;
-        if config.current.as_deref() == Some(tag) {
-            config.current = installed(paths).first().map(|i| i.tag.clone());
-        }
-        return Ok(());
+        return crate::own::remove(paths, tag);
     }
     let version = find(paths, tag).ok_or_else(|| format!("{tag} is not installed"))?;
     delete_folder(&version.dir)
-        .map_err(|e| format!("could not uninstall {tag} (is it running?): {e}"))?;
+        .map_err(|e| format!("could not uninstall {tag} (is it running?): {e}"))
+}
+
+/// As `uninstall`. When it was the current version, the newest one left
+/// becomes current.
+pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), String> {
+    uninstall(paths, tag)?;
     if config.current.as_deref() == Some(tag) {
         config.current = installed(paths).first().map(|i| i.tag.clone());
     }

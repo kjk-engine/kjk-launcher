@@ -5,8 +5,47 @@
 use crate::config::{Config, MOVED_TO};
 use crate::install::Progress;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// `path` in the form in which the launcher compares it with another path.
+/// It has no `.` and no `..`. On Windows it also has no `\\?\` before the
+/// drive and only small letters, because Windows takes `C:\Kjk` and
+/// `c:\kjk` for one folder. This does not look at the disk.
+pub fn comparable(path: &Path) -> PathBuf {
+    comparable_on(path, cfg!(windows))
+}
+
+fn comparable_on(path: &Path, windows: bool) -> PathBuf {
+    let text;
+    let path = if windows {
+        let words = path.to_string_lossy();
+        let words = match words.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => words.strip_prefix(r"\\?\").unwrap_or(&words).to_string(),
+        };
+        text = words.replace('\\', "/").to_lowercase();
+        Path::new(&text)
+    } else {
+        path
+    };
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Whether `path` is `folder` or something in it, by their names.
+pub fn inside(path: &Path, folder: &Path) -> bool {
+    comparable(path).starts_with(comparable(folder))
+}
 
 /// Moves `from` to `to`: a rename, or a copy and then a delete when the
 /// two are on different drives. A file or folder that already exists at
@@ -252,6 +291,23 @@ pub fn point_to(default: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_ways_to_write_one_path_compare_as_equal() {
+        for (one, other, windows) in [
+            (r"\\?\C:\Games\kjk", r"c:\games\kjk", true),
+            (r"C:/Games/kjk/", r"C:\Games\kjk", true),
+            (r"\\?\UNC\nas\kjk", r"\\nas\kjk", true),
+            ("/home/p/./kjk/../kjk", "/home/p/kjk", false),
+        ] {
+            let comparable = |path: &str| comparable_on(Path::new(path), windows);
+            assert_eq!(comparable(one), comparable(other), "{one}");
+        }
+        let comparable = |path: &str| comparable_on(Path::new(path), false);
+        assert_ne!(comparable("/home/p/kjk"), comparable("/home/p/KJK"));
+        assert!(inside(Path::new("/a/b/c"), Path::new("/a/x/../b")));
+        assert!(!inside(Path::new("/a/bc"), Path::new("/a/b")));
+    }
 
     /// A fresh temporary folder for one test.
     fn scratch(name: &str) -> PathBuf {

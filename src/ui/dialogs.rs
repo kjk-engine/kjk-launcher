@@ -187,15 +187,9 @@ impl Ready {
             self.confirm_problem = None;
             return;
         };
-        // While kjk runs, the move waits in its dialog until the player
-        // closes kjk and presses Move again.
-        if let Some(Confirm::MoveKjk(to)) = &self.confirm {
-            if let Err(why) = self.start_kjk_move(ctx, to.clone()) {
-                self.confirm_problem = Some(why);
-                return;
-            }
-        }
-        let confirm = self.confirm.take().unwrap();
+        let Some(confirm) = self.confirm.take() else {
+            return;
+        };
         self.confirm_problem = None;
         match confirm {
             Confirm::Restore(path) => {
@@ -206,34 +200,13 @@ impl Ready {
                     Err(e) => Notice::Error(e),
                 });
             }
-            Confirm::Uninstall(tag) => {
-                // The service of the selected version runs from its folder.
-                if self.config.current.as_deref() == Some(tag.as_str()) {
-                    self.stop_helpers();
-                }
-                self.service.wait_for_the_end();
-                self.notice = Some(match install::remove(&self.paths, &mut self.config, &tag) {
-                    Ok(()) => Notice::Info(format!("Uninstalled {}.", release_menu::title(&tag))),
-                    Err(e) => Notice::Error(e),
-                });
-                self.save();
-            }
-            Confirm::DeleteOlder => {
-                self.service.wait_for_the_end();
-                let removed = install::delete_older(&self.paths, &self.config);
-                self.notice = Some(Notice::Info(match removed.len() {
-                    0 => "No version was deleted. Close kjk and try again.".to_string(),
-                    1 => "Deleted 1 older version.".to_string(),
-                    n => format!("Deleted {n} older versions."),
-                }));
-                self.save();
-            }
+            Confirm::Uninstall(tag) => self.uninstall(ctx, tag),
+            Confirm::DeleteOlder => self.delete_older(ctx),
             Confirm::UseOlder(tag) => {
                 self.config.current = Some(tag);
                 self.save();
             }
-            // Started above.
-            Confirm::MoveKjk(_) => {}
+            Confirm::MoveKjk(to) => self.start_kjk_move(ctx, to),
             Confirm::UseKjk(to) => self.use_kjk_folder(to),
             Confirm::MoveMissingLibrary { to, .. } => self.move_library_to(to, true),
             Confirm::ChangeFolder(dir) => {

@@ -259,26 +259,12 @@ impl Ready {
         if self.job.is_some() {
             return;
         }
-        self.clear_error();
         self.lighting_done.remove(game.key());
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let kjk = current.binary();
-        let downloads = self.paths.downloads.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = light::download(&kjk, &offers, &downloads, &worker);
-            let _ = tx.send(Outcome::Lighting { game, result });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title: format!("Downloading the new lighting for {}", game.name()),
-            progress,
-            cancellable: true,
-            items: false,
-            stops_service: false,
-            done: rx,
+        let (kjk, downloads) = (current.binary(), self.paths.downloads.clone());
+        let title = format!("Downloading the new lighting for {}", game.name());
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            let result = light::download(&kjk, &offers, &downloads, progress);
+            Outcome::Lighting { game, result }
         });
     }
 
@@ -287,25 +273,13 @@ impl Ready {
         if self.job.is_some() {
             return;
         }
-        self.clear_error();
         self.lighting_done.remove(game.key());
-        let progress = Arc::new(Progress::default());
-        progress.stage("Removing");
-        let (tx, rx) = mpsc::channel();
         let kjk = current.binary();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let title = format!("Removing the new lighting for {}", game.name());
+        self.start_job(ctx, title, JobKind::Files, move |progress| {
+            progress.stage("Removing");
             let result = light::remove(&kjk, game);
-            let _ = tx.send(Outcome::LightingRemoved { game, result });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title: format!("Removing the new lighting for {}", game.name()),
-            progress,
-            cancellable: false,
-            items: false,
-            stops_service: false,
-            done: rx,
+            Outcome::LightingRemoved { game, result }
         });
     }
 

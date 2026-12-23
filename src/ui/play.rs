@@ -2,6 +2,7 @@
 //! "Setup" rows for the games, and the selected version's
 //! release notes.
 
+use super::games::Then;
 use super::*;
 
 impl Ready {
@@ -123,37 +124,14 @@ impl Ready {
     /// keeps it open after Play. When Steam started the launcher, the
     /// window hides until kjk exits.
     fn play(&mut self, ctx: &egui::Context) {
-        let stay_alive = self.from_steam || crate::couch::under_steam();
-        self.make_way_for_a_game();
-        match launch::play(&self.paths, &mut self.config, &self.args) {
-            Ok(started) if stay_alive => {
-                // Steam counts the time while the launcher runs: it
-                // stays, hidden, until kjk exits. The thread below ends the
-                // launcher at once, so the mod service stops now. Wayland
-                // cannot hide a window, so the window is also minimized and
-                // Play says that kjk runs.
-                self.leave();
-                self.kjk_running = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                let mut child = started.child;
-                std::thread::spawn(move || {
-                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
-                    std::process::exit(code);
-                });
-            }
-            Ok(started) if self.config.keep_open_after_play => {
-                self.watch_game(ctx, started.child);
-            }
-            Ok(_) => {
-                self.leave();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            Err(e) => {
-                self.start_pad_poller(ctx);
-                self.notice = Some(Notice::Error(e));
-            }
-        }
+        let then = if self.stays_for_steam() {
+            Then::Hide
+        } else if self.config.keep_open_after_play {
+            Then::Stay
+        } else {
+            Then::Close
+        };
+        self.start_game(ctx, self.args.clone(), then);
     }
 
     /// "What is new in 0.19.0" and the selected version's release notes on
