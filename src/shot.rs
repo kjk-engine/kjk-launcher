@@ -1,7 +1,7 @@
 //! A picture of the window, to check its look without a screen grab.
 //! `KJK_LAUNCHER_SHOT=<file.png>` saves the window once it has drawn a few
 //! frames and nothing is loading, then closes it.
-//! `KJK_LAUNCHER_TAB=play|mods|settings` picks the tab the window opens
+//! `KJK_LAUNCHER_TAB=play|mods|create|settings` picks the tab the window opens
 //! on (`versions` opens the Versions page of Settings).
 //! `KJK_LAUNCHER_PAGE=general|games|mods|saves|versions|ai` picks the page
 //! Settings opens on. `KJK_LAUNCHER_SIZE=800x520` opens the window at that

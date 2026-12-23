@@ -677,7 +677,12 @@ impl Ready {
 }
 
 /// The whole page in a scroll area, applying right-stick `scroll_delta`.
-fn scrolling(ui: &mut egui::Ui, salt: &str, scroll_delta: f32, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn scrolling(
+    ui: &mut egui::Ui,
+    salt: &str,
+    scroll_delta: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])

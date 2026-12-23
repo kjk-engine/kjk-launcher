@@ -290,6 +290,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
 }
 
 mod controller;
+mod create;
 mod gamescope;
 mod leaving;
 mod library;

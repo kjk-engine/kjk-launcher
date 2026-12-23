@@ -77,33 +77,57 @@ enum ProfileAction {
     Import,
 }
 
+/// Why a tab that needs the mod service cannot show the mods yet.
+pub(super) enum NoService {
+    /// No version of kjk is installed.
+    NoKjk,
+    Starting,
+    /// The selected kjk is too old for the tab, or too new for the launcher.
+    Unsupported(Unsupported),
+    Refused(String),
+    Stopped,
+}
+
 impl Ready {
+    /// Why the mod service has nothing to show yet, or `None` once it does.
+    pub(super) fn no_service(&self) -> Option<NoService> {
+        if self.current().is_none() {
+            return Some(NoService::NoKjk);
+        }
+        match self.service.state().clone() {
+            State::Ready if self.service.view().loaded => None,
+            State::Idle | State::Starting | State::Ready => Some(NoService::Starting),
+            State::Unsupported(why) => Some(NoService::Unsupported(why)),
+            State::Refused(why) => Some(NoService::Refused(why)),
+            State::Stopped => Some(NoService::Stopped),
+        }
+    }
+
+    /// What Mods and Create show in place of the mods while there are none
+    /// to show: why, and what the player can do about it.
+    pub(super) fn service_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, why: NoService) {
+        match why {
+            NoService::NoKjk => self.mods_without_kjk(ui, ctx),
+            NoService::Starting => widgets::muted(ui, "Starting mod service…"),
+            NoService::Unsupported(why) => self.mods_unsupported(ui, ctx, why),
+            NoService::Refused(why) => widgets::panel(ui, |ui| {
+                ui.label(widgets::text(
+                    "The mod service refused the launcher",
+                    Text::Heading,
+                    theme::INK,
+                ));
+                widgets::muted(ui, why);
+            }),
+            NoService::Stopped => self.mods_stopped(ui),
+        }
+    }
+
     /// The Mods tab. Until the service answers, it shows the state of the
     /// mod service, with `SPACE_4` around it.
     pub(super) fn mods_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.current().is_none() {
-            mods_list::margin(ui, |ui| self.mods_without_kjk(ui, ctx));
-            return;
-        }
-        match self.service.state().clone() {
-            State::Ready if self.service.view().loaded => self.mods_view(ui),
-            State::Idle | State::Starting | State::Ready => {
-                mods_list::margin(ui, |ui| widgets::muted(ui, "Starting mod service…"));
-            }
-            State::Unsupported(why) => {
-                mods_list::margin(ui, |ui| self.mods_unsupported(ui, ctx, why));
-            }
-            State::Refused(why) => mods_list::margin(ui, |ui| {
-                widgets::panel(ui, |ui| {
-                    ui.label(widgets::text(
-                        "The mod service refused the launcher",
-                        Text::Heading,
-                        theme::INK,
-                    ));
-                    widgets::muted(ui, why);
-                });
-            }),
-            State::Stopped => mods_list::margin(ui, |ui| self.mods_stopped(ui)),
+        match self.no_service() {
+            Some(why) => mods_list::margin(ui, |ui| self.service_panel(ui, ctx, why)),
+            None => self.mods_view(ui),
         }
     }
 
@@ -501,14 +525,19 @@ impl Ready {
         });
     }
 
+    /// The version whose mod service the launcher wants, such as
+    /// "kjk 0.25.0".
+    pub(super) fn selected_title(&self) -> String {
+        let target = self.service.target();
+        target
+            .map(|target| target.title.clone())
+            .unwrap_or_default()
+    }
+
     /// The selected kjk has no mod service, or one that this launcher
     /// cannot talk to.
     fn mods_unsupported(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, why: Unsupported) {
-        let selected = self
-            .service
-            .target()
-            .map(|target| target.title.clone())
-            .unwrap_or_default();
+        let selected = self.selected_title();
         let newest_protocol = mod_link::PROTOCOLS.iter().max().copied().unwrap_or(0);
         let (title, lines): (&str, Vec<String>) = match why {
             Unsupported::NoService => (
@@ -532,9 +561,23 @@ impl Ready {
                 )],
             ),
         };
-        // Another kjk does not help a launcher that is too old, and no
-        // second install starts during a job.
+        // Another kjk does not help a launcher that is too old.
         let old_kjk = !matches!(why, Unsupported::Protocol(p) if p > newest_protocol);
+        self.other_kjk(ui, ctx, title, lines, old_kjk);
+    }
+
+    /// Says that the selected kjk cannot show this page, with the buttons
+    /// that change the version. With `offer`, one of them switches to the
+    /// newest kjk that has the mod manager.
+    pub(super) fn other_kjk(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        title: &str,
+        lines: Vec<String>,
+        offer: bool,
+    ) {
+        // No second install starts during a job.
         let has = |tag: &str| self.installed.iter().any(|i| i.tag == tag);
         let newest = github::newest_since(
             &self.releases,
@@ -542,7 +585,7 @@ impl Ready {
             mod_link::SERVICE_SINCE,
         )
         .filter(|release| self.config.current.as_deref() != Some(&release.tag_name))
-        .filter(|release| old_kjk && (self.job.is_none() || has(&release.tag_name)))
+        .filter(|release| offer && (self.job.is_none() || has(&release.tag_name)))
         .cloned();
         let (mut switch, mut versions) = (false, false);
         widgets::panel(ui, |ui| {

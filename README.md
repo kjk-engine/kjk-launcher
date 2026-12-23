@@ -80,6 +80,12 @@ and points it again when you select another version. On macOS and Linux the
 command is a small shell script. On Windows it is a copy of
 `kjk-launcher-cli.exe` that reads the selected version from `bin\kjk.target`.
 
+## Create
+
+The Create tab shows the mods that you and your AIs made. It uses the same mod
+service as the Mods tab. When the selected version of kjk is too old for it,
+Create says which version it needs.
+
 ## New lighting
 
 The new lighting is an optional download for KOTOR and KOTOR II. It is made
@@ -181,7 +187,7 @@ on Steam Deck and PlayStation) badges appear around the tabs.
 - **A (Cross / South):** press a button, toggle a setting, or pick a version.
 - **B (Circle / East):** close the open dialog or version menu, collapse
   Setup details, or go back to Play.
-- **LB / RB (L1 / R1):** switch between Play, Mods and Settings.
+- **LB / RB (L1 / R1):** switch between Play, Mods, Create and Settings.
 - **Y (Triangle / North):** open or close the version menu on the Play page.
   On the Mods page it turns the selected mods on or off. The mod whose row
   has the focus is selected.
@@ -266,7 +272,7 @@ Point these variables at scratch folders before a test run:
 | `KJK_LIGHTING_SOURCE=<folder>` | The new lighting comes from this folder instead of the `lighting-` releases. |
 | `KJK_LAUNCHER_OFFLINE=1` | The launcher acts as if GitHub could not be reached. |
 | `KJK_LAUNCHER_SHOT=<file.png>` | The launcher saves a picture of its window and closes. |
-| `KJK_LAUNCHER_TAB=mods` | The window opens on that tab (play, mods or settings). `versions` opens the Versions page of Settings. |
+| `KJK_LAUNCHER_TAB=mods` | The window opens on that tab (play, mods, create or settings). `versions` opens the Versions page of Settings. |
 | `KJK_LAUNCHER_PAGE=ai` | Settings opens on that page (general, games, mods, saves, versions or ai). |
 | `KJK_LAUNCHER_WAIT=20` | With `KJK_LAUNCHER_SHOT`, the picture is taken no sooner than 20 seconds after the window opened, so a change made meanwhile shows in it. |
 | `KJK_LAUNCHER_MENU=1` | The version menu is open. `move:<folder>` opens the dialog that asks to move the kjk folder there instead. `type:<text>` opens the dialog for a typed folder path with that text in it. |

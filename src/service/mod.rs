@@ -196,6 +196,8 @@ pub enum Query {
     ProfileImport,
     /// The full check with the game's files (`check`).
     Check,
+    /// The mods that the player and their AIs made (`my_mods`).
+    MyMods,
 }
 
 impl Query {

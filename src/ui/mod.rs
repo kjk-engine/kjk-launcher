@@ -5,6 +5,7 @@ mod activity_panel;
 mod add_sheet;
 mod ai;
 mod ask;
+mod create;
 mod dialogs;
 mod frame;
 pub mod glyphs;
@@ -97,21 +98,23 @@ enum InputMode {
     Pad(PadKind),
 }
 
-/// The tabs of the top bar. Create comes when it has something to show.
+/// The tabs of the top bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Play,
     Mods,
+    Create,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Play, Tab::Mods, Tab::Settings];
+    const ALL: [Tab; 4] = [Tab::Play, Tab::Mods, Tab::Create, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Play => "Play",
             Tab::Mods => "Mods",
+            Tab::Create => "Create",
             Tab::Settings => "Settings",
         }
     }
@@ -1282,11 +1285,11 @@ impl Ready {
             ctx.request_repaint_after(wait);
         }
 
-        // The Mods tab's bars and list reach the window's edges.
-        let margin = if self.tab == Tab::Mods {
-            0
-        } else {
-            theme::SPACE_8 as i8
+        // The bars and the list of Mods reach the window's edges, and so does
+        // the scroll bar of Create.
+        let margin = match self.tab {
+            Tab::Mods | Tab::Create => 0,
+            Tab::Play | Tab::Settings => theme::SPACE_8 as i8,
         };
         self.version_menu_open = false;
 
@@ -1362,6 +1365,7 @@ impl Ready {
                 Tab::Play => self.play_tab(ui, ctx),
                 Tab::Settings => self.settings_tab(ui, ctx),
                 Tab::Mods => self.mods_tab(ui, ctx),
+                Tab::Create => self.create_tab(ui, ctx),
             });
 
         self.drop_files(ctx);

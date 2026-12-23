@@ -10,6 +10,7 @@
 #   newer       says hello with protocol 2
 #   plain       as ok, and is a kjk whose hello names no features
 #   m3          as ok, and is a kjk whose hello does not name `game_setup`
+#   m4          as ok, and is a kjk whose hello does not name `my_mods`
 #   ja_off      as ok, but the profile of KOTOR II has Jedi Academy off
 #   ja_missing  as ok, but kjk cannot find Jedi Academy
 #   no_library  as ok, but the library folder is missing, so a move of the
@@ -51,6 +52,8 @@
 # applies (an `apply`, or a batch's `end`) adds one revision, and `list`,
 # `status` and `history` name the newest one. A `run` line with the word
 # "broken" in it fails, and so does the `end` of its batch.
+# `my_mods` answers with the file my_mods.json beside the log, which a test
+# writes, and with no mods while there is no such file.
 # After a test makes the file $STUB_SERVE_LOG.new_folder, the full check of
 # KOTOR's profile is missing until the next `check`, as it is after the
 # player chose another game folder.
@@ -76,6 +79,7 @@ protocol=1
 if [ "$mode" = "newer" ]; then protocol=2; fi
 features='"touched_profiles","start_error","playing","state","folders","groups","titles","pair_warnings","issue_bodies","file_search","ignore_warnings","touched_mods","profile_export_import","play_game","check"'
 if [ "$mode" != "m3" ]; then features="$features,\"game_setup\",\"library_missing\""; fi
+case "$mode" in m3|m4) ;; *) features="$features,\"my_mods\"" ;; esac
 if [ "$mode" = "plain" ]; then features=; fi
 
 # The newest revision, the revision of the last full check, and the library
@@ -483,6 +487,9 @@ while IFS= read -r line; do
         *)
           reply "$id" "{$(folders)}" ;;
       esac ;;
+    *:my_mods)
+      mods=$(cat "$(dirname "$log")/my_mods.json" 2> /dev/null)
+      reply "$id" "${mods:-[]}" ;;
     *:folders)
       moved=
       case "$line" in
