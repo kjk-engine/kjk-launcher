@@ -72,7 +72,8 @@ changes an AI or the command line makes, so the window shows them at once.
 - kjk Studio can open Mods with a profile that is not the active one. A line
   under the header then names both profiles. Your changes go to the profile that
   you see, and Play still starts the active one. `Make it active` switches to the
-  profile that you see, and `Show the active one` goes back.
+  profile that you see, and `Show the active one` goes back. A profile that you
+  make then with `New profile` or `Copy profile` does not become the active one.
 - When the service stops, the launcher starts it again, up to 3 times within
   a minute. After that, Mods offers "Restart mod service" and "Copy report".
 - No release of kjk has the mod service yet. With such a version, Mods says
@@ -261,7 +262,7 @@ on Steam Deck and PlayStation) badges appear around the tabs.
 
 - **D-pad / Left stick:** move between controls.
 - **A (Cross / South):** press a button, toggle a setting, or pick a version.
-  On a card of the Create page it opens the menu of that mod.
+  On the row of a mod on the Create page it opens the menu of that mod.
 - **B (Circle / East):** close the open dialog or version menu, collapse
   Setup details, or go back to Play.
 - **LB / RB (L1 / R1):** switch between Play, Mods, Create and Settings.
@@ -312,8 +313,8 @@ option `--mods` to open the launcher.
 | `kjk-launcher -- <args>` | Passes `<args>` to kjk when you press Play. |
 
 - When the profile does not exist, Mods shows the active one.
-- A second window opens when the first launcher does not answer within 2
-  seconds, or when another user of the computer runs it.
+- A second window opens when the first launcher does not show the request in its
+  window within 5 seconds, or when another user of the computer runs it.
 - A launcher that Steam starts always opens its own window, because Steam counts
   the time of that launcher.
 

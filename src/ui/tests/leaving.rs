@@ -85,7 +85,7 @@ fn workshop(name: &str) -> Window {
     window
 }
 
-/// The Create tab with a card for each kind of mod.
+/// The Create tab with a row for each kind of mod.
 fn my_mods(name: &str) -> Window {
     let mut window = wide(name);
     window.list_mods(create::every_kind());

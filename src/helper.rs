@@ -1,7 +1,7 @@
 //! The programs that the launcher starts to help it: the mod service, the
-//! checks of kjk, and the commands that make a picture or a package. All of
-//! them start here and end here, each one together with the programs that it
-//! started, so that none stays behind.
+//! checks of kjk, and the commands that only read something. All of them start
+//! here and end here, each one together with the programs that it started, so
+//! that none stays behind.
 //!
 //! On macOS and Linux each program gets a process group of its own, and the
 //! launcher ends the group. On Windows each program gets a job object.

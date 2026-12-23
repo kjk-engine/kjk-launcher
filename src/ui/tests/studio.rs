@@ -226,8 +226,9 @@ fn each_version_shows_the_size_of_its_own_files() {
             window.ready().confirm = Some(question);
             window.settle();
             assert!(window.shows(&format!("{what} deleted from this computer.")));
-            assert_eq!(window.shows(&frees), known, "{:#?}", window.words());
-            assert!(!window.shows("frees 0"));
+            for words in [&frees, "This frees"] {
+                assert_eq!(window.shows(words), known, "{:#?}", window.words());
+            }
             assert!(window.shows(studio));
         }
         window.ready().confirm = None;
