@@ -5,13 +5,13 @@ use super::ask::Elsewhere;
 use super::drawings::Drawing;
 use super::menu::{self, MenuPlace};
 use super::mod_tools::Tools;
-use super::mods_list::{menu_item, menu_line};
+use super::mods_list::{menu_choice, menu_line};
 use super::pictures::{Loaded, Needs, Pictures, Shown};
 use super::*;
 use crate::adding::has_profiles;
 use crate::kept::Later;
 use crate::my_mods::{self, MyMod};
-use crate::service::view::View;
+use crate::service::view::{Listing, ModRow, View};
 use crate::service::Query;
 use serde_json::json;
 use std::path::Path;
@@ -66,18 +66,11 @@ struct Seen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Try,
+    OpenStudio,
     OpenFolder,
     Pack,
     ShowInMods,
     AddToProfile,
-}
-
-impl Act {
-    /// Whether the control that does it stops working until kjk is done. The
-    /// focus goes to the card of the mod then.
-    fn stops_its_control(self) -> bool {
-        matches!(self, Act::Try | Act::Pack)
-    }
 }
 
 /// What the player did on a card.
@@ -128,6 +121,11 @@ impl Ready {
     /// they can have changed. `changed` is whether the service told of a
     /// change since the last frame.
     pub(super) fn keep_my_mods(&mut self, ctx: &egui::Context, changed: bool) {
+        // Mods needs the list to know which mods kjk Studio can open.
+        let mine = |listing: &Listing| listing.mods.iter().any(ModRow::mine);
+        let for_mods = self.tab == Tab::Mods
+            && self.can_have_studio()
+            && self.mods.seen.as_deref().is_some_and(mine);
         let focused = ctx.input(|i| i.focused);
         let seen = Seen {
             open: self.tab == Tab::Create,
@@ -141,7 +139,8 @@ impl Ready {
         }
         create.due |= changed || seen != create.seen;
         create.seen = seen;
-        if !seen.open || !self.service.is_ready() || !self.service.has(MY_MODS) {
+        let shown = seen.open || for_mods;
+        if !shown || !self.service.is_ready() || !self.service.has(MY_MODS) {
             return;
         }
         // The answer wakes the window, and a change since the request is
@@ -150,12 +149,12 @@ impl Ready {
             return;
         }
         let age = create.asked.map(|at| at.elapsed());
-        let late = focused && age.is_none_or(|age| age >= ASK_EVERY);
+        let late = seen.open && focused && age.is_none_or(|age| age >= ASK_EVERY);
         if create.due || late {
             create.due = false;
             create.asked = Some(Instant::now());
             (self.service).query(Query::MyMods, json!({ "op": "my_mods" }));
-        } else if let Some(age) = age.filter(|_| focused) {
+        } else if let Some(age) = age.filter(|_| seen.open && focused) {
             ctx.request_repaint_after(ASK_EVERY - age);
         }
     }
@@ -201,10 +200,10 @@ impl Ready {
         self.other_kjk(ui, ctx, "Create needs a newer kjk", vec![line], true);
     }
 
-    /// The page while the service answers. A row for another tool goes above
-    /// the mods.
+    /// The page while the service answers.
     fn create_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        self.studio_row(ui, ctx);
         let needs = self.my_mods_section(ui, ctx);
         self.create.pictures.need(ctx, needs);
         self.create_help(ui, ctx);
@@ -226,7 +225,14 @@ impl Ready {
                 ui.spacing_mut().item_spacing.y = theme::SPACE_1;
                 let words = "You have no mods here yet.";
                 ui.label(widgets::text(words, Text::Heading, theme::INK));
-                widgets::muted(ui, "Ask your AI to make one, such as a new lightsaber.");
+                widgets::muted(
+                    ui,
+                    if self.can_have_studio() {
+                        "Make one in kjk Studio, or ask your AI to make one."
+                    } else {
+                        "Ask your AI to make one, such as a new lightsaber."
+                    },
+                );
             });
             return Needs::default();
         }
@@ -409,7 +415,7 @@ impl Ready {
         let (picked, open) =
             place.show(ctx, "create card menu", |ui| self.card_menu_items(ui, one));
         if let Some(act) = picked {
-            if place.by_key() && act.stops_its_control() {
+            if place.by_key() && self.stops_its_control(act) {
                 // The menu can be of the button that stops working.
                 ctx.memory_mut(|m| m.request_focus(card_id(one)));
             }
@@ -423,12 +429,8 @@ impl Ready {
     fn card_menu_items(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<Act> {
         let mut picked = None;
         let mut item = |ui: &mut egui::Ui, words: &str, act: Act, cannot: Option<String>| {
-            let item = menu_item(ui, words, "", false, cannot.is_none());
-            if item.clicked() {
+            if menu_choice(ui, words, cannot) {
                 picked = Some(act);
-            }
-            if let Some(why) = cannot {
-                item.tip(why);
             }
         };
         if let Some(error) = one.error() {
@@ -438,7 +440,12 @@ impl Ready {
             });
             menu_line(ui);
         }
-        for (act, words, cannot) in self.tools_of(one) {
+        let mut tools = self.tools_of(one);
+        if tools.iter().any(|(act, ..)| *act == Act::OpenStudio) {
+            // The card has no room for this one.
+            tools.push((Act::OpenFolder, "Open folder", None));
+        }
+        for (act, words, cannot) in tools {
             item(ui, words, act, cannot);
         }
         match self.place_in_mods(one) {
@@ -457,15 +464,38 @@ impl Ready {
     }
 
     /// The buttons of a mod, on its card and in its menu, and why a button
-    /// does not work now. A file manager cannot open in Steam Deck Game Mode.
+    /// does not work now. The second one opens the mod in kjk Studio, or its
+    /// folder when kjk Studio cannot show it. Neither has a place for its
+    /// window in Steam Deck Game Mode.
     fn tools_of(&self, one: &MyMod) -> Vec<(Act, &'static str, Option<String>)> {
-        let mut tools = vec![
-            (Act::Try, "Try", self.cannot_try(one)),
-            (Act::OpenFolder, "Open folder", None),
-            (Act::Pack, "Pack", self.cannot_pack(one)),
-        ];
-        tools.retain(|(act, ..)| !self.gamescope || *act != Act::OpenFolder);
-        tools
+        let open = if one.studio && self.can_have_studio() {
+            Some((
+                Act::OpenStudio,
+                studio::OPEN_STUDIO,
+                self.cannot_open_studio(),
+            ))
+        } else if !self.gamescope {
+            Some((Act::OpenFolder, "Open folder", None))
+        } else {
+            None
+        };
+        let try_it = (Act::Try, "Try", self.cannot_try(one));
+        let pack = (Act::Pack, "Pack", self.cannot_pack(one));
+        [Some(try_it), open, Some(pack)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Whether the control that does `act` stops working for some time. The
+    /// focus goes to the card of the mod then.
+    fn stops_its_control(&self, act: Act) -> bool {
+        match act {
+            Act::Try | Act::Pack => true,
+            // Without kjk Studio a question opens, and the button still works.
+            Act::OpenStudio => self.has_studio(),
+            _ => false,
+        }
     }
 
     /// Where the mod is in the active profile of its game. `None` is for a
@@ -486,6 +516,7 @@ impl Ready {
         match act {
             Act::Try => self.try_mod(ctx, one),
             Act::Pack => self.pack_mod(ctx, one),
+            Act::OpenStudio => self.open_studio(ctx, Some((&one.folder, one.name()))),
             Act::OpenFolder => self.open_mod_folder(ctx, &one.folder, one.name()),
             Act::ShowInMods => {
                 if let Some(game) = &one.game {
@@ -601,7 +632,8 @@ impl Page<'_> {
         let mut picture = rect;
         picture.max.y = rect.top() + theme::CARD_PICTURE;
         let shown = self.ready.create.pictures.of(one);
-        let working = self.ready.create.tools.word(&one.folder);
+        let working = (self.ready.create.tools.word(&one.folder))
+            .or_else(|| self.ready.studio.word(&one.folder));
         self.picture(ui, picture, one, &shown);
 
         let inner = rect.shrink2(theme::CARD_PAD);
@@ -668,7 +700,7 @@ impl Page<'_> {
                 button = button.tip_disabled(why);
             }
             if button.clicked() {
-                if button.has_focus() && act.stops_its_control() {
+                if button.has_focus() && self.ready.stops_its_control(act) {
                     ui.memory_mut(|m| m.request_focus(card_id(one)));
                 }
                 event = Some(CardEvent::Act(act));

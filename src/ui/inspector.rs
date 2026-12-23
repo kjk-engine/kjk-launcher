@@ -79,6 +79,7 @@ enum Act {
     Fix(Vec<String>),
     Select(String),
     OpenFolder(std::path::PathBuf),
+    OpenStudio(std::path::PathBuf),
     ShowInCreate,
     MoreCards,
 }
@@ -230,8 +231,14 @@ impl Ready {
         let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
         let folder = self.folder_to_open(&row);
         let folder = not_gone(&mut self.mods.folder, ui.ctx(), folder);
-        // Without the player's own mods in the service, Create has no cards.
-        let card = row.mine() && self.service.has(create::MY_MODS);
+        let places = Places {
+            folder,
+            studio: self.studio_folder(&row),
+            cannot_studio: self.cannot_open_studio(),
+            // Without the player's own mods in the service, Create has no
+            // cards.
+            card: row.mine() && self.service.has(create::MY_MODS),
+        };
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
         }
@@ -276,7 +283,7 @@ impl Ready {
                 nav::apply_scroll(ui, scroll);
                 pad(ui, |ui| match open {
                     InspectorTab::Overview => {
-                        overview(ui, layout, &row, entry, folder, card, &mut acts);
+                        overview(ui, layout, &row, entry, places, &mut acts);
                     }
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
                     InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
@@ -363,6 +370,7 @@ impl Ready {
                 self.mods.scroll_to = Some(other);
             }
             Act::OpenFolder(folder) => self.open_mod_folder(ctx, &folder, row.title()),
+            Act::OpenStudio(folder) => self.open_studio(ctx, Some((&folder, row.title()))),
             Act::ShowInCreate => {
                 if let Some(folder) = self.folder_path(row) {
                     self.show_in_create(folder);
@@ -390,15 +398,24 @@ impl Ready {
     }
 }
 
+/// Where else the player can see a mod.
+struct Places {
+    /// The mod's folder, which the player can open.
+    folder: Option<PathBuf>,
+    /// The mod's folder when kjk Studio can open it, and why it cannot now.
+    studio: Option<PathBuf>,
+    cannot_studio: Option<String>,
+    /// Whether Create has a card for the mod.
+    card: bool,
+}
+
 /// What the mod is, what it needs and where it came from, then its buttons.
-/// `card` is whether Create has a card for the mod.
 fn overview(
     ui: &mut egui::Ui,
     layout: &Layout,
     row: &ModRow,
     entry: Option<&LibraryEntry>,
-    folder: Option<PathBuf>,
-    card: bool,
+    places: Places,
     acts: &mut Vec<Act>,
 ) {
     if let Some(entry) = entry {
@@ -417,7 +434,7 @@ fn overview(
         _ => unknown.into(),
     };
     fact_with(ui, "Source", &[source], |ui| {
-        if card && widgets::text_button(ui, "Show in Create").clicked() {
+        if places.card && widgets::text_button(ui, "Show in Create").clicked() {
             acts.push(Act::ShowInCreate);
         }
     });
@@ -427,8 +444,8 @@ fn overview(
         fact(ui, "Added", &[added.format("%-d %B %Y").to_string()]);
     }
     ui.add_space(theme::SPACE_3);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
         let words = if row.enabled { "Turn off" } else { "Turn on" };
         if widgets::compact_button(ui, words).clicked() {
             acts.push(Act::Switch(!row.enabled));
@@ -436,7 +453,12 @@ fn overview(
         if widgets::compact_button(ui, "Remove").clicked() {
             acts.push(Act::Remove);
         }
-        if let Some(folder) = folder {
+        if let Some(folder) = places.studio {
+            if studio::open_button(ui, places.cannot_studio).clicked() {
+                acts.push(Act::OpenStudio(folder));
+            }
+        }
+        if let Some(folder) = places.folder {
             if widgets::compact_button(ui, "Open folder").clicked() {
                 acts.push(Act::OpenFolder(folder));
             }

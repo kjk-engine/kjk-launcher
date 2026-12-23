@@ -340,6 +340,7 @@ mod controller;
 mod create;
 mod create_focus;
 mod create_help;
+mod create_studio;
 mod games;
 mod gamescope;
 mod leaving;

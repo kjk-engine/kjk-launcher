@@ -11,7 +11,8 @@
 #   plain       as ok, and is a kjk whose hello names no features
 #   m3          as ok, and is a kjk whose hello does not name `game_setup`
 #   m4          as mine, and is a kjk whose hello does not name `my_mods`
-#   mine        as ok, but Bigger Blasters is one of the player's own mods
+#   mine        as ok, but Bigger Blasters is one of the player's own mods. It
+#               is in the test's kjk folder once a test made it there.
 #   ja_off      as ok, but the profile of KOTOR II has Jedi Academy off
 #   ja_missing  as ok, but kjk cannot find Jedi Academy
 #   no_library  as ok, but the library folder is missing, so a move of the
@@ -314,7 +315,9 @@ mod_of_k1() {
 
 list_k1() {
   blasters=$(dirname "$log")/bigger-blasters
+  own=$(dirname "$log")/kjk/studio/projects/bigger-blasters
   case "$mode" in mine|m4) blasters=../studio/projects/bigger-blasters ;; esac
+  if [ "$mode" = mine ] && [ -d "$own" ]; then blasters=$own; fi
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
   mods="$mods,$(mod_of_k1 k1cp tsl_patch ',"pinned":true,"library":"k1cp@1.10.0"' '"title":"K1 Community Patch","path":"/kjk/mods/library/k1cp/1.10.0","option":"Full install"')"

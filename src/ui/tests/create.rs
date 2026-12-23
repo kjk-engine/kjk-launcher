@@ -47,6 +47,11 @@ pub(super) fn broken() -> Value {
 
 const REASON: &str = "Line 1 of mod.toml has a mistake (invalid basic string, expected `\"`).";
 
+/// Mods that fill one row of cards.
+pub(super) fn one_row() -> Vec<Value> {
+    every_kind().into_iter().take(3).collect()
+}
+
 /// One mod for each place that a mod can have, and a broken folder.
 pub(super) fn every_kind() -> Vec<Value> {
     vec![
@@ -147,7 +152,7 @@ impl Window {
     }
 
     /// The items of the open menu, which has the focus ring for itself.
-    fn menu_items(&mut self) -> Vec<String> {
+    pub(super) fn menu_items(&mut self) -> Vec<String> {
         assert!(self.ready().create.menu.is_some(), "{:#?}", self.words());
         let ring: Vec<egui::Rect> = (self.ready().nav.prev.iter())
             .map(|entry| entry.rect)
@@ -476,7 +481,7 @@ fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
         let mut window = Window::create(&format!("show-row-{name}"), "ok");
         window.list_mods(vec![one.clone()]);
         // The list has more rows than the window shows.
-        window.harness.set_size(egui::vec2(800.0, 320.0));
+        window.harness.set_size(egui::vec2(800.0, 400.0));
         cover(&mut window);
         window.ready().open_tab(Tab::Create);
         window.wait_for("My Patch");

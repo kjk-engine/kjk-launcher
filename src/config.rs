@@ -313,6 +313,15 @@ pub fn kjk_folder_moved() -> bool {
     var("KJK_HOME").is_none() && default_kjk_folder().is_some_and(|dir| moved_to(&dir).is_some())
 }
 
+/// The variable that names another folder for the player's own mods.
+pub const PROJECTS: &str = "KJK_STUDIO_PROJECTS";
+
+/// The folder of the player's own mods for the kjk folder `kjk`, as kjk
+/// finds it.
+pub fn projects(kjk: &Path) -> PathBuf {
+    var(PROJECTS).map_or_else(|| kjk.join("studio").join("projects"), PathBuf::from)
+}
+
 /// The variables every start of kjk gets while its folder is moved, so a
 /// kjk that does not read `moved-to.txt` finds its folder too: `KJK_HOME`,
 /// `KJK_SAVES` and `KJK_SETTINGS`, each unless the player set it already.

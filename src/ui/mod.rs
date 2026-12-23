@@ -235,11 +235,44 @@ struct Job {
     done: mpsc::Receiver<Outcome>,
 }
 
+impl Job {
+    /// What the job does now and how far it is, and the part that is done.
+    fn stage(&self) -> (String, f32) {
+        let (stage, done, total) = self.progress.snapshot();
+        let items = self.progress.items.load(Ordering::Relaxed);
+        if total == 0 {
+            return (format!("{stage}."), 0.0);
+        }
+        let words = if items {
+            format!("{stage}. {done} of {total}.")
+        } else {
+            let percent = (done * 100 / total).min(100);
+            format!("{stage}. {} of {} ({percent}%).", size(done), size(total))
+        };
+        (words, done as f32 / total as f32)
+    }
+
+    /// The button that cancels the job, for as long as the player can.
+    fn cancel_button(&self, ui: &mut egui::Ui) {
+        let locked = self.progress.locked.load(Ordering::Relaxed);
+        if self.kind != JobKind::Download || locked {
+            return;
+        }
+        let button = widgets::compact_button(ui, "Cancel");
+        nav::register(ui, &button, nav::Role::CancelJob, false);
+        if button.clicked() {
+            self.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 enum Confirm {
     Restore(PathBuf),
     Uninstall(String),
     /// Remove the kjk Studio of this version.
     RemoveStudio(String),
+    /// Install the kjk Studio of the selected version, which a mod needs.
+    InstallStudio,
     /// Uninstall every version but the selected one.
     DeleteOlder,
     UseOlder(String),
@@ -1388,6 +1421,7 @@ impl Ready {
         self.poll(ctx);
         self.update_couch_zoom(ctx);
         self.keep_service(ctx);
+        self.keep_studio(ctx);
         if self.place != (self.tab, self.page) {
             self.place = (self.tab, self.page);
             self.visit += 1;
@@ -1882,42 +1916,16 @@ impl Ready {
     /// line and, for a download, a Cancel button.
     fn progress(&mut self, ui: &mut egui::Ui) {
         let Some(job) = &self.job else { return };
-        let (stage, done, total) = job.progress.snapshot();
-        let items = job.progress.items.load(Ordering::Relaxed);
-        let locked = job.progress.locked.load(Ordering::Relaxed);
-        let cancellable = job.kind == JobKind::Download && !locked;
-        let fraction = if total > 0 {
-            done as f32 / total as f32
-        } else {
-            0.0
-        };
-        let mut cancel = false;
+        let (stage, fraction) = job.stage();
         widgets::row(
             ui,
             |ui| {
                 ui.label(widgets::text(&job.title, Text::Heading, theme::INK));
-                let amount = if total == 0 {
-                    format!("{stage}.")
-                } else if items {
-                    format!("{stage}. {done} of {total}.")
-                } else {
-                    let percent = (done * 100 / total).min(100);
-                    format!("{stage}. {} of {} ({percent}%).", size(done), size(total))
-                };
-                widgets::muted(ui, amount);
+                widgets::muted(ui, stage);
             },
-            |ui| {
-                if cancellable {
-                    let resp = widgets::compact_button(ui, "Cancel");
-                    nav::register(ui, &resp, nav::Role::CancelJob, false);
-                    cancel = resp.clicked();
-                }
-            },
+            |ui| job.cancel_button(ui),
         );
         widgets::progress(ui, fraction);
-        if cancel {
-            job.progress.cancel.store(true, Ordering::Relaxed);
-        }
         ui.add_space(theme::SPACE_6);
     }
 

@@ -97,8 +97,12 @@ Create says which version it needs.
 - `Pack` makes a `.kjkmod` file of the mod, which you can give to other players.
   The launcher says where the file is. When kjk cannot pack the mod, the launcher
   names the file and the line with the mistake.
-- `Open folder` on a card opens the folder of that mod, and `Open folder` at the
-  top opens the folder of all your mods.
+- The row at the top is for kjk Studio. `Open Studio` opens it without a mod, and
+  `Install Studio` downloads it first.
+- `Open Studio` on a card opens that mod in kjk Studio. A card has this button
+  when kjk Studio can show the mod. The other cards have `Open folder` in its
+  place, which opens the folder of the mod. `Open folder` at the top opens the
+  folder of all your mods.
 - A card shows a picture of the mod. While Create is open, kjk makes one by
   itself for an item, a lightsaber, armour, a look or a texture. Other mods show
   a drawing of what they change.
@@ -123,6 +127,14 @@ kjk Studio is the 3D editor for areas, conversations and quests. It is an
 optional download, and the launcher never installs it by itself. Each version of
 kjk has its own kjk Studio, because the two must fit together.
 
+- `Open Studio` is on Create, on the cards of your mods, in the menu and the
+  details of your own mods on Mods, and beside `Setup` on Play. When the selected
+  version has no kjk Studio, the launcher asks whether to install it.
+- The launcher stays open while kjk Studio runs, and you can play at the same
+  time. When you open a second mod, kjk Studio shows it in the window that is
+  open.
+- When kjk Studio closes with an error in its first 15 seconds, the launcher says
+  so. `Show log` opens the folder with `studio.log`.
 - The Versions page of Settings has a line for the kjk Studio of the selected
   version, with its size and `Install` or `Remove`. The page lists the kjk Studio
   of every other installed version too.

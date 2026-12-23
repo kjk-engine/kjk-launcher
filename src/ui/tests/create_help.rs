@@ -1,7 +1,7 @@
 //! The links to the guides and the bar for AI tools, below the player's own
 //! mods.
 
-use super::create::every_kind;
+use super::create::one_row;
 use super::settings::Page;
 use super::*;
 use crate::guides::{address, GUIDES};
@@ -48,7 +48,7 @@ fn the_bar_copies_the_command_that_settings_shows() {
 
 #[test]
 fn the_bar_says_when_there_is_no_command() {
-    let mut window = Window::cards("ai-bar-none", every_kind());
+    let mut window = Window::cards("ai-bar-none", one_row());
     window.ready().shim = Some(Err("no".into()));
     window.settle();
     assert!(window.shows(super::super::ai::NO_COMMAND));
@@ -58,8 +58,7 @@ fn the_bar_says_when_there_is_no_command() {
 
 #[test]
 fn three_mods_and_the_help_fit_in_the_window() {
-    let mods = every_kind().into_iter().take(3).collect();
-    let window = Window::cards("help-fits", mods);
+    let window = Window::cards("help-fits", one_row());
     let bar = find(&window.harness, "Other tools").y;
     let footer = find(&window.harness, "Launcher ").y;
     assert!(bar + 2.0 * theme::COMPACT < footer, "{bar} {footer}");

@@ -27,7 +27,7 @@ pub struct Show {
 impl Show {
     /// A button that opens the folder with `file`, or `None` when kjk names
     /// the file without its folder.
-    fn folder_of(button: &'static str, file: &Path) -> Option<Show> {
+    pub fn folder_of(button: &'static str, file: &Path) -> Option<Show> {
         let folder = file.parent()?;
         (!folder.as_os_str().is_empty()).then(|| Show {
             button,

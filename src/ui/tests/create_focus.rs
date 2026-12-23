@@ -2,7 +2,7 @@
 //! Mods to its card.
 
 use super::controller::{focus_on, DOWN};
-use super::create::{broken, every_kind, mine};
+use super::create::{broken, every_kind, mine, one_row};
 use super::leaving::hints;
 use super::mod_tools::rules;
 use super::*;
@@ -265,7 +265,7 @@ fn create_opens_with_the_focus_on_the_first_card() {
 
 #[test]
 fn the_shoulder_buttons_go_through_create_in_couch_mode() {
-    let mut window = Window::cards("shoulders", every_kind());
+    let mut window = Window::cards("shoulders", one_row());
     window.ready().couch = true;
     window.ready().open_tab(Tab::Mods);
     let presses = [
@@ -283,7 +283,7 @@ fn the_shoulder_buttons_go_through_create_in_couch_mode() {
 
 #[test]
 fn the_hint_bar_fits_the_control_with_the_focus() {
-    let mut window = Window::cards("pad-hints", every_kind());
+    let mut window = Window::cards("pad-hints", one_row());
     window.ready().couch = true;
     window.settle();
     for (control, press, menu) in [

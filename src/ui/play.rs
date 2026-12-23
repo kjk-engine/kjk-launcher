@@ -231,7 +231,17 @@ impl Ready {
 
     /// The "Setup" section: a row for each game.
     pub(super) fn before_you_play(&mut self, ui: &mut egui::Ui, report: Option<&Report>) {
-        widgets::section_label(ui, "Setup");
+        ui.horizontal(|ui| {
+            widgets::section_label(ui, "Setup");
+            if self.has_studio() && !self.gamescope {
+                widgets::at_end(ui, egui::Align::Center, |ui| {
+                    let link = widgets::text_button(ui, self.studio.open_words());
+                    if link.clicked() {
+                        self.open_studio(&ui.ctx().clone(), None);
+                    }
+                });
+            }
+        });
         ui.add_space(theme::SPACE_2);
         if self.game_rows_wait(ui, report) {
             return;

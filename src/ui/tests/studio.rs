@@ -25,7 +25,7 @@ impl Window {
 
     /// Puts a kjk `tag` without a real program in the install folder, and
     /// returns its folder.
-    fn install(&mut self, tag: &str) -> PathBuf {
+    pub(super) fn install(&mut self, tag: &str) -> PathBuf {
         let ready = self.ready();
         let dir = version_in(&ready.paths, tag).dir;
         ready.refresh();
@@ -33,14 +33,14 @@ impl Window {
     }
 
     /// Lets Play start the version `tag`.
-    fn choose(&mut self, tag: &str) {
+    pub(super) fn choose(&mut self, tag: &str) {
         self.ready().choose(tag.to_string());
         self.settle();
     }
 
     /// Presses the button `words` of the open question, which is in one row
     /// with its `Cancel`.
-    fn answer(&mut self, words: &str) {
+    pub(super) fn answer(&mut self, words: &str) {
         let row = find(&self.harness, "Cancel").y;
         let (_, at, _) = (labels(&self.harness).into_iter())
             .find(|(label, at, _)| label == words && (at.y - row).abs() < 1.0)

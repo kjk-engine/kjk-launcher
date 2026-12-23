@@ -44,6 +44,9 @@ pub struct MyMod {
     pub used_by: Vec<String>,
     /// The file of the mod's picture, once kjk made one.
     pub picture: Option<PathBuf>,
+    /// Whether kjk Studio can show the mod with something useful in it. An
+    /// older kjk always says no.
+    pub studio: bool,
     untrusted_metadata: Written,
 }
 
@@ -77,7 +80,7 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
 /// kjk's folder `root`.
 pub fn home(mods: &[MyMod], root: &Path) -> PathBuf {
     (mods.first().and_then(|one| one.folder.parent()))
-        .map_or_else(|| root.join("studio").join("projects"), Path::to_path_buf)
+        .map_or_else(|| crate::config::projects(root), Path::to_path_buf)
 }
 
 impl MyMod {

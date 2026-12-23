@@ -79,6 +79,13 @@ impl Ready {
                 ];
                 ("Remove kjk Studio", text, "Remove", None)
             }
+            Confirm::InstallStudio => {
+                let mut text = vec![say(
+                    "kjk Studio opens this mod. It is the 3D editor for areas, conversations and quests.",
+                )];
+                text.extend(self.studio_download().map(say));
+                ("Install kjk Studio", text, studio::INSTALL_STUDIO, None)
+            }
             Confirm::DeleteOlder => {
                 let older = install::older(&self.installed, &self.config);
                 let freed: u64 = older.iter().filter_map(|i| self.sizes.get(&i.dir)).sum();
@@ -221,6 +228,7 @@ impl Ready {
             }
             Confirm::Uninstall(tag) => self.uninstall(ctx, tag),
             Confirm::RemoveStudio(tag) => self.remove_studio(ctx, &tag),
+            Confirm::InstallStudio => self.install_studio(ctx),
             Confirm::DeleteOlder => self.delete_older(ctx),
             Confirm::UseOlder(tag) => {
                 self.config.current = Some(tag);

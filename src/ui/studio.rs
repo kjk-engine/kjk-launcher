@@ -1,14 +1,23 @@
-//! kjk Studio in the window: whether the selected version has it, installing
-//! and removing it, and its lines on the Versions page of Settings.
-//! `crate::studio` does the work on the disk.
+//! kjk Studio in the window: whether the selected version has it, installing,
+//! removing and opening it, its row on Create, and its lines on the Versions
+//! page of Settings. `crate::studio` does the work on the disk, and
+//! `crate::studio_run` starts the program.
 
 use super::*;
 use crate::install::CANCELLED;
 use crate::kept::Later;
+use crate::mod_answers::Show;
+use crate::my_mods::same_folder;
+use crate::service::view::ModRow;
 use crate::studio::{self, Found, Known, Offer};
+use crate::studio_run::{self, First};
+use std::path::Path;
 
-/// What the window knows of kjk Studio on the disk.
-#[derive(Default)]
+/// How long every `Open Studio` waits after a start. A second kjk Studio that
+/// starts later finds the first one, and hands its mod to it.
+const OPENS: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
+
+/// What the window knows of kjk Studio.
 pub(super) struct StudioView {
     /// The kjk Studio of each installed version that has one, by the
     /// version's folder.
@@ -16,6 +25,38 @@ pub(super) struct StudioView {
     /// The kjk Studio beside a build that the player added. The build can be
     /// on a slow drive, so another thread looks.
     beside: Later<(PathBuf, u64), Option<Found>>,
+    /// What the launcher can do about it for the selected version. `None`
+    /// without a version, and until the launcher looked for it.
+    state: Option<State>,
+    /// Whether the job that runs installs it.
+    installing: bool,
+    /// The start of the last few seconds.
+    opening: Option<Opening>,
+    /// How the first seconds of each start went, with the time of the start.
+    /// The thread that started it says so.
+    told: (mpsc::Sender<Told>, mpsc::Receiver<Told>),
+}
+
+type Told = (Instant, First);
+
+impl Default for StudioView {
+    fn default() -> Self {
+        StudioView {
+            installed: HashMap::new(),
+            beside: Later::default(),
+            state: None,
+            installing: false,
+            opening: None,
+            told: mpsc::channel(),
+        }
+    }
+}
+
+/// A kjk Studio that starts.
+struct Opening {
+    since: Instant,
+    /// The folder of the mod that it opens.
+    project: Option<PathBuf>,
 }
 
 /// What the launcher can do about kjk Studio for the selected version.
@@ -40,15 +81,233 @@ impl StudioView {
 
     /// The bytes of the kjk Studio that the launcher installed in the folder
     /// `dir` of a version.
-    pub(super) fn size_in(&self, dir: &std::path::Path) -> Option<u64> {
+    pub(super) fn size_in(&self, dir: &Path) -> Option<u64> {
         self.installed.get(dir)?.installed
+    }
+
+    /// The words on the card of the mod in `folder` while kjk Studio opens it.
+    pub(super) fn word(&self, folder: &Path) -> Option<&'static str> {
+        let project = self.opening.as_ref()?.project.as_deref();
+        (project == Some(folder)).then_some("Opening in kjk Studio")
+    }
+
+    /// The words of a button that opens kjk Studio without a mod. It works
+    /// while kjk Studio opens, because a second press wants the same.
+    pub(super) fn open_words(&self) -> &'static str {
+        if self.opening.is_some() {
+            "Opening Studio"
+        } else {
+            OPEN_STUDIO
+        }
     }
 }
 
 impl Ready {
+    /// Runs on every frame. Looks for the kjk Studio of the selected version,
+    /// and takes the news of the one that started.
+    pub(super) fn keep_studio(&mut self, ctx: &egui::Context) {
+        self.studio.state = self.look_for_studio(ctx);
+        let told: Vec<_> = self.studio.told.1.try_iter().collect();
+        for (start, first) in told {
+            (self.studio.opening).take_if(|opening| opening.since == start);
+            if let Some(said) = not_opened(first) {
+                self.notice = Some(Notice::Tool(said));
+            }
+        }
+        if let Some(opening) = &self.studio.opening {
+            match OPENS.checked_sub(opening.since.elapsed()) {
+                Some(left) => ctx.request_repaint_after(left),
+                None => self.studio.opening = None,
+            }
+        }
+    }
+
+    /// Whether no kjk Studio starts now.
+    #[cfg(test)]
+    pub(super) fn studio_is_quiet(&self) -> bool {
+        self.studio.opening.is_none()
+    }
+
+    /// Whether the selected version has kjk Studio, and the window of kjk
+    /// Studio has a place on this screen.
+    pub(super) fn has_studio(&self) -> bool {
+        !self.gamescope && matches!(self.studio.state, Some(State::Installed(_)))
+    }
+
+    /// As `has_studio`, also when the launcher can install it.
+    pub(super) fn can_have_studio(&self) -> bool {
+        let download = matches!(self.studio.state, Some(State::Download(_)));
+        self.has_studio() || (download && !self.gamescope)
+    }
+
+    /// How large the download of kjk Studio is, as a sentence.
+    pub(super) fn studio_download(&self) -> Option<String> {
+        match self.studio.state {
+            Some(State::Download(bytes)) if bytes > 0 => {
+                Some(format!("The download is {}.", size(bytes)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The folder of a mod of the list on Mods, when kjk Studio can open the
+    /// mod.
+    pub(super) fn studio_folder(&self, row: &ModRow) -> Option<PathBuf> {
+        if !row.mine() || !self.can_have_studio() {
+            return None;
+        }
+        let (mods, folder) = (self.create.mods.as_ref()?, self.folder_path(row)?);
+        let mut mods = mods.iter().filter(|one| one.studio);
+        let one = mods.find(|one| same_folder(&one.folder, &folder))?;
+        Some(one.folder.clone())
+    }
+
+    /// Why `Open Studio` does not work for a mod now.
+    pub(super) fn cannot_open_studio(&self) -> Option<String> {
+        if self.studio.opening.is_some() {
+            return Some("kjk Studio is opening.".into());
+        }
+        if self.studio.installing {
+            return Some("The launcher is installing kjk Studio.".into());
+        }
+        // A download changes no files of a kjk Studio that is there.
+        let waits = |job: &Job| !(self.has_studio() && job.kind == JobKind::Download);
+        (self.job.as_ref().is_some_and(waits)).then(|| mod_tools::WAIT.into())
+    }
+
+    /// Opens kjk Studio, with the mod in the folder and with the name in
+    /// `project` when there is one. Asks to install kjk Studio first when the
+    /// selected version does not have it. The launcher stays open.
+    pub(super) fn open_studio(&mut self, ctx: &egui::Context, project: Option<(&Path, &str)>) {
+        if self.cannot_open_studio().is_some() || !self.can_have_studio() {
+            return;
+        }
+        let Some(State::Installed(found)) = &self.studio.state else {
+            self.confirm = Some(Confirm::InstallStudio);
+            return;
+        };
+        let Some(version) = self.current().cloned() else {
+            return;
+        };
+        let (program, log) = (found.program.clone(), studio_run::log_in(&self.paths.root));
+        let env = studio_run::env(&self.paths, &self.config);
+        let (folder, name) = project.map_or((None, String::new()), |(folder, name)| {
+            (Some(folder.to_path_buf()), name.to_string())
+        });
+        self.clear_error();
+        let since = Instant::now();
+        self.studio.opening = Some(Opening {
+            since,
+            project: folder.clone(),
+        });
+        let (tell, gone, ctx) = (self.studio.told.0.clone(), self.gone.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let told = move |first| {
+                let _ = tell.send((since, first));
+                ctx.request_repaint();
+            };
+            let folder = folder.as_deref();
+            if folder.is_some_and(|folder| !crate::folders::is_there(folder)) {
+                let _ = gone.send(name);
+                return told(First::Well);
+            }
+            studio_run::run(
+                studio_run::command(&version, &program, folder, env),
+                &log,
+                told,
+            );
+        });
+    }
+
+    /// The row of kjk Studio on Create, with the one primary button of the
+    /// page. Steam Deck Game Mode has no place for the window of kjk Studio,
+    /// so the row does not show there.
+    pub(super) fn studio_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.gamescope {
+            return;
+        }
+        const WHAT: &str = "Edit areas, conversations and quests.";
+        let installing = self.job.as_ref().filter(|_| self.studio.installing);
+        let stage = installing.map(Job::stage);
+        let version = self.current().filter(|version| !version.is_own());
+        let (words, button) = match (&stage, &self.studio.state) {
+            (Some((stage, _)), _) => (stage.clone(), None),
+            (None, Some(State::Installed(_))) => {
+                let version = version.map(|one| release_menu::number(&one.tag));
+                let version = version.map(|number| format!("Version {number}. "));
+                let words = format!("{}{WHAT}", version.unwrap_or_default());
+                (words, Some(self.studio.open_words()))
+            }
+            (None, Some(State::Download(_))) => {
+                let size = self.studio_download();
+                let words = size.map_or(WHAT.into(), |size| format!("{WHAT} {size}"));
+                (words, Some(INSTALL_STUDIO))
+            }
+            (None, Some(State::None(why))) => (why.clone(), None),
+            (None, None) => (String::new(), None),
+        };
+        // Another download can run, which the player sees on Play.
+        let waits = self.job.is_some() && button == Some(INSTALL_STUDIO);
+        let mut pressed = false;
+        let panel = ui.scope(|ui| {
+            widgets::panel_with(ui, theme::TOOL_PAD, |ui| {
+                let line = ui.horizontal(|ui| {
+                    ui.set_min_height(theme::TOOL);
+                    ui.add_space(theme::TOOL + theme::SPACE_3);
+                    let controls = if button.is_some() || installing.is_some() {
+                        TOOL_CONTROLS
+                    } else {
+                        0.0
+                    };
+                    ui.vertical(|ui| {
+                        ui.set_max_width(ui.available_width() - controls);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(widgets::text(
+                            studio::NAME,
+                            Text::Heading,
+                            theme::INK_BRIGHT,
+                        ));
+                        widgets::wrapped(ui, words, Text::Label, theme::INK_MUTED);
+                    });
+                    widgets::at_end(ui, egui::Align::Center, |ui| {
+                        if let Some(job) = installing {
+                            job.cancel_button(ui);
+                        }
+                        let Some(words) = button else { return };
+                        let button =
+                            ui.add_enabled_ui(!waits, |ui| widgets::primary_button(ui, words));
+                        let mut button = button.inner;
+                        widgets::describe(ui, &button, studio::NAME);
+                        if waits {
+                            button = button.tip_disabled(mod_tools::WAIT);
+                        }
+                        pressed = button.clicked();
+                    });
+                });
+                let line = line.response.rect;
+                let side = egui::Vec2::splat(theme::TOOL);
+                let left = egui::pos2(line.left(), line.center().y - side.y / 2.0);
+                paint_cube(ui.painter(), egui::Rect::from_min_size(left, side));
+            });
+        });
+        if let Some((_, part)) = stage {
+            let mut line = panel
+                .response
+                .rect
+                .shrink2(egui::vec2(f32::from(theme::RADIUS_LG), 0.0));
+            line.min.y = line.max.y - theme::PROGRESS;
+            widgets::paint_progress(ui.painter(), line, part);
+        }
+        ui.add_space(theme::SPACE_4);
+        if pressed && button == Some(INSTALL_STUDIO) {
+            self.install_studio(ctx);
+        } else if pressed {
+            self.open_studio(ctx, None);
+        }
+    }
+
     /// What the launcher can do about kjk Studio for the selected version.
-    /// `None` without a version, and until the launcher looked for it.
-    pub(super) fn studio_state(&mut self, ctx: &egui::Context) -> Option<State> {
+    fn look_for_studio(&mut self, ctx: &egui::Context) -> Option<State> {
         let version = self.current()?.clone();
         let found = if version.is_own() {
             let key = (version.exe(), self.visit);
@@ -89,6 +348,9 @@ impl Ready {
         let Offer::Download(release) = self.studio_offer(&version) else {
             return;
         };
+        if self.job.is_some() {
+            return;
+        }
         let (release, downloads) = (release.clone(), self.paths.downloads.clone());
         let title = format!(
             "Installing kjk Studio for {}",
@@ -100,6 +362,7 @@ impl Ready {
                 tag: version.tag,
             }
         });
+        self.studio.installing = true;
     }
 
     /// Deletes the kjk Studio that the launcher installed for `tag`.
@@ -119,6 +382,7 @@ impl Ready {
 
     /// Says how an install or a removal of kjk Studio ended.
     pub(super) fn studio_finished(&mut self, outcome: Outcome) {
+        self.studio.installing = false;
         self.notice = Some(match outcome {
             Outcome::StudioInstalled {
                 tag,
@@ -158,7 +422,7 @@ impl Ready {
         }
         ui.add_space(theme::SPACE_2);
         let selected = self.current().map(|current| current.tag.clone());
-        let state = self.studio_state(ctx);
+        let state = self.studio.state.as_ref();
         let line = |tag: &str, word: &str, bytes: u64| {
             let bytes = if bytes > 0 {
                 size(bytes)
@@ -169,7 +433,7 @@ impl Ready {
         };
         // The version, the words of its line, and what its button does.
         let mut lines: Vec<(String, [String; 3], &str)> = Vec::new();
-        if let (Some(State::Download(bytes)), Some(tag)) = (&state, &selected) {
+        if let (Some(State::Download(bytes)), Some(tag)) = (state, &selected) {
             lines.push((tag.clone(), line(tag, "Not installed", *bytes), INSTALL));
         }
         for version in &self.installed {
@@ -230,6 +494,67 @@ impl Ready {
     }
 }
 
+/// What the launcher says after kjk Studio did not open, or `None` when it
+/// did.
+fn not_opened(first: First) -> Option<Said> {
+    let (words, log) = match first {
+        First::Well => return None,
+        First::Failed(Some(log)) => (
+            "kjk Studio closed right after it opened. Its log can say why.".into(),
+            Some(log),
+        ),
+        First::Failed(None) => ("kjk Studio closed right after it opened.".into(), None),
+        First::NotStarted(why) => (
+            format!(
+                "kjk Studio could not start. {}",
+                crate::adding::sentence(&why)
+            ),
+            None,
+        ),
+    };
+    Some(Said {
+        done: false,
+        words,
+        show: log.and_then(|log| Show::folder_of("Show log", &log)),
+    })
+}
+
+/// A compact button that opens a mod in kjk Studio, and `cannot` says why it
+/// does not work now.
+pub(super) fn open_button(ui: &mut egui::Ui, cannot: Option<String>) -> egui::Response {
+    let button = ui.add_enabled_ui(cannot.is_none(), |ui| {
+        widgets::compact_button(ui, OPEN_STUDIO)
+    });
+    match cannot {
+        Some(why) => button.inner.tip_disabled(why),
+        None => button.inner,
+    }
+}
+
+/// Paints the drawing of kjk Studio in `rect`: a cube that shows three sides.
+fn paint_cube(painter: &egui::Painter, rect: egui::Rect) {
+    let scale = rect.width() / 34.0;
+    let at = |(x, y): (f32, f32)| rect.min + egui::vec2(x, y) * scale;
+    let pen = egui::Stroke::new(1.6 * scale, theme::INK);
+    let edge = [
+        (17.0, 4.0),
+        (29.0, 11.0),
+        (29.0, 23.0),
+        (17.0, 30.0),
+        (5.0, 23.0),
+        (5.0, 11.0),
+    ];
+    painter.add(egui::Shape::closed_line(edge.map(at).to_vec(), pen));
+    let middle = [(5.0, 11.0), (17.0, 18.0), (29.0, 11.0)];
+    painter.add(egui::Shape::line(middle.map(at).to_vec(), pen));
+    painter.line_segment([(17.0, 18.0), (17.0, 30.0)].map(at), pen);
+}
+
+/// The room that the row of kjk Studio keeps for its button.
+const TOOL_CONTROLS: f32 = 150.0;
+
+pub(super) const OPEN_STUDIO: &str = "Open Studio";
+pub(super) const INSTALL_STUDIO: &str = "Install Studio";
 const INSTALL: &str = "Install";
 const REMOVE: &str = "Remove";
 

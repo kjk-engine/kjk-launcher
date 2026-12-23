@@ -1636,7 +1636,8 @@ impl Ready {
                     let row = frame.layout.row(name)?;
                     let folder = not_gone(folder, ctx, self.folder_to_open(row));
                     let folder = folder.map(|folder| (folder, row.title()));
-                    self.row_menu_items(ui, frame, folder)
+                    let studio = self.studio_folder(row).map(|folder| (folder, row.title()));
+                    self.row_menu_items(ui, frame, folder, studio)
                 }
                 MenuOf::Group { key, mods } => group_menu_items(
                     ui,
@@ -1656,12 +1657,14 @@ impl Ready {
     }
 
     /// The items of a mod row's menu. They act on every selected mod.
-    /// `folder` is the folder and the title of the mod under the pointer.
+    /// `folder` is the folder and the title of the mod under the pointer, and
+    /// `studio` is the same for a mod that kjk Studio can open.
     fn row_menu_items(
         &self,
         ui: &mut egui::Ui,
         frame: &Shown,
         folder: Option<(PathBuf, &str)>,
+        studio: Option<(PathBuf, &str)>,
     ) -> Option<MenuAction> {
         let listing = &frame.layout.listing;
         let selected = self.mods.selection.among(&frame.layout.order);
@@ -1679,7 +1682,11 @@ impl Ready {
         };
         let mut picked = None;
         let mut item = |ui: &mut egui::Ui, words: String, action: MenuAction| {
-            if menu_item(ui, &words, "", false, true).clicked() {
+            let cannot = match &action {
+                MenuAction::OpenStudio(..) => self.cannot_open_studio(),
+                _ => None,
+            };
+            if menu_choice(ui, &words, cannot) {
                 picked = Some(action);
             }
         };
@@ -1711,6 +1718,10 @@ impl Ready {
         );
         menu_line(ui);
         item(ui, "Details".into(), MenuAction::Details);
+        if let Some((folder, title)) = studio {
+            let action = MenuAction::OpenStudio(folder, title.to_string());
+            item(ui, studio::OPEN_STUDIO.into(), action);
+        }
         if let Some((folder, title)) = folder {
             let action = MenuAction::OpenFolder(folder, title.to_string());
             item(ui, "Open folder".into(), action);
@@ -1742,6 +1753,9 @@ impl Ready {
             MenuAction::Remove => self.remove_mods(selected),
             MenuAction::Details => self.set_inspector(true),
             MenuAction::OpenFolder(folder, title) => self.open_mod_folder(ctx, &folder, &title),
+            MenuAction::OpenStudio(folder, title) => {
+                self.open_studio(ctx, Some((&folder, &title)));
+            }
             MenuAction::NewGroup => {
                 self.mods.dialog = Some(NameDialog::NewGroup {
                     mods: selected,
@@ -1847,6 +1861,7 @@ enum MenuAction {
     Remove,
     Details,
     OpenFolder(PathBuf, String),
+    OpenStudio(PathBuf, String),
     NewGroup,
     ToGroup(String),
     Ungroup,
@@ -2389,6 +2404,17 @@ fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool, id: Option<egui::Id>)
     ));
     widgets::name(&response, words);
     response
+}
+
+/// A row of a menu that works unless `cannot` says why not. Returns whether
+/// the player picked it.
+pub(super) fn menu_choice(ui: &mut egui::Ui, words: &str, cannot: Option<String>) -> bool {
+    let item = menu_item(ui, words, "", false, cannot.is_none());
+    let picked = item.clicked();
+    if let Some(why) = cannot {
+        item.tip(why);
+    }
+    picked
 }
 
 /// A menu item, `ROW` high: `left` in the body style, `right` in the mono

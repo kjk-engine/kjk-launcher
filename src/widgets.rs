@@ -870,7 +870,8 @@ pub fn bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     panel_with(ui, theme::BAR_PAD, |ui| line(ui, add))
 }
 
-fn panel_with<R>(
+/// A `SURFACE` panel with `RADIUS_LG` corners and the room `margin` inside.
+pub fn panel_with<R>(
     ui: &mut egui::Ui,
     margin: egui::Margin,
     add: impl FnOnce(&mut egui::Ui) -> R,
@@ -891,7 +892,11 @@ pub fn progress(ui: &mut egui::Ui, fraction: f32) {
     let width = ui.available_width();
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, theme::PROGRESS), egui::Sense::hover());
-    let painter = ui.painter();
+    paint_progress(ui.painter(), rect, fraction);
+}
+
+/// Paints a progress line in `rect`.
+pub fn paint_progress(painter: &egui::Painter, rect: egui::Rect, fraction: f32) {
     painter.rect_filled(rect, 0.0, theme::LINE);
     let mut done = rect;
     done.set_width(rect.width() * fraction.clamp(0.0, 1.0));
