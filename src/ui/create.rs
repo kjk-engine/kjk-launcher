@@ -9,6 +9,7 @@ use super::mods_list::{menu_item, menu_line};
 use super::pictures::{Loaded, Needs, Pictures, Shown};
 use super::*;
 use crate::adding::has_profiles;
+use crate::kept::Later;
 use crate::my_mods::{self, MyMod};
 use crate::service::view::View;
 use crate::service::Query;
@@ -261,9 +262,13 @@ impl Ready {
         let Some(folder) = self.create.find.take() else {
             return;
         };
-        let Some(one) = (mods.iter()).find(|one| my_mods::same_folder(&one.folder, &folder)) else {
+        let folders = mods.iter().map(|one| one.folder.clone()).collect();
+        let found = self.find_folder(ctx, &folder, folders);
+        let here = |one: &&MyMod| found == Search::Found(one.folder.clone());
+        let Some(one) = mods.iter().find(here) else {
             // The mod can be newer than the list, which is on its way then.
-            if self.create.due || self.service.asking(Query::MyMods) {
+            let later = self.create.due || self.service.asking(Query::MyMods);
+            if later || found == Search::Looking {
                 self.create.find = Some(folder);
             }
             return;
@@ -273,6 +278,30 @@ impl Ready {
         }
         ctx.memory_mut(|m| m.request_focus(card_id(one)));
         self.create.focus = Some(one.folder.clone());
+    }
+
+    /// The one of `folders` that is the folder `wanted`. The names count
+    /// first. When none fits, another thread follows the links in the names.
+    pub(super) fn find_folder(
+        &mut self,
+        ctx: &egui::Context,
+        wanted: &Path,
+        folders: Vec<PathBuf>,
+    ) -> Search {
+        let mut all = folders.iter();
+        if let Some(one) = all.find(|one| my_mods::same_folder(one, wanted)) {
+            return Search::Found(one.clone());
+        }
+        let key = (wanted.to_path_buf(), folders);
+        let look = |(wanted, folders): &(PathBuf, Vec<PathBuf>)| {
+            crate::folders::same_on_disk(wanted, folders)
+        };
+        match self.looked.same.get(ctx, key.clone(), look) {
+            Some((known, found)) if *known == key => {
+                (found.clone()).map_or(Search::Nowhere, Search::Found)
+            }
+            _ => Search::Looking,
+        }
     }
 
     /// Whether the control `id` is a card, whose menu opens with every button
@@ -457,7 +486,7 @@ impl Ready {
         match act {
             Act::Try => self.try_mod(ctx, one),
             Act::Pack => self.pack_mod(ctx, one),
-            Act::OpenFolder => self.open_mod_folder(&one.folder, one.name()),
+            Act::OpenFolder => self.open_mod_folder(ctx, &one.folder, one.name()),
             Act::ShowInMods => {
                 if let Some(game) = &one.game {
                     self.show_in_mods(game, one.folder.clone());
@@ -473,16 +502,41 @@ impl Ready {
     }
 
     /// Opens the folder of a mod, unless someone deleted it a moment ago.
-    fn open_mod_folder(&mut self, folder: &Path, name: &str) {
-        if folder.is_dir() {
-            launch::open_folder(folder);
-        } else {
-            let name = crate::service::names::quoted(name);
-            let words = format!("The folder of {name} is not there any more.");
-            self.notice = Some(Notice::Warn(words));
-            self.create.due = true;
-        }
+    /// Another thread looks for it, and `folder_gone` then says that it is not
+    /// there.
+    pub(super) fn open_mod_folder(&self, ctx: &egui::Context, folder: &Path, name: &str) {
+        let (folder, name) = (folder.to_path_buf(), name.to_string());
+        let (gone, ctx) = (self.gone.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if crate::folders::is_there(&folder) {
+                launch::open_folder(&folder);
+            } else {
+                let _ = gone.send(name);
+                ctx.request_repaint();
+            }
+        });
     }
+
+    /// Says that the folder of a mod, which the player wanted to open, is gone.
+    pub(super) fn folder_gone(&mut self) {
+        let Some(name) = self.gone.1.try_iter().last() else {
+            return;
+        };
+        let name = crate::service::names::quoted(&name);
+        let words = format!("The folder of {name} is not there any more.");
+        self.notice = Some(Notice::Warn(words));
+        self.create.due = true;
+        self.mods.folder = Later::default();
+    }
+}
+
+/// What the launcher knows about a folder that it looks for.
+#[derive(Debug, PartialEq)]
+pub(super) enum Search {
+    Found(PathBuf),
+    Nowhere,
+    /// Another thread still looks at the disk.
+    Looking,
 }
 
 /// Where a mod is in the active profile of its game.

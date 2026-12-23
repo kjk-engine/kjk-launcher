@@ -86,9 +86,13 @@ impl Window {
         window
     }
 
-    /// Waits for the first answer about the mods.
+    /// Waits for the first answer about the mods and for the names of the
+    /// profiles, which are on the cards.
     pub(super) fn wait_for_cards(&mut self) {
-        self.wait_until("the cards", |window| window.ready().create.mods().is_some());
+        self.wait_until("the cards", |window| {
+            let ready = window.ready();
+            ready.create.mods().is_some() && !ready.service.view().profiles.is_empty()
+        });
         self.settle();
     }
 
@@ -412,6 +416,42 @@ fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
 }
 
 #[test]
+fn a_link_in_the_name_of_a_folder_hides_no_mod() {
+    let one = mine("one", "Bigger Blasters", "You", K1, &["restored"]);
+    let mut window = Window::create_with("linked", "ok", vec![one]);
+    // The list names the folder by a link to the mod in My mods.
+    let link = window.dir.join("bigger-blasters");
+    symlink(window.folder("one"), &link).unwrap();
+    window.wait_for_cards();
+    window.right_click("Bigger Blasters");
+    window.click("Show in Mods");
+    window.wait_until("the row", |window| {
+        window.ready().mods.seen.is_some() && !window.ready().mods.selection.is_empty()
+    });
+    assert_eq!(window.selected(), ["Bigger Blasters"]);
+    // When the launcher shows Create already, it does not ask for the mods, and
+    // only the search through the links takes time.
+    let second = window.dir.join("second");
+    symlink(window.folder("one"), &second).unwrap();
+    for link in [link, second] {
+        if let Some(focus) = window.harness.ctx.memory(|m| m.focused()) {
+            (window.harness.ctx).memory_mut(|m| m.surrender_focus(focus));
+        }
+        window.settle();
+        window.ready().show_in_create(link);
+        window.ready().create.due = false;
+        window.wait_until("the card", |window| {
+            let focus = window.focus();
+            focus.is_some_and(|(name, about)| name == "Bigger Blasters" && !about.is_empty())
+        });
+        window.wait_until("the last answer", |window| {
+            let ready = window.ready();
+            !ready.create.due && !ready.service.asking(Query::MyMods)
+        });
+    }
+}
+
+#[test]
 fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
     let mut one = mine("patch-one", "My Patch", "You", K1, &["restored"]);
     one["folder"] = json!("/kjk/mods/other/../library/k1cp/1.10.0");
@@ -573,15 +613,15 @@ fn every_open_folder_opens_the_right_folder() {
     window.click("Open folder");
     assert_eq!((opened(&home), opened(&folder)), (1, 0), "the header");
     window.click("Open folder @2");
-    assert_eq!((opened(&home), opened(&folder)), (1, 1), "the card");
+    window.wait_until("the card", |_| (opened(&home), opened(&folder)) == (1, 1));
     window.right_click("broken-one");
     window.click("Open folder @3");
-    assert_eq!((opened(&home), opened(&folder)), (1, 2), "the menu");
+    window.wait_until("the menu", |_| (opened(&home), opened(&folder)) == (1, 2));
     // The launcher does not make the folder of a deleted mod again.
     fs::remove_dir(&folder).unwrap();
     window.click("Open folder @2");
+    window.wait_for("The folder of \"broken-one\" is not there any more.");
     assert_eq!(opened(&folder), 2);
-    assert!(window.shows("The folder of \"broken-one\" is not there any more."));
 }
 
 #[test]

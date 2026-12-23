@@ -32,7 +32,7 @@ fn no_control_opens_the_window_of_another_program() {
             "row",
             K1,
             |window| {
-                window.add_folder("bigger-blasters");
+                window.add_blasters();
                 window.right_click("Bigger Blasters");
             },
             &["Open folder"],

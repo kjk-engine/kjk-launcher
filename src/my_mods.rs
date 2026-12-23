@@ -7,12 +7,13 @@
 //! that returns such text returns one line of a limited length.
 
 use crate::adding::game_name;
+use crate::folders::comparable;
 use crate::kjk_report::Game;
 use crate::service::names::one_line;
 use crate::service::view::{actor_name, and_list};
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// The most characters of a mod's own text that the launcher shows. A card
 /// has room for less, and the hover text shows this much.
@@ -65,24 +66,11 @@ pub fn read(answer: &Value) -> Vec<MyMod> {
         .collect()
 }
 
-/// Whether `a` and `b` are one folder. kjk names the folder of a mod in My
-/// mods from the folder of the profiles, with `..` in it. The launcher looks
-/// only at the names, and not at the disk.
+/// Whether `a` and `b` are one folder by their names. kjk names the folder of
+/// a mod in My mods from the folder of the profiles, with `..` in it. This does
+/// not look at the disk.
 pub fn same_folder(a: &Path, b: &Path) -> bool {
-    let plain = |path: &Path| {
-        let mut out = PathBuf::new();
-        for part in path.components() {
-            match part {
-                Component::ParentDir => {
-                    out.pop();
-                }
-                Component::CurDir => {}
-                other => out.push(other),
-            }
-        }
-        out
-    };
-    plain(a) == plain(b)
+    comparable(a) == comparable(b)
 }
 
 /// The folder of My mods. The mods say where it is. Without one, it is in

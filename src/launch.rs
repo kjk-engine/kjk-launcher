@@ -457,12 +457,13 @@ pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
 pub fn open_folder(path: &Path) {
     // A whole path starts with no dash, so the file manager takes no name of
     // a folder for an option.
-    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     #[cfg(test)]
-    tests::OPENED.lock().unwrap().push(path.clone());
+    tests::OPENED.lock().unwrap().push(path);
+    // A slow drive must not stop the window.
     #[cfg(not(test))]
-    {
-        let _ = std::fs::create_dir_all(path);
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&path);
         let program = if cfg!(windows) {
             "explorer"
         } else if cfg!(target_os = "macos") {
@@ -471,7 +472,7 @@ pub fn open_folder(path: &Path) {
             "xdg-open"
         };
         let _ = Command::new(program).arg(path).spawn();
-    }
+    });
 }
 
 #[cfg(test)]

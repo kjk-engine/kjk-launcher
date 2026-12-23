@@ -157,10 +157,9 @@ impl Ready {
         let current = self.config.current.clone();
         let mut removed = None;
         let mut chosen = None;
-        let gone = self.looked.own_gone.get(self.visit, |_| {
-            let programs = self.own.iter().map(Installed::exe);
-            programs.filter(|program| !program.exists()).collect()
-        });
+        let programs = self.own.iter().map(Installed::exe).collect();
+        let look = |(programs, _): &(Vec<PathBuf>, u64)| folders::missing(programs);
+        let gone = (self.looked.own_gone).get(ui.ctx(), (programs, self.visit), look);
         for build in &self.own {
             widgets::hairline(ui);
             let program = build.exe();
@@ -174,7 +173,7 @@ impl Ready {
                             Text::Mono,
                             theme::INK,
                         ));
-                        let gone = gone.contains(&program);
+                        let gone = gone.is_some_and(|(_, gone)| gone.contains(&program));
                         let color = if gone { theme::ERROR } else { theme::INK_MUTED };
                         widgets::wrapped_mono(ui, &program.display().to_string(), color);
                         if gone {

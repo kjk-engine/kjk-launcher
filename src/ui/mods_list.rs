@@ -5,12 +5,13 @@
 //! player's edits to the mod service.
 
 use super::ask::{Elsewhere, Held};
+use super::create::Search;
+use super::inspector::not_gone;
 use super::menu::{self, MenuPlace};
 use super::mods::NameDialog;
 use super::setup_rows::{item_menu_items, ItemAction};
 use super::*;
 use crate::game_setup::{self, Part, Unfolded};
-use crate::kept::Kept;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
 use crate::service::names::{plain, quoted};
 use crate::service::view::{actor_name, count, Change, Issue, Listing, ModRow};
@@ -109,9 +110,8 @@ pub(super) struct ModsView {
     pub(super) side_over: bool,
     /// Whether a control of the right panel had the focus on the last frame.
     pub(super) side_focused: bool,
-    /// Whether the folder of the mod in the inspector exists, by the folder
-    /// and the revision at which the launcher looked for it.
-    pub(super) folder: Kept<(PathBuf, u64), bool>,
+    /// Whether the folder of the mod in the inspector exists.
+    pub(super) folder: inspector::FolderLook,
     /// How many conflict cards the inspector shows, and for which mod.
     pub(super) cards: (String, usize),
     pub(super) tab: inspector::InspectorTab,
@@ -237,8 +237,8 @@ struct Menu {
 enum MenuOf {
     Row {
         name: String,
-        /// The mod's folder, when the player can open it.
-        folder: Option<PathBuf>,
+        /// Whether the mod's folder exists.
+        folder: inspector::FolderLook,
     },
     Group {
         key: String,
@@ -412,7 +412,7 @@ impl Ready {
             return;
         };
         self.apply_list_setup(&listing);
-        self.find_mod(&listing);
+        self.find_mod(ui.ctx(), &listing);
         self.update_file_search(&listing);
         let layout = self.keep_layout(&listing);
         if let Some(pane) = self.mods.pane {
@@ -461,13 +461,21 @@ impl Ready {
 
     /// Selects the mod that the player asked for on Create, and scrolls to
     /// it, with no filter and no folded group that hides it.
-    fn find_mod(&mut self, listing: &Listing) {
-        let Some((_, folder)) = self.mods.find.take_if(|(game, _)| *game == listing.game) else {
+    fn find_mod(&mut self, ctx: &egui::Context, listing: &Listing) {
+        let wanted = self.mods.find.take_if(|(game, _)| *game == listing.game);
+        let Some((game, folder)) = wanted else {
             return;
         };
-        let here = |row: &&ModRow| {
-            (self.folder_path(row)).is_some_and(|path| crate::my_mods::same_folder(&path, &folder))
+        let paths = listing.mods.iter().filter_map(|row| self.folder_path(row));
+        let found = match self.find_folder(ctx, &folder, paths.collect()) {
+            Search::Found(found) => found,
+            Search::Nowhere => return,
+            Search::Looking => {
+                self.mods.find = Some((game, folder));
+                return;
+            }
         };
+        let here = |row: &&ModRow| self.folder_path(row).as_ref() == Some(&found);
         let Some(name) = listing.mods.iter().find(here).map(|row| row.name.clone()) else {
             return;
         };
@@ -598,7 +606,8 @@ impl Ready {
                 self.mods.selection.click(&name);
             }
             let place = MenuPlace::at(egui::pos2(320.0, 300.0));
-            let of = MenuOf::Row { name, folder: None };
+            let folder = Default::default();
+            let of = MenuOf::Row { name, folder };
             self.mods.menu = Some(Menu { place, of });
         }
         if let Some(words) = setup.search {
@@ -1304,7 +1313,7 @@ impl Ready {
                     if !self.mods.selection.contains(&name) {
                         self.mods.selection.click(&name);
                     }
-                    let folder = (frame.layout.row(&name)).and_then(|row| self.mod_folder(row));
+                    let folder = Default::default();
                     let of = MenuOf::Row { name, folder };
                     self.mods.menu = Some(Menu { place, of });
                 }
@@ -1604,7 +1613,7 @@ impl Ready {
     /// Escape closes it.
     fn row_menu(&mut self, ctx: &egui::Context, frame: &Shown) {
         // The menu goes back when it stays open.
-        let Some(menu) = self.mods.menu.take() else {
+        let Some(mut menu) = self.mods.menu.take() else {
             return;
         };
         let there = match &menu.of {
@@ -1617,22 +1626,29 @@ impl Ready {
         if !there {
             return;
         }
-        let (picked, open) = menu.place.show(ctx, "mods row menu", |ui| match &menu.of {
-            MenuOf::Item(id) => {
-                let page = !self.gamescope;
-                item_menu_items(ui, &frame.layout.listing, id, page)
-                    .map(|action| MenuAction::Item(id.clone(), action))
-            }
-            MenuOf::Row { folder, .. } => self.row_menu_items(ui, frame, folder.as_deref()),
-            MenuOf::Group { key, mods } => group_menu_items(
-                ui,
-                frame,
-                key,
-                mods,
-                &self.config,
-                self.service.has("groups"),
-            ),
-        });
+        let (picked, open) = menu
+            .place
+            .show(ctx, "mods row menu", |ui| match &mut menu.of {
+                MenuOf::Item(id) => {
+                    let page = !self.gamescope;
+                    item_menu_items(ui, &frame.layout.listing, id, page)
+                        .map(|action| MenuAction::Item(id.clone(), action))
+                }
+                MenuOf::Row { name, folder } => {
+                    let row = frame.layout.row(name)?;
+                    let folder = not_gone(folder, ctx, self.folder_to_open(row));
+                    let folder = folder.map(|folder| (folder, row.title()));
+                    self.row_menu_items(ui, frame, folder)
+                }
+                MenuOf::Group { key, mods } => group_menu_items(
+                    ui,
+                    frame,
+                    key,
+                    mods,
+                    &self.config,
+                    self.service.has("groups"),
+                ),
+            });
         if open {
             self.mods.menu = Some(menu);
         }
@@ -1642,12 +1658,12 @@ impl Ready {
     }
 
     /// The items of a mod row's menu. They act on every selected mod.
-    /// `folder` is the folder of the mod under the pointer.
+    /// `folder` is the folder and the title of the mod under the pointer.
     fn row_menu_items(
         &self,
         ui: &mut egui::Ui,
         frame: &Shown,
-        folder: Option<&std::path::Path>,
+        folder: Option<(PathBuf, &str)>,
     ) -> Option<MenuAction> {
         let listing = &frame.layout.listing;
         let selected = self.mods.selection.among(&frame.layout.order);
@@ -1697,8 +1713,8 @@ impl Ready {
         );
         menu_line(ui);
         item(ui, "Details".into(), MenuAction::Details);
-        if let Some(folder) = folder {
-            let action = MenuAction::OpenFolder(folder.to_path_buf());
+        if let Some((folder, title)) = folder {
+            let action = MenuAction::OpenFolder(folder, title.to_string());
             item(ui, "Open folder".into(), action);
         }
         menu_line(ui);
@@ -1727,7 +1743,7 @@ impl Ready {
             MenuAction::Pin(pin) => self.pin_mods(selected, pin),
             MenuAction::Remove => self.remove_mods(selected),
             MenuAction::Details => self.set_inspector(true),
-            MenuAction::OpenFolder(folder) => crate::launch::open_folder(&folder),
+            MenuAction::OpenFolder(folder, title) => self.open_mod_folder(ctx, &folder, &title),
             MenuAction::NewGroup => {
                 self.mods.dialog = Some(NameDialog::NewGroup {
                     mods: selected,
@@ -1832,7 +1848,7 @@ enum MenuAction {
     Pin(bool),
     Remove,
     Details,
-    OpenFolder(PathBuf),
+    OpenFolder(PathBuf, String),
     NewGroup,
     ToGroup(String),
     Ungroup,

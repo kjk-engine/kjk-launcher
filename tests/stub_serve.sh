@@ -44,6 +44,8 @@
 #               start with U+202E, which turns the text after it around
 #   ai_adds     as ok, and after an edit of the player, Claude Code adds the
 #               mod Quick Steps to the end of KOTOR's list
+# The files of Bigger Blasters are in the folder bigger-blasters beside the
+# log, which only a test makes.
 # `list` answers for the game that it names. The profile of KOTOR II has 60
 # Override files, three Steam Workshop items, and two mods that need Jedi
 # Academy. An edit of these parts shows in the next `list`, and the mods that
@@ -311,7 +313,7 @@ mod_of_k1() {
 }
 
 list_k1() {
-  blasters=/kjk/mods/library/bigger-blasters/1.0
+  blasters=$(dirname "$log")/bigger-blasters
   case "$mode" in mine|m4) blasters=../studio/projects/bigger-blasters ;; esac
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"

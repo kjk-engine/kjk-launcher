@@ -70,7 +70,7 @@ fn the_page_says_that_the_library_folder_is_missing() {
 fn the_launcher_looks_for_the_library_only_when_kjk_does_not_say_whether_it_exists() {
     for (mode, looks) in [("ok", false), ("no_library", false), ("m3", true)] {
         let mut window = page(&format!("library-look-{mode}"), mode);
-        assert_eq!(window.ready().looked.library.found(), looks, "{mode}");
+        assert_eq!(window.ready().looked.library.looked(), looks, "{mode}");
     }
 }
 

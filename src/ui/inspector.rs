@@ -6,6 +6,7 @@
 use super::mods_list::{fix_button, narrow, row_id, underline_tab};
 use super::*;
 use crate::adding::game_name;
+use crate::kept::Later;
 use crate::mod_list::Layout;
 use crate::service::names::{plain, quoted};
 use crate::service::view::{count, HistoryLine, Issue, LibraryEntry, Listing, ModRow};
@@ -19,6 +20,24 @@ pub(super) const SIDE_WIDTH: f32 = 320.0;
 pub(super) enum Side {
     Inspector,
     Activity,
+}
+
+/// Whether the folder of a mod is on the disk, by the folder and the revision
+/// at which the launcher looked for it.
+pub(super) type FolderLook = Later<(PathBuf, u64), bool>;
+
+/// The folder in `folder`, unless the launcher knows that it is gone. It looks
+/// once for each folder and revision, and not on each frame.
+pub(super) fn not_gone(
+    look: &mut FolderLook,
+    ctx: &egui::Context,
+    folder: Option<(PathBuf, u64)>,
+) -> Option<PathBuf> {
+    let folder = folder?;
+    let path = folder.0.clone();
+    let known = look.get(ctx, folder, |(path, _)| crate::folders::is_there(path));
+    let gone = known.is_some_and(|((known, _), there)| *known == path && !there);
+    (!gone).then_some(path)
 }
 
 /// The inspector's tabs.
@@ -209,7 +228,8 @@ impl Ready {
         }
         let options = entry.map(LibraryEntry::options).unwrap_or_default();
         let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
-        let folder = self.mod_folder(&row);
+        let folder = self.folder_to_open(&row);
+        let folder = not_gone(&mut self.mods.folder, ui.ctx(), folder);
         // Without the player's own mods in the service, Create has no cards.
         let card = row.mine() && self.service.has(create::MY_MODS);
         if self.mods.cards.0 != row.name {
@@ -264,19 +284,16 @@ impl Ready {
                 });
             });
         for act in acts {
-            self.inspector_act(listing, &row, act);
+            self.inspector_act(ui.ctx(), listing, &row, act);
         }
     }
 
-    /// The folder of a mod that the player can open: a mod in My mods, or
-    /// a library mod. It looks on the disk once for each folder and revision,
-    /// and not on each frame. gamescope shows no file manager, so there the
-    /// player can open no folder.
-    pub(super) fn mod_folder(&mut self, row: &ModRow) -> Option<PathBuf> {
+    /// The folder of a mod that the player can open, for [`not_gone`]: a mod
+    /// in My mods, or a library mod. gamescope shows no file manager, so there
+    /// the player can open no folder.
+    pub(super) fn folder_to_open(&self, row: &ModRow) -> Option<(PathBuf, u64)> {
         let path = self.folder_path(row).filter(|_| !self.gamescope)?;
-        let key = (path.clone(), self.service.view().rev);
-        let exists = *(self.mods.folder).get(key, |(path, _)| path.is_dir());
-        exists.then_some(path)
+        Some((path, self.service.view().rev))
     }
 
     /// Where the folder of a mod is, by the service's word.
@@ -313,7 +330,7 @@ impl Ready {
         }
     }
 
-    fn inspector_act(&mut self, listing: &Listing, row: &ModRow, act: Act) {
+    fn inspector_act(&mut self, ctx: &egui::Context, listing: &Listing, row: &ModRow, act: Act) {
         let name = row.name.clone();
         match act {
             Act::Close => self.close_side(),
@@ -345,7 +362,7 @@ impl Ready {
                 self.mods.selection.click(&other);
                 self.mods.scroll_to = Some(other);
             }
-            Act::OpenFolder(folder) => crate::launch::open_folder(&folder),
+            Act::OpenFolder(folder) => self.open_mod_folder(ctx, &folder, row.title()),
             Act::ShowInCreate => {
                 if let Some(folder) = self.folder_path(row) {
                     self.show_in_create(folder);

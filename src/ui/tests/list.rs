@@ -1,21 +1,32 @@
 //! The list of mods and the inspector beside it.
 
+use super::create::opened;
 use super::*;
 
 #[test]
-fn the_menu_of_a_mod_uses_the_answer_that_the_launcher_already_has_about_its_folder() {
+fn the_menu_of_a_mod_opens_its_folder_only_when_it_is_there() {
     let mut window = Window::mods("menu-folder", "ok", K1);
     // In a narrow window no inspector beside the list has the same button.
     window.harness.set_size(egui::vec2(800.0, 600.0));
     window.settle();
-    // The stand-in names a folder that is not on this computer.
     window.right_click("Bigger Blasters");
-    assert!(window.shows("Move to top") && !window.shows("Open folder"));
+    window.wait_until("no folder", |window| {
+        window.shows("Move to top") && !window.shows("Open folder")
+    });
     window.key(egui::Key::Escape);
-    // A new look at the disk would find no folder either.
-    window.add_folder("bigger-blasters");
+    let folder = window.add_blasters();
     window.right_click("Bigger Blasters");
-    assert!(window.shows("Open folder"), "{:#?}", window.words());
+    run_for(&mut window.harness, QUIET);
+    window.click("Open folder");
+    window.wait_until("the folder", |_| opened(&folder) == 1);
+    // The launcher does not make the folder of a deleted mod again, and says
+    // why nothing opens.
+    window.right_click("Bigger Blasters");
+    run_for(&mut window.harness, QUIET);
+    fs::remove_dir(&folder).unwrap();
+    window.click("Open folder");
+    window.wait_for("The folder of \"Bigger Blasters\" is not there any more.");
+    assert!(opened(&folder) == 1 && !folder.exists());
 }
 
 #[test]

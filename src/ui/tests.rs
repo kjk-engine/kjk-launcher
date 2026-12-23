@@ -5,7 +5,6 @@
 
 use super::offscreen::{click, find, labels, pad, run_for};
 use super::*;
-use crate::kept::Kept;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 use std::fs;
@@ -66,6 +65,8 @@ impl Window {
             ..Config::default()
         };
         change(&mut config);
+        // This thread draws the window from now on.
+        folders::DRAWS.set(true);
         let mut harness = Harness::builder()
             .with_size(theme::WINDOW)
             .build_eframe(|cc| {
@@ -220,15 +221,12 @@ impl Window {
         });
     }
 
-    /// Lets the folder of the mod `name` exist, as it does for a player.
-    fn add_folder(&mut self, name: &str) {
-        let ready = self.ready();
-        let listing = ready.mods.seen.clone().unwrap();
-        let row = listing.mods.iter().find(|row| row.name == name).unwrap();
-        let folder = ready.folder_path(row).unwrap();
-        let rev = ready.service.view().rev;
-        ready.mods.folder = Kept::default();
-        ready.mods.folder.get((folder, rev), |_| true);
+    /// Makes the folder of the mod Bigger Blasters, as a player has it.
+    fn add_blasters(&mut self) -> PathBuf {
+        let folder = self.dir.join("bigger-blasters");
+        fs::create_dir_all(&folder).unwrap();
+        self.ready().mods.folder = Default::default();
+        folder
     }
 
     /// What the open dialog for a typed path asks for.

@@ -35,6 +35,8 @@ impl Window {
             .map(|node| {
                 let inner = node.accesskit_node();
                 let about = inner.description().unwrap_or_default();
+                // kjk can start or end a picture during a test.
+                let about = about.trim_end_matches(" · Making a picture").to_string();
                 ((inner.label().unwrap_or_default(), about), node.rect())
             })
             .collect()

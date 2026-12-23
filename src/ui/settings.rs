@@ -2,7 +2,7 @@
 //! Saves, Versions and AI) and the open page beside it.
 
 use super::*;
-use crate::kept::Kept;
+use crate::kept::{Kept, Later};
 use crate::service::{Answer, Query};
 use serde_json::{json, Value};
 
@@ -233,7 +233,9 @@ impl Ready {
             .or_else(|| self.service.has("library_missing").then_some(false));
         let there = exists.unwrap_or_else(|| {
             let key = (library.clone(), self.visit);
-            *(self.looked.library).get(key, |(library, _)| library.is_dir())
+            let look = |(library, _): &(PathBuf, u64)| folders::is_there(library);
+            let known = self.looked.library.get(ui.ctx(), key, look);
+            known.is_some_and(|((known, _), there)| *known == library && *there)
         });
         let missing = (folders.as_ref()).and_then(|folders| {
             let profiles = &self.service.view().profiles;
@@ -624,7 +626,7 @@ impl Ready {
 #[derive(Default)]
 pub(super) struct Looked {
     /// Whether the library folder exists.
-    pub(super) library: Kept<(PathBuf, u64), bool>,
+    pub(super) library: Later<(PathBuf, u64), bool>,
     /// Whether the selected version has a save editor.
     editor: Kept<(PathBuf, u64), bool>,
     /// The instructions for AIs of the selected version.
@@ -635,7 +637,10 @@ pub(super) struct Looked {
     /// program, which stays the same while the launcher runs.
     pub(super) steam_line: Kept<(), String>,
     /// The programs of the player's own builds that are gone.
-    pub(super) own_gone: Kept<u64, HashSet<PathBuf>>,
+    pub(super) own_gone: Later<(Vec<PathBuf>, u64), HashSet<PathBuf>>,
+    /// The folder that is the wanted one of other folders, when a link in a
+    /// name leads to it.
+    pub(super) same: Later<(PathBuf, Vec<PathBuf>), Option<PathBuf>>,
 }
 
 /// What the Mods page of Settings knows about the mods folders.

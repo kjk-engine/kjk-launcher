@@ -18,3 +18,20 @@ fn the_line_for_steam_is_found_once_and_kept() {
         assert!(window.shows(expected), "{name}: {:#?}", window.words());
     }
 }
+
+#[test]
+fn versions_says_that_the_program_of_a_build_is_gone() {
+    const GONE: &str = "There is no program at this path any more.";
+    let mut window = Window::mods("build-gone", "ok", K1);
+    let program = window.dir.join("kjk-stub");
+    window.ready().open_page(settings::Page::Versions);
+    window.wait_for("Your builds");
+    run_for(&mut window.harness, QUIET);
+    assert!(!window.shows(GONE), "{:#?}", window.words());
+    fs::remove_file(program).unwrap();
+    // The launcher looks again when the player comes back to the page.
+    window.ready().open_page(settings::Page::General);
+    window.settle();
+    window.ready().open_page(settings::Page::Versions);
+    window.wait_for(GONE);
+}

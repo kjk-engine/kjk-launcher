@@ -435,6 +435,9 @@ struct Ready {
     place: (Tab, settings::Page),
     visit: u64,
     looked: settings::Looked,
+    /// The names of the mods whose folder the player wanted to open and which
+    /// is gone. Another thread looks for the folder and sends the name.
+    gone: (mpsc::Sender<String>, mpsc::Receiver<String>),
     /// Explicit CLI override for Couch Mode (`--couch` / `--desktop`).
     cli_couch: Option<bool>,
     /// Whether fullscreen 10-foot Couch Mode is currently active.
@@ -579,6 +582,7 @@ impl App {
                     place: (Tab::from_env(), page),
                     visit: 0,
                     looked: settings::Looked::default(),
+                    gone: mpsc::channel(),
                     leaving: false,
                     catch_up: Vec::new(),
                     catch_up_checked: false,
@@ -1195,6 +1199,7 @@ impl Ready {
 
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_folder_check();
+        self.folder_gone();
         self.poll_lighting();
         self.keep_games(ctx);
         if let Some(rx) = &self.checking {

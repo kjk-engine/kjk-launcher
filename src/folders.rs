@@ -4,6 +4,7 @@
 
 use crate::config::{Config, MOVED_TO};
 use crate::install::Progress;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -45,6 +46,44 @@ fn comparable_on(path: &Path, windows: bool) -> PathBuf {
 /// Whether `path` is `folder` or something in it, by their names.
 pub fn inside(path: &Path, folder: &Path) -> bool {
     comparable(path).starts_with(comparable(folder))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread draws a window in a test.
+    pub static DRAWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fails a test in which the thread that draws the window looks for something
+/// on the disk. A slow or disconnected drive can take seconds to answer.
+fn not_while_drawing() {
+    #[cfg(test)]
+    assert!(!DRAWS.get(), "the window waits for the disk");
+}
+
+/// Whether the folder `path` is on the disk.
+pub fn is_there(path: &Path) -> bool {
+    not_while_drawing();
+    path.is_dir()
+}
+
+/// The files of `files` that are not on the disk.
+pub fn missing(files: &[PathBuf]) -> HashSet<PathBuf> {
+    not_while_drawing();
+    let gone = files.iter().filter(|file| !file.exists());
+    gone.cloned().collect()
+}
+
+/// The one of `folders` that is the folder `wanted`. This follows the links in
+/// their names.
+pub fn same_on_disk(wanted: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    not_while_drawing();
+    let real = |path: &Path| path.canonicalize().ok();
+    let wanted = real(wanted)?;
+    let mut folders = folders.iter();
+    folders
+        .find(|one| real(one).as_ref() == Some(&wanted))
+        .cloned()
 }
 
 /// Moves `from` to `to`: a rename, or a copy and then a delete when the
@@ -291,6 +330,29 @@ pub fn point_to(default: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_found_through_a_link_in_its_name() {
+        let dir = std::env::temp_dir().join(format!("kjk-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        fs::create_dir_all(real.join("one")).unwrap();
+        fs::create_dir_all(real.join("two")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+        let folders = [dir.join("gone"), real.join("two"), real.join("one")];
+        for (wanted, found) in [
+            ("link/one", Some(&folders[2])),
+            ("link/../real/two", Some(&folders[1])),
+            ("link", None),
+            // Two folders that are not there are not the same one.
+            ("also-gone", None),
+        ] {
+            let same = same_on_disk(&dir.join(wanted), &folders);
+            assert_eq!(same.as_ref(), found, "{wanted}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn two_ways_to_write_one_path_compare_as_equal() {
