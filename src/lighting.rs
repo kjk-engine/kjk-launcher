@@ -502,6 +502,7 @@ fn download_failed(failure: install::Failure, offer: &Offer, dir: &Path) -> Stri
         Failure::Unreachable(_) => unreachable(offer),
         Failure::Interrupted(_) => "The download stopped before it was complete. Check your internet connection, then try again.".into(),
         Failure::Write(_, error) => write_failed(error, dir, offer.zip.size),
+        Failure::Package(_) => DAMAGED.into(),
     };
     failed(player, failure.to_string())
 }

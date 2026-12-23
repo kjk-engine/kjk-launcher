@@ -5,11 +5,12 @@
 use crate::config::{file_safe, write_atomic, Config, Paths};
 use crate::github::{self, compare, Asset, Release};
 use crate::launch::Programs;
+use crate::unpack;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -243,9 +244,9 @@ impl Progress {
     }
 
     /// An error once the player pressed Cancel.
-    fn go_on(&self) -> Result<(), String> {
+    pub(crate) fn go_on(&self) -> Result<(), Failure> {
         if self.cancel.load(Ordering::Relaxed) {
-            Err(CANCELLED.into())
+            Err(Failure::Cancelled)
         } else {
             Ok(())
         }
@@ -255,7 +256,7 @@ impl Progress {
     /// pressed Cancel before it.
     pub(crate) fn lock(&self) -> Result<(), String> {
         self.locked.store(true, Ordering::Relaxed);
-        self.go_on()
+        self.go_on().map_err(|cancelled| cancelled.to_string())
     }
 
     pub fn snapshot(&self) -> (String, u64, u64) {
@@ -274,6 +275,9 @@ pub const NO_PACKAGE: &str = "This release has no package for this computer.";
 const CANNOT_CHECK: &str =
     "The release has no checksum for this download, so the launcher cannot check it.";
 
+/// Why a package is not installed whose name leads to another folder.
+const BAD_NAME: &str = "The launcher does not accept the name of this download.";
+
 /// Writes `detail` to the log, and answers `player`, what the player reads.
 fn failed(player: impl Into<String>, detail: impl std::fmt::Display) -> String {
     let player = player.into();
@@ -282,8 +286,9 @@ fn failed(player: impl Into<String>, detail: impl std::fmt::Display) -> String {
 }
 
 impl Failure {
-    /// What the player reads about a package of `bytes` that did not come.
-    fn sentence(&self, bytes: u64) -> String {
+    /// What the player reads about a download that failed. It needs `bytes` of
+    /// free space.
+    pub(crate) fn sentence(&self, bytes: u64) -> String {
         let player = match self {
             Failure::Cancelled => return CANCELLED.into(),
             Failure::Unreachable(_) => {
@@ -302,6 +307,7 @@ impl Failure {
             Failure::Write(path, error) => {
                 format!("The launcher could not write {}: {error}.", path.display())
             }
+            Failure::Package(_) => "The launcher cannot unpack this download.".into(),
         };
         failed(player, self)
     }
@@ -318,12 +324,17 @@ pub fn fetch_package(
     into: &Path,
     progress: &Progress,
 ) -> Result<(), String> {
+    if !github::is_file_name(&package.name) {
+        return Err(failed(BAD_NAME, format!("refuses {:?}", package.name)));
+    }
     let sums = release.sums().ok_or(CANNOT_CHECK)?;
 
     progress.stage("Reading checksums");
     let (tell, text) = mpsc::sync_channel(1);
     let url = sums.browser_download_url.clone();
-    std::thread::spawn(move || tell.send(get_text(&url).map_err(Failure::Unreachable)));
+    let requests = Requests::new(Some(TEXT));
+    let agent = requests.0.clone();
+    std::thread::spawn(move || tell.send(text_from(&agent, &url).map_err(Failure::Unreachable)));
     let sums_text = (next_from(&text, progress).and_then(|text| text))
         .map_err(|failure| failure.sentence(package.size))?;
     let expected = expected_hash(&sums_text, &package.name)
@@ -351,19 +362,9 @@ pub fn fetch_package(
     fs::rename(&part, &archive).map_err(|e| format!("{}: {e}", archive.display()))?;
 
     progress.stage("Unpacking");
-    let unpacked = (|| {
-        if into.exists() {
-            fs::remove_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-        }
-        fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-        if package.name.ends_with(".zip") {
-            unzip(&archive, into, progress)
-        } else {
-            untar_gz(&archive, into, progress)
-        }
-    })();
+    let unpacked = unpack::unpack(&archive, into, progress);
     let _ = fs::remove_file(&archive);
-    unpacked
+    unpacked.map_err(|failure| failure.sentence(progress.total.load(Ordering::Relaxed)))
 }
 
 /// An error while a program from `folder`, which has the version `tag` or
@@ -426,8 +427,15 @@ pub(crate) fn expected_hash(sums: &str, file: &str) -> Option<String> {
     })
 }
 
+/// How long the launcher waits for a short text, such as the checksums.
+const TEXT: Duration = Duration::from_secs(30);
+
 pub(crate) fn get_text(url: &str) -> Result<String, String> {
-    let mut response = github::agent(Some(std::time::Duration::from_secs(30)))
+    text_from(&github::agent(Some(TEXT)), url)
+}
+
+fn text_from(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let mut response = agent
         .get(url)
         .call()
         .map_err(|e| format!("could not download {url} ({e})"))?;
@@ -454,15 +462,37 @@ pub enum Failure {
     Interrupted(String),
     /// The file at this path could not be written.
     Write(PathBuf, io::Error),
+    /// The package is damaged, or something is in it that the launcher does
+    /// not accept.
+    Package(String),
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Cancelled => write!(f, "{CANCELLED}"),
-            Failure::Unreachable(why) | Failure::Interrupted(why) => write!(f, "{why}"),
+            Failure::Unreachable(why) | Failure::Interrupted(why) | Failure::Package(why) => {
+                write!(f, "{why}")
+            }
             Failure::Write(path, e) => write!(f, "{}: {e}", path.display()),
         }
+    }
+}
+
+/// The requests of one download. Their connections close as soon as the
+/// download is over. A thread that waits for a server that stopped sending
+/// ends then too.
+struct Requests(ureq::Agent);
+
+impl Requests {
+    fn new(limit: Option<Duration>) -> Requests {
+        Requests(github::agent(limit))
+    }
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        self.0.clone().shutdown();
     }
 }
 
@@ -475,10 +505,14 @@ enum Piece {
 }
 
 /// Reads the file at `url` and sends its pieces until nobody takes them.
-fn send_pieces(url: &str, to: &mpsc::SyncSender<Result<Piece, Failure>>) -> Result<(), Failure> {
+fn send_pieces(
+    agent: &ureq::Agent,
+    url: &str,
+    to: &mpsc::SyncSender<Result<Piece, Failure>>,
+) -> Result<(), Failure> {
     // The other side is gone once the player pressed Cancel.
     let send = |piece| to.send(Ok(piece)).map_err(|_| Failure::Cancelled);
-    let mut response = github::agent(None)
+    let mut response = agent
         .get(url)
         .call()
         .map_err(|e| Failure::Unreachable(format!("could not download {url} ({e})")))?;
@@ -509,9 +543,7 @@ fn send_pieces(url: &str, to: &mpsc::SyncSender<Result<Piece, Failure>>) -> Resu
 /// end, so this does not wait any more once the player pressed Cancel.
 fn next_from<T>(from: &mpsc::Receiver<T>, progress: &Progress) -> Result<T, Failure> {
     loop {
-        if progress.cancel.load(Ordering::Relaxed) {
-            return Err(Failure::Cancelled);
-        }
+        progress.go_on()?;
         match from.recv_timeout(Duration::from_millis(50)) {
             Ok(value) => return Ok(value),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -530,9 +562,11 @@ pub(crate) fn download(
     progress: &Progress,
 ) -> Result<String, Failure> {
     let (tell, pieces) = mpsc::sync_channel(8);
-    let from = url.to_string();
+    // A slow server can need hours, so this has no time limit.
+    let requests = Requests::new(None);
+    let (agent, from) = (requests.0.clone(), url.to_string());
     std::thread::spawn(move || {
-        if let Err(failure) = send_pieces(&from, &tell) {
+        if let Err(failure) = send_pieces(&agent, &from, &tell) {
             let _ = tell.send(Err(failure));
         }
     });
@@ -568,104 +602,6 @@ pub(crate) fn download(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
-}
-
-/// Whether every path sits in one top folder (kjk's packages do:
-/// `kjk-v0.19.0-windows-x86_64/kjk.exe`), which is then left out.
-fn single_top(paths: &[PathBuf]) -> bool {
-    let mut tops = paths.iter().filter_map(|p| p.components().next());
-    let Some(first) = tops.next() else {
-        return false;
-    };
-    tops.all(|top| top == first) && paths.iter().any(|p| p.components().count() > 1)
-}
-
-fn strip_top(path: &Path) -> Option<PathBuf> {
-    let mut components = path.components();
-    components.next()?;
-    let rest: PathBuf = components.collect();
-    (!rest.as_os_str().is_empty()).then_some(rest)
-}
-
-/// A relative path with no `..`, root or drive in it.
-fn safe(path: &Path) -> bool {
-    path.components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-}
-
-fn unzip(archive: &Path, dest: &Path, progress: &Progress) -> Result<(), String> {
-    let open = || -> Result<zip::ZipArchive<File>, String> {
-        let file = File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-        zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", archive.display()))
-    };
-    let mut zip = open()?;
-    let names: Vec<PathBuf> = (0..zip.len())
-        .filter_map(|i| zip.by_index(i).ok()?.enclosed_name())
-        .collect();
-    let strip = single_top(&names);
-    for i in 0..zip.len() {
-        progress.go_on()?;
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.enclosed_name().ok_or_else(|| {
-            format!(
-                "the package has an unsafe path: {}",
-                entry.name().unwrap_or_default()
-            )
-        })?;
-        let relative = if strip { strip_top(&name) } else { Some(name) };
-        let Some(relative) = relative else { continue };
-        let out = dest.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-            continue;
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let mut file = File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        io::copy(&mut entry, &mut file).map_err(|e| format!("{}: {e}", out.display()))?;
-        #[cfg(unix)]
-        if let Some(mode) = entry.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode));
-        }
-    }
-    Ok(())
-}
-
-fn untar_gz(archive: &Path, dest: &Path, progress: &Progress) -> Result<(), String> {
-    let open = || -> Result<tar::Archive<flate2::read::GzDecoder<File>>, String> {
-        let file = File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-        Ok(tar::Archive::new(flate2::read::GzDecoder::new(file)))
-    };
-    let names: Vec<PathBuf> = open()?
-        .entries()
-        .map_err(|e| e.to_string())?
-        .filter_map(|entry| Some(entry.ok()?.path().ok()?.into_owned()))
-        .collect();
-    let strip = single_top(&names);
-    let mut tar = open()?;
-    for entry in tar.entries().map_err(|e| e.to_string())? {
-        progress.go_on()?;
-        let mut entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.path().map_err(|e| e.to_string())?.into_owned();
-        if !safe(&name) {
-            return Err(format!(
-                "the package has an unsafe path: {}",
-                name.display()
-            ));
-        }
-        let relative = if strip { strip_top(&name) } else { Some(name) };
-        let Some(relative) = relative else { continue };
-        let out = dest.join(relative);
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        entry
-            .unpack(&out)
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-    }
-    Ok(())
 }
 
 /// Uninstalls a version and its kjk Studio. It stays while one of its
@@ -845,18 +781,18 @@ mod tests {
     }
 
     #[test]
-    fn strips_one_top_folder() {
-        let names = vec![PathBuf::from("kjk-v1/"), PathBuf::from("kjk-v1/kjk.exe")];
-        assert!(single_top(&names));
-        assert!(!single_top(&[
-            PathBuf::from("kjk.exe"),
-            PathBuf::from("README.txt")
-        ]));
-        assert_eq!(
-            strip_top(Path::new("kjk-v1/kjk.exe")),
-            Some(PathBuf::from("kjk.exe"))
-        );
-        assert!(!safe(Path::new("../evil")));
+    fn a_package_whose_name_leads_to_another_folder_is_refused() {
+        let root = std::env::temp_dir().join(format!("kjk-launcher-name-{}", std::process::id()));
+        let release = github::tests::release("v0.27.0", "2027-01-10T10:00:00Z", false);
+        let mut package = release.package().unwrap().clone();
+        for name in ["../kjk.zip", "in/kjk.zip", r"in\kjk.zip", "C:kjk.zip", ""] {
+            package.name = name.into();
+            let (downloads, into) = (root.join("downloads"), root.join("into"));
+            let progress = Progress::default();
+            let refused = fetch_package(&release, &package, &downloads, &into, &progress);
+            assert_eq!(refused.unwrap_err(), BAD_NAME, "{name}");
+            assert!(!root.exists(), "{name}");
+        }
     }
 
     /// Windows keeps a file that a program has open, and then the folder of

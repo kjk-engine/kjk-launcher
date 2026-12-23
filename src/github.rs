@@ -48,6 +48,12 @@ pub fn package_suffix() -> &'static str {
     }
 }
 
+/// Whether `name` names a file in the folder that the launcher puts it in,
+/// and not one in another folder.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\', ':']) && !name.contains("..")
+}
+
 /// How the names of kjk Studio's packages start.
 pub(crate) const STUDIO: &str = "kjk-studio-";
 
@@ -60,6 +66,7 @@ fn is_studio_package(name: &str, os: &str, arch: &str) -> bool {
         .and_then(|rest| rest.strip_prefix(arch)?.strip_prefix("-v"));
     version.is_some_and(|version| {
         version.starts_with(|c: char| c.is_ascii_digit())
+            && is_file_name(name)
             && (version.ends_with(".zip") || version.ends_with(".tar.gz"))
     })
 }
@@ -384,6 +391,9 @@ pub(crate) mod tests {
             ("kjk-studio-linux-x86_64-debug.tar.gz", None),
             ("kjk-v0.27.0-linux-x86_64.tar.gz", None),
             ("kjk-studio-v0.27.0-linux-x86_64.tar.gz", None),
+            // These names lead to another folder.
+            ("kjk-studio-linux-x86_64-v0/../../0.27.0.tar.gz", None),
+            ("kjk-studio-windows-x86_64-v0\\0.27.0.zip", None),
         ] {
             for computer in [mac, windows, linux, arm_linux] {
                 let found = is_studio_package(name, computer.0, computer.1);

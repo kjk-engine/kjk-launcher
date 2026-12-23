@@ -2,7 +2,7 @@
 //! installing and removing it.
 
 use super::*;
-use crate::studio::tests::{served, studio_in, version_in, Wrong};
+use crate::studio::tests::{names, served, studio_in, version_in, Wrong};
 
 const TAG: &str = "v0.27.0";
 const BUTTON: &str = "kjk Studio for kjk 0.27.0";
@@ -55,16 +55,6 @@ impl Window {
         let place = |start: &str| words.iter().position(|w| w.starts_with(start)).unwrap();
         words[place("kjk Studio is the") + 1..place("Your builds")].to_vec()
     }
-}
-
-/// The names of the files in `dir`.
-fn names(dir: &Path) -> Vec<String> {
-    let files = fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut names: Vec<String> = files
-        .map(|file| file.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
 }
 
 #[test]
