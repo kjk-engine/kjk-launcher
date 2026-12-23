@@ -412,6 +412,52 @@ fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
 }
 
 #[test]
+fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
+    let mut one = mine("patch-one", "My Patch", "You", K1, &["restored"]);
+    one["folder"] = json!("/kjk/mods/other/../library/k1cp/1.10.0");
+    let covers: [(&str, Opens); 3] = [
+        // Mods opens for the first time.
+        ("new", |_| {}),
+        ("activity", |window| {
+            window.ready().open_tab(Tab::Mods);
+            window.wait_for("Game setup");
+            window.click("Activity");
+            assert!(window.ready().mods.side_over);
+        }),
+        ("alert", |window| {
+            window.ready().open_tab(Tab::Mods);
+            window.wait_for("Game setup");
+            window.ready().mods.alert_open = true;
+            window.settle();
+            assert!(window.ready().mods.alert_open);
+        }),
+    ];
+    for (name, cover) in covers {
+        let mut window = Window::create(&format!("show-row-{name}"), "ok");
+        window.list_mods(vec![one.clone()]);
+        // The list has more rows than the window shows.
+        window.harness.set_size(egui::vec2(800.0, 320.0));
+        cover(&mut window);
+        window.ready().open_tab(Tab::Create);
+        window.wait_for("My Patch");
+        window.right_click("My Patch");
+        window.click("Show in Mods");
+        window.wait_until("the row", |window| {
+            !window.ready().mods.selection.is_empty()
+        });
+        window.settle();
+        let row = window.rect_of("K1 Community Patch");
+        let mods = &window.ready().mods;
+        assert!(!mods.side_over && !mods.alert_open, "{name}");
+        let (offset, height) = mods.scrolled;
+        let top = mods.list_top + offset;
+        let view = egui::Rangef::new(top, top + height);
+        let whole = view.contains(row.top()) && view.contains(row.bottom());
+        assert!(whole, "{name}: {row:?} is not in {view:?}");
+    }
+}
+
+#[test]
 fn add_to_adds_the_folder_and_offers_undo() {
     let mut window = Window::cards("add-to", every_kind());
     let folder = window.folder("rules-one").display().to_string();
@@ -428,11 +474,67 @@ fn add_to_adds_the_folder_and_offers_undo() {
     ] {
         assert!(line.contains(part), "{part}: {line}");
     }
-    // Undo works once the launcher has the history with this change.
-    window.wait_until("the history", |window| window.ready().service.can_undo());
     window.click("Undo");
     window.sent("undo");
     window.wait_until("no notice", |window| !window.shows("Added \"Faster"));
+}
+
+#[test]
+fn undo_waits_for_the_history_and_asks_about_a_locked_profile() {
+    let mut window = Window::create_with("undo-early", "locked", every_kind());
+    window.wait_for("Old Cantina");
+    window.right_click("Old Cantina");
+    window.click("Add to Restored and fixed");
+    window.wait_for("Change it");
+    // The history with the change comes later than the answer to the add.
+    window.hold_back(Some(ADD));
+    window.click("Change it");
+    window.sent(ADD);
+    window.hold_back(Some(r#""op":"history""#));
+    window.wait_for("Added \"Old Cantina\"");
+    // The player locks the profile again in the meantime.
+    window.ready().mods.unlocked.clear();
+    assert!(!window.ready().service.can_undo());
+    window.click("Undo");
+    window.never_sent(UNDO);
+    assert!(window.shows("Added \"Old Cantina\""));
+    window.hold_back(None);
+    window.wait_for("Change it");
+    window.never_sent(UNDO);
+    window.click("Change it");
+    window.sent(UNDO);
+    window.wait_until("no notice", |window| !window.shows("Added \"Old"));
+    // Another program changed the mods after the change of the notice.
+    window.wait_until("the history", |window| window.ready().service.can_undo());
+    let newest = window.ready().service.view().rev;
+    window.ready().mods.undo_made = Some(newest - 1);
+    window.wait_for(crate::service::CONFLICT);
+    assert_eq!(window.log().matches(UNDO).count(), 1);
+}
+
+#[test]
+fn a_second_mod_waits_until_kjk_added_the_first_one() {
+    let mut window = Window::cards("add-two", every_kind());
+    window.hold_back(Some(ADD));
+    window.right_click("Old Cantina");
+    window.click("Add to Restored and fixed");
+    window.right_click("Faster Force");
+    assert_eq!(window.menu_items(), ["Open folder", "Pack"]);
+    window.key(egui::Key::Escape);
+    // The locked question can bring a second add too.
+    let to = ask::Elsewhere {
+        game: TSL.into(),
+        undo: Some("Faster Force".into()),
+    };
+    let folder = json!(window.folder("rules-one"));
+    window.ready().add_to_active(to, folder);
+    window.wait_for(ask::ADDING);
+    window.hold_back(None);
+    window.wait_for("Added \"Old Cantina\" to \"Restored and fixed\".");
+    assert_eq!(window.log().matches(ADD).count(), 1);
+    window.right_click("Faster Force");
+    window.click("Add to Default");
+    window.wait_for("Added \"Faster Force\" to \"Default\".");
 }
 
 #[test]

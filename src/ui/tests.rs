@@ -21,6 +21,10 @@ const QUIET: Duration = Duration::from_millis(400);
 const K1: &str = "k1";
 const TSL: &str = "tsl";
 
+/// A part of each request that adds a mod, and of each one that undoes.
+const ADD: &str = r#""cmd":"add""#;
+const UNDO: &str = r#""cmd":"undo""#;
+
 struct Window {
     harness: Harness<'static, App>,
     dir: PathBuf,
@@ -265,15 +269,15 @@ impl Window {
         fs::read_to_string(self.dir.join("log")).unwrap_or_default()
     }
 
-    /// Whether the stand-in waits with its answer to an add.
-    fn hold_adds(&self, wait: bool) {
+    /// Lets the stand-in wait with its answers to the requests with `part`,
+    /// or with none.
+    fn hold_back(&self, part: Option<&str>) {
         let hold = self.dir.join("log.hold");
-        let done = if wait {
-            fs::write(hold, "")
-        } else {
-            fs::remove_file(hold)
+        let done = match part {
+            Some(part) => fs::write(hold, part),
+            None => fs::remove_file(hold),
         };
-        done.expect("the file that holds the adds");
+        done.expect("the file that holds the requests");
     }
 
     fn sent(&mut self, part: &str) {

@@ -1816,16 +1816,9 @@ impl Ready {
                 launch::open_folder(&show.folder);
             }
         }
-        // The change after this one may still be on its way.
-        if click.action && self.service.can_undo() {
-            if let Some(Notice::Undo { made, .. }) = self.notice.take() {
-                let revert = ask::Revert {
-                    command: serde_json::json!({ "cmd": "undo" }),
-                    rev: made,
-                    seen: Vec::new(),
-                };
-                self.change(&[], ask::Held::Revert(revert));
-            }
+        if let Some(Notice::Undo { made, .. }) = self.notice.as_ref().filter(|_| click.action) {
+            // The undo goes once the launcher has the history with the change.
+            self.mods.undo_made = Some(*made);
         }
         ui.add_space(theme::SPACE_3);
     }

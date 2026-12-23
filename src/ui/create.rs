@@ -419,7 +419,8 @@ impl Ready {
             }
             Some(InMods::CanAdd(profile)) => {
                 menu_line(ui);
-                item(ui, &format!("Add to {profile}"), Act::AddToProfile, None);
+                let cannot = self.adding().then(|| ask::ADDING.to_string());
+                item(ui, &format!("Add to {profile}"), Act::AddToProfile, cannot);
             }
             None => {}
         }

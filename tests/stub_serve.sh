@@ -62,7 +62,7 @@
 # After a test makes the file $STUB_SERVE_LOG.new_folder, the full check of
 # KOTOR's profile is missing until the next `check`, as it is after the
 # player chose another game folder.
-# An add waits as long as the file $STUB_SERVE_LOG.hold is there.
+# A request waits as long as the file $STUB_SERVE_LOG.hold has a part of it.
 # When its input ends, it writes "stopped" into the log and exits.
 if [ "$1" != "mod" ] || [ "$2" != "serve" ]; then
   exit 2
@@ -396,7 +396,10 @@ while IFS= read -r line; do
   id=${rest%%[!0-9]*}
   rest=${line#*\"op\":\"}
   op=${rest%%\"*}
-  case "$line" in *'"cmd":"add"'*) while [ -e "$log.hold" ]; do sleep 0.02; done ;; esac
+  while [ -e "$log.hold" ]; do
+    held=$(cat "$log.hold")
+    case "$line" in *"$held"*) sleep 0.02 ;; *) break ;; esac
+  done
   # The profile that the change is for. A batch names it at its start.
   case "$line" in *'"profile":"'*) target=$(field "$line" profile) ;; esac
   case "$mode:$op" in

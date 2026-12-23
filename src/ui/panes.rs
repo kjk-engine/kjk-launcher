@@ -171,7 +171,7 @@ impl Ready {
             return;
         }
         // A second press before the service answered would add the mod twice.
-        let idle = !self.service.editing() && !self.service.asking(Query::Add);
+        let idle = !self.service.editing() && !self.adding();
         let view = self.service.view();
         let rows = &self.mods.library.shown.rows;
         let mut pressed = self.mods.library.pressed.clone();

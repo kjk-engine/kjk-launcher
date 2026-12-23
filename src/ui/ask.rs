@@ -17,6 +17,9 @@ const LISTED: usize = 8;
 pub(super) const SWITCHED: &str =
     "Another profile became active in the meantime, so kjk did not add the mod. Try again to add it to that profile.";
 
+/// Why a mod is not added while kjk adds another one.
+pub(super) const ADDING: &str = "kjk is adding another mod. Try again when it is done.";
+
 /// A change that goes once the player said yes to every question about it.
 pub(super) enum Held {
     /// An edit, and the same change in the list that the window shows.
@@ -108,6 +111,11 @@ impl Ready {
                 profile,
                 command,
             } => {
+                // The answer of the first add would name the wrong mod.
+                if self.adding() {
+                    self.notice = Some(Notice::Warn(ADDING.into()));
+                    return;
+                }
                 if self.service.view().active(&to.game) != profile.as_deref() {
                     self.notice = Some(Notice::Warn(SWITCHED.into()));
                     return;
@@ -158,19 +166,50 @@ impl Ready {
         }
     }
 
-    /// Does what the undo and redo keys asked for, one after the other, once
-    /// the service answered the change before.
+    /// Whether an add waits for the answer of the service. The service leaves
+    /// out a second add then.
+    pub(super) fn adding(&self) -> bool {
+        self.service.asking(Query::Add)
+    }
+
+    /// Does what the button Undo of a notice and the undo and redo keys asked
+    /// for, one after the other, once the service answered the change before.
     pub(super) fn run_steps(&mut self) {
         if !self.service.is_ready() {
             self.mods.steps.clear();
+            self.mods.undo_made = None;
         }
-        if self.service.can_undo() && !self.mods.dialog_open() {
-            match self.mods.steps.pop_front() {
-                Some(true) => self.undo_newest(),
-                Some(false) => self.redo_newest(),
-                None => {}
-            }
+        if !self.service.can_undo() || self.mods.dialog_open() {
+            return;
         }
+        if let Some(made) = self.mods.undo_made.take() {
+            self.undo_made(made);
+            return;
+        }
+        match self.mods.steps.pop_front() {
+            Some(true) => self.undo_newest(),
+            Some(false) => self.redo_newest(),
+            None => {}
+        }
+    }
+
+    /// Takes back the change of a notice with Undo. The change made the
+    /// revision `made`.
+    fn undo_made(&mut self, made: u64) {
+        let view = self.service.view();
+        if view.rev != made {
+            self.notice = Some(Notice::Warn(CONFLICT.into()));
+            return;
+        }
+        let line = view.history.iter().find(|line| line.rev == made).cloned();
+        let profiles = self.changed_profiles(line.as_slice());
+        let revert = Revert {
+            command: json!({ "cmd": "undo" }),
+            rev: made,
+            seen: Vec::new(),
+        };
+        self.notice = None;
+        self.change(&profiles, Held::Revert(revert));
     }
 
     /// Takes back the newest change that undo can take back. When that

@@ -74,6 +74,9 @@ pub(super) struct ModsView {
     /// The undo and redo keys that wait until the service answered the
     /// player's last change. The value is true for an undo.
     pub(super) steps: VecDeque<bool>,
+    /// The revision that the player takes back with the button Undo of a
+    /// notice, until the service can do it.
+    pub(super) undo_made: Option<u64>,
     /// The notice about a deleted profile, and the revision before it went,
     /// until the service answers.
     pub(super) deleted: Option<(String, u64)>,
@@ -449,7 +452,10 @@ impl Ready {
             return;
         };
         self.show_mods_of(key);
+        // Nothing covers the list.
         self.mods.pane = None;
+        self.mods.side_over = false;
+        self.mods.alert_open = false;
         self.mods.find = Some((game.to_string(), folder));
     }
 
@@ -914,7 +920,9 @@ impl Ready {
         if let Some(name) = self.mods.scroll_to.take() {
             if let Some(at) = frame.layout.lines.row_of(&frame.layout.listing, &name) {
                 let top = at as f32 * theme::MOD_ROW;
-                let (offset, height) = self.mods.scrolled;
+                // The list has no height of the last frame when Mods opens
+                // with this row.
+                let (offset, height) = (self.mods.scrolled.0, ui.available_height());
                 if top < offset || top + theme::MOD_ROW > offset + height {
                     // The row goes to the middle, but the list never
                     // scrolls past its last row.

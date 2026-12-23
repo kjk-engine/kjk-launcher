@@ -22,15 +22,15 @@ fn a_controller_stays_in_the_library_after_it_added_a_mod() {
     let second = row(&window);
     assert_eq!(second.0, "Add mod");
     // While kjk adds the mod, a second press does nothing.
-    window.hold_adds(true);
+    window.hold_back(Some(ADD));
     for _ in 0..2 {
         window.pad(PadAction::Confirm);
         assert_eq!(row(&window), second);
     }
-    window.hold_adds(false);
+    window.hold_back(None);
     window.answered();
     assert_eq!(row(&window), second);
-    assert_eq!(window.log().matches(r#""cmd":"add""#).count(), 1);
+    assert_eq!(window.log().matches(ADD).count(), 1);
     // The row loses its button, as the row of a mod in the profile does.
     let first = find(&window.harness, "Add mod @1");
     window.ready().mods.library.search = "robes".into();
