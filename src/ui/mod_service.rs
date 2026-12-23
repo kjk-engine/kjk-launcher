@@ -56,6 +56,7 @@ impl Ready {
         self.activate_new_profile();
         self.offer_undo();
         let changes = self.service.take_changes();
+        self.keep_my_mods(ctx, !changes.is_empty());
         self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
             for change in &changes {

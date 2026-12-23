@@ -21,6 +21,7 @@ pub mod launch;
 pub mod lighting;
 pub mod log;
 pub mod mod_list;
+pub mod my_mods;
 pub mod notes;
 pub mod own;
 pub mod pad;

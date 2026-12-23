@@ -1,12 +1,130 @@
 //! The Create tab: the mods that the player and their AIs made, with a card
-//! for each one.
+//! for each one. `crate::my_mods` writes the words of the cards.
 
+use super::ask::Elsewhere;
+use super::menu::{self, MenuPlace};
+use super::mods_list::{menu_item, menu_line};
 use super::*;
+use crate::adding::has_profiles;
+use crate::my_mods::{self, MyMod};
+use crate::service::view::View;
+use crate::service::Query;
+use serde_json::json;
+use std::path::Path;
 
 /// The feature of a mod service that lists the player's own mods.
 const MY_MODS: &str = "my_mods";
 
+/// How often the launcher asks for the mods while Create is on the screen
+/// and the window has the focus. The service says nothing when a file of a
+/// mod changes.
+const ASK_EVERY: Duration = Duration::from_secs(5);
+
+/// The Create tab's own state.
+#[derive(Default)]
+pub(super) struct CreateView {
+    /// The mods in the service's last answer.
+    mods: Option<Arc<Vec<MyMod>>>,
+    /// Why the service did not list the mods the last time.
+    refused: Option<String>,
+    /// The game whose mods the page shows. It shows every mod without one.
+    filter: Option<Game>,
+    /// Whether the mods can be other ones than in the last answer.
+    due: bool,
+    asked: Option<Instant>,
+    seen: Seen,
+    /// The open right-click menu, and the folder of its mod.
+    pub(super) menu: Option<(MenuPlace, PathBuf)>,
+}
+
+/// What the launcher saw on the last frame. A change of any of it can mean
+/// that the mods changed too.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Seen {
+    /// Whether Create was on the screen.
+    open: bool,
+    /// Whether the window had the focus.
+    focused: bool,
+    /// The run of the service, and its newest revision.
+    run: usize,
+    rev: u64,
+}
+
+/// What the player can do with a mod, from its card or its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    OpenFolder,
+    ShowInMods,
+    AddToProfile,
+}
+
+/// What the player did on a card.
+enum CardEvent {
+    Menu(MenuPlace),
+    Act(Act),
+}
+
+#[cfg(test)]
+impl CreateView {
+    /// The mods in the service's last answer.
+    pub(super) fn mods(&self) -> Option<Arc<Vec<MyMod>>> {
+        self.mods.clone()
+    }
+
+    /// When the launcher last asked for the mods.
+    pub(super) fn asked(&self) -> Option<Instant> {
+        self.asked
+    }
+}
+
 impl Ready {
+    /// Runs on every frame. Asks the service for the player's own mods when
+    /// they can have changed, and takes the answer. `changed` is whether the
+    /// service told of a change since the last frame.
+    pub(super) fn keep_my_mods(&mut self, ctx: &egui::Context, changed: bool) {
+        let focused = ctx.input(|i| i.focused);
+        let seen = Seen {
+            open: self.tab == Tab::Create,
+            focused,
+            run: self.service.starts(),
+            rev: self.service.view().rev,
+        };
+        match self.service.take_answer(Query::MyMods) {
+            Some(Ok(answer)) => {
+                let mods = my_mods::read(&answer);
+                self.create.refused = None;
+                if self.create.mods.as_deref() != Some(&mods) {
+                    self.create.mods = Some(Arc::new(mods));
+                }
+            }
+            Some(Err(refusal)) => self.create.refused = Some(refusal.sentence()),
+            None => {}
+        }
+        let create = &mut self.create;
+        if !seen.open {
+            create.menu = None;
+        }
+        create.due |= changed || seen != create.seen;
+        create.seen = seen;
+        if !seen.open || !self.service.is_ready() || !self.service.has(MY_MODS) {
+            return;
+        }
+        // The answer wakes the window, and a change since the request is
+        // still due then.
+        if self.service.asking(Query::MyMods) {
+            return;
+        }
+        let age = create.asked.map(|at| at.elapsed());
+        let late = focused && age.is_none_or(|age| age >= ASK_EVERY);
+        if create.due || late {
+            create.due = false;
+            create.asked = Some(Instant::now());
+            (self.service).query(Query::MyMods, json!({ "op": "my_mods" }));
+        } else if let Some(age) = age.filter(|_| focused) {
+            ctx.request_repaint_after(ASK_EVERY - age);
+        }
+    }
+
     /// The Create tab, which scrolls as a whole. Until the mod service
     /// answers, it shows the same state of the service as Mods.
     pub(super) fn create_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -15,6 +133,8 @@ impl Ready {
         } else {
             self.pending_scroll_delta
         };
+        // The menu goes back when it stays open.
+        let menu = self.create.menu.take();
         play::scrolling(ui, "create_page_scroll", delta, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(
@@ -25,7 +145,10 @@ impl Ready {
                     ui.set_width(ui.available_width());
                     match self.no_service() {
                         Some(why) => self.service_panel(ui, ctx, why),
-                        None if self.service.has(MY_MODS) => self.create_page(ui),
+                        None if self.service.has(MY_MODS) => {
+                            self.create_page(ui);
+                            self.card_menu(ctx, menu);
+                        }
                         None => self.create_needs_newer_kjk(ui, ctx),
                     }
                 });
@@ -46,11 +169,381 @@ impl Ready {
     /// The page while the service answers. A row for another tool goes above
     /// the mods.
     fn create_page(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         self.my_mods_section(ui);
     }
 
     /// The player's own mods, under one header row.
     fn my_mods_section(&mut self, ui: &mut egui::Ui) {
-        widgets::section_label(ui, "My mods");
+        self.my_mods_header(ui);
+        ui.add_space(theme::SPACE_2);
+        let Some(mods) = self.create.mods.clone() else {
+            let words =
+                (self.create.refused.clone()).unwrap_or_else(|| "Loading your mods…".into());
+            widgets::muted(ui, words);
+            return;
+        };
+        if mods.is_empty() {
+            widgets::panel(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+                let words = "You have no mods here yet.";
+                ui.label(widgets::text(words, Text::Heading, theme::INK));
+                widgets::muted(ui, "Ask your AI to make one, such as a new lightsaber.");
+            });
+            return;
+        }
+        let filter = self.create.filter;
+        let shown: Vec<&MyMod> = mods.iter().filter(|one| one.shows_for(filter)).collect();
+        if let Some(game) = filter.filter(|_| shown.is_empty()) {
+            widgets::muted(
+                ui,
+                format!("You have no mods for {} here yet.", game.name()),
+            );
+            return;
+        }
+        for (one, event) in self.cards(ui, &shown) {
+            match event {
+                CardEvent::Menu(place) => self.create.menu = Some((place, one.folder.clone())),
+                CardEvent::Act(act) => self.card_act(one, act),
+            }
+        }
     }
+
+    /// The row with the section's name, the filter by game and `Open folder`.
+    fn my_mods_header(&mut self, ui: &mut egui::Ui) {
+        let mut open = false;
+        let size = egui::vec2(ui.available_width(), theme::SEGMENTED);
+        let middle = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, middle, |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_3;
+            widgets::section_label(ui, "My mods");
+            let of_game = |game: Game| (Some(game), game.name());
+            let options = [(None, "All"), of_game(Game::K1), of_game(Game::Tsl)];
+            if let Some(filter) = widgets::segmented(ui, Some(self.create.filter), &options) {
+                self.create.filter = filter;
+            }
+            if !self.gamescope {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button = widgets::compact_button(ui, "Open folder");
+                    widgets::describe(ui, &button, "My mods");
+                    open = button.clicked();
+                });
+            }
+        });
+        if open {
+            if let Some(hello) = self.service.hello() {
+                let mods = self.create.mods.as_deref().map_or(&[][..], Vec::as_slice);
+                launch::open_folder(&my_mods::home(mods, &hello.root));
+            }
+        }
+    }
+
+    /// The cards of `mods` in rows of equal cards, and what the player did on
+    /// them.
+    fn cards<'a>(&self, ui: &mut egui::Ui, mods: &[&'a MyMod]) -> Vec<(&'a MyMod, CardEvent)> {
+        let gap = theme::SPACE_3;
+        let width = ui.available_width();
+        let columns = columns(width);
+        let card = (width - gap * (columns - 1) as f32) / columns as f32;
+        let page = Page {
+            view: self.service.view(),
+            gamescope: self.gamescope,
+            menu_of: self.mods.menu_of,
+        };
+        let mut events = Vec::new();
+        for (at, row) in mods.chunks(columns).enumerate() {
+            if at > 0 {
+                ui.add_space(gap);
+            }
+            let size = egui::vec2(width, theme::CARD);
+            let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            for (column, one) in row.iter().enumerate() {
+                let left = space.left() + (card + gap) * column as f32;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(left, space.top()),
+                    egui::vec2(card, theme::CARD),
+                );
+                events.extend(page.card(ui, rect, one).map(|event| (*one, event)));
+            }
+        }
+        events
+    }
+
+    /// The open right-click menu of a card.
+    fn card_menu(&mut self, ctx: &egui::Context, menu: Option<(MenuPlace, PathBuf)>) {
+        let Some((mut place, folder)) = menu else {
+            return;
+        };
+        // The folder can go away while its menu is open.
+        let mods = self.create.mods.clone().unwrap_or_default();
+        let Some(one) = mods.iter().find(|one| one.folder == folder) else {
+            return;
+        };
+        let (picked, open) =
+            place.show(ctx, "create card menu", |ui| self.card_menu_items(ui, one));
+        if open {
+            self.create.menu = Some((place, folder));
+        }
+        if let Some(act) = picked {
+            self.card_act(one, act);
+        }
+    }
+
+    fn card_menu_items(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<Act> {
+        let mut picked = None;
+        let mut item = |ui: &mut egui::Ui, words: &str, act: Act| {
+            if menu_item(ui, words, "", false, true).clicked() {
+                picked = Some(act);
+            }
+        };
+        if let Some(error) = one.error() {
+            let room = egui::Margin::symmetric(theme::SPACE_2 as i8, theme::SPACE_1 as i8);
+            (egui::Frame::new().inner_margin(room)).show(ui, |ui| {
+                widgets::wrapped(ui, error, Text::Label, theme::INK_MUTED);
+            });
+            menu_line(ui);
+        }
+        if !self.gamescope {
+            item(ui, "Open folder", Act::OpenFolder);
+        }
+        match self.place_in_mods(one) {
+            Some(InMods::Shown) => {
+                menu_line(ui);
+                item(ui, "Show in Mods", Act::ShowInMods);
+            }
+            Some(InMods::CanAdd(profile)) => {
+                menu_line(ui);
+                item(ui, &format!("Add to {profile}"), Act::AddToProfile);
+            }
+            None => {}
+        }
+        picked
+    }
+
+    /// Where the mod is in the active profile of its game. `None` is for a
+    /// mod that no profile can have: a mod for Jedi Academy, a folder that
+    /// kjk cannot read, and a mod of a game without an active profile.
+    fn place_in_mods(&self, one: &MyMod) -> Option<InMods> {
+        let game = one.game.as_deref().filter(|game| has_profiles(game))?;
+        let view = self.service.view();
+        let active = view.active(game)?;
+        Some(if one.used_by.iter().any(|slug| slug == active) {
+            InMods::Shown
+        } else {
+            InMods::CanAdd(profile_name(view, active))
+        })
+    }
+
+    fn card_act(&mut self, one: &MyMod, act: Act) {
+        match act {
+            Act::OpenFolder => self.open_mod_folder(&one.folder, one.name()),
+            Act::ShowInMods => {
+                if let Some(game) = &one.game {
+                    self.show_in_mods(game, one.folder.clone());
+                }
+            }
+            Act::AddToProfile => {
+                if let Some(game) = one.game.clone() {
+                    let undo = Some(one.name().to_string());
+                    self.add_to_active(Elsewhere { game, undo }, json!(one.folder));
+                }
+            }
+        }
+    }
+
+    /// Opens the folder of a mod, unless someone deleted it a moment ago.
+    fn open_mod_folder(&mut self, folder: &Path, name: &str) {
+        if folder.is_dir() {
+            launch::open_folder(folder);
+        } else {
+            let name = crate::service::names::quoted(name);
+            let words = format!("The folder of {name} is not there any more.");
+            self.notice = Some(Notice::Warn(words));
+            self.create.due = true;
+        }
+    }
+}
+
+/// Where a mod is in the active profile of its game.
+enum InMods {
+    /// The profile has the mod, so Mods shows it.
+    Shown,
+    /// The profile with this name does not have the mod.
+    CanAdd(String),
+}
+
+/// How many cards of the least width go beside each other in `width`.
+fn columns(width: f32) -> usize {
+    let gap = theme::SPACE_3;
+    let fit = (width + gap) / (theme::CARD_MIN + gap);
+    (fit as usize).clamp(1, 3)
+}
+
+/// The name of the profile `slug`.
+fn profile_name(view: &View, slug: &str) -> String {
+    view.profile_name(slug).unwrap_or(slug).to_string()
+}
+
+/// What every card of the page needs.
+struct Page<'a> {
+    view: &'a View,
+    gamescope: bool,
+    /// The control whose menu the player asked for with X on a controller.
+    menu_of: Option<egui::Id>,
+}
+
+impl Page<'_> {
+    /// The card of `one` in `rect`: its picture with the tag of the game, its
+    /// name, one line about it, and its buttons.
+    fn card(&self, ui: &mut egui::Ui, rect: egui::Rect, one: &MyMod) -> Option<CardEvent> {
+        let id = egui::Id::unique("create card").with(&one.folder);
+        let card = ui.interact(rect, id, egui::Sense::click());
+        let radius = theme::RADIUS_LG;
+        (ui.painter()).rect_filled(rect, egui::CornerRadius::same(radius), theme::SURFACE);
+        let mut picture = rect;
+        picture.max.y = rect.top() + theme::CARD_PICTURE;
+        self.picture(ui, picture, one);
+
+        let inner = rect.shrink2(theme::CARD_PAD);
+        let text = egui::Rect::from_x_y_ranges(
+            inner.x_range(),
+            (picture.bottom() + theme::CARD_PAD.y)..=(inner.bottom() - theme::COMPACT),
+        );
+        let full = one.in_full(|slug| profile_name(self.view, slug));
+        let hover = self.words(ui, text, one, &full);
+        let about = match (one.error(), one.game_tag()) {
+            (Some(error), _) => format!("{CANNOT_READ}. {error}"),
+            (None, Some(game)) => format!("{game} · {full}"),
+            (None, None) => full,
+        };
+        widgets::name(&card, one.name());
+        widgets::describe(ui, &card, &about);
+        let mut above = rect;
+        above.max.y = text.bottom();
+        widgets::focus_outline_card(ui, &card, above);
+        // The keyboard and a controller open the menu of a card with the
+        // button that presses a control. A click of the mouse does nothing.
+        let pressed = card.clicked() && card.interact_pointer_pos().is_none();
+        let mut event = menu::opens(ui, &card, self.menu_of)
+            .or_else(|| pressed.then(|| MenuPlace::of(&card)))
+            .map(CardEvent::Menu);
+        if !hover.is_empty() {
+            ui.interact(text, id.with("text"), egui::Sense::hover())
+                .on_hover_text(hover);
+        }
+
+        let mut line = inner;
+        line.min.y = line.max.y - theme::COMPACT;
+        // A child has no say in where the page goes on below the cards.
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(id.with("buttons"))
+                .max_rect(line)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        ui.spacing_mut().item_spacing.x = theme::CARD_BUTTONS;
+        if let Some(from_button) = self.buttons(&mut ui, one) {
+            event = Some(from_button);
+        }
+        event
+    }
+
+    /// The buttons of a card, which say the mod's name to a screen reader.
+    fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<CardEvent> {
+        let mut event = None;
+        let mut button = |ui: &mut egui::Ui, words: &str, act: Act| {
+            let button = widgets::compact_button(ui, words);
+            widgets::describe(ui, &button, one.name());
+            if button.clicked() {
+                event = Some(CardEvent::Act(act));
+            } else if let Some(place) = menu::opens(ui, &button, self.menu_of) {
+                event = Some(CardEvent::Menu(place));
+            }
+        };
+        if !self.gamescope {
+            button(ui, "Open folder", Act::OpenFolder);
+        }
+        event
+    }
+
+    /// The top of a card, with the tag of the mod's game on it.
+    fn picture(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod) {
+        let top = egui::CornerRadius {
+            nw: theme::RADIUS_LG,
+            ne: theme::RADIUS_LG,
+            sw: 0,
+            se: 0,
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, top, theme::PICTURE);
+        painter.hline(
+            rect.x_range(),
+            rect.bottom() - theme::HAIRLINE / 2.0,
+            egui::Stroke::new(theme::HAIRLINE, theme::LINE),
+        );
+        if let Some(game) = one.game_tag() {
+            let left = rect.left() + theme::SPACE_2;
+            let middle = rect.top() + theme::SPACE_2 + CHIP_MIDDLE;
+            let (fill, ink) = (theme::SURFACE_RAISED, theme::INK_MUTED);
+            widgets::paint_chip(ui, game, fill, ink, left, middle);
+        }
+    }
+
+    /// Paints the name of the mod and the line about it in `rect`. Returns
+    /// what the pointer shows on them, which is all that did not fit. `full`
+    /// has every maker and every profile.
+    fn words(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod, full: &str) -> String {
+        let (left, room) = (rect.left(), rect.width());
+        let middle = rect.top() + theme::CARD_NAME / 2.0;
+        let (_, cut) = widgets::paint_centred_within(
+            ui,
+            one.name(),
+            Text::Body,
+            theme::INK_BRIGHT,
+            left,
+            middle,
+            room,
+        );
+        let (line, color, more) = if let Some(error) = one.error() {
+            (CANNOT_READ.to_string(), theme::ERROR, Some(error))
+        } else {
+            let place = one.place(|slug| profile_name(self.view, slug));
+            let line = match one.maker() {
+                Some(maker) => in_two_parts(ui, &maker, &place, room),
+                None => widgets::cut_to(ui, &place, Text::Label, room),
+            };
+            let more = (line != full).then_some(full);
+            (line, theme::INK_FAINT, more)
+        };
+        let middle = rect.top() + theme::CARD_NAME + theme::CARD_LINE / 2.0;
+        widgets::paint_centred(ui, &line, Text::Label, color, left, middle);
+        let name = cut.then_some(one.name());
+        let lines: Vec<&str> = name.into_iter().chain(more).collect();
+        lines.join("\n")
+    }
+}
+
+/// The line on the card of a folder that kjk cannot read.
+const CANNOT_READ: &str = "kjk cannot read this mod";
+
+/// How far the middle of a chip is below its top.
+const CHIP_MIDDLE: f32 = 9.0;
+
+/// `first` and `second` with a dot between them, on a line of a card that is
+/// `room` wide. When both do not fit, each one keeps at least half of the
+/// room that it needs, so that a long name of a maker does not hide the
+/// profile.
+fn in_two_parts(ui: &egui::Ui, first: &str, second: &str, room: f32) -> String {
+    const DOT: &str = " · ";
+    let wide = |words: &str| widgets::width(ui, words, Text::Label);
+    let room = room - wide(DOT);
+    let (one, two) = (wide(first), wide(second));
+    let half = room / 2.0;
+    let one = if one + two <= room {
+        one
+    } else {
+        one.min((room - two).max(half))
+    };
+    let cut = |words: &str, room: f32| widgets::cut_to(ui, words, Text::Label, room.ceil());
+    format!("{}{DOT}{}", cut(first, one), cut(second, room - one))
 }

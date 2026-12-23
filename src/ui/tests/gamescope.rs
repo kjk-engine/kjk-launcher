@@ -25,7 +25,7 @@ fn start(name: &str, gamescope: bool, game: &str) -> Window {
 
 #[test]
 fn no_control_opens_the_window_of_another_program() {
-    let places: [(&str, &str, Opens, &[&str]); 7] = [
+    let places: [(&str, &str, Opens, &[&str]); 8] = [
         (
             "row",
             K1,
@@ -71,6 +71,18 @@ fn no_control_opens_the_window_of_another_program() {
             K1,
             |window| window.ready().open_page(Page::Versions),
             &["Release notes"],
+        ),
+        (
+            "create",
+            K1,
+            |window| {
+                window.list_mods(create::every_kind());
+                window.ready().open_tab(Tab::Create);
+                window.wait_for("Red Saber");
+                window.right_click("Red Saber");
+                window.wait_for("Show in Mods");
+            },
+            &["Open folder"],
         ),
         (
             "play",

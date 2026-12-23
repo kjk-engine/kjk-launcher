@@ -84,6 +84,15 @@ fn workshop(name: &str) -> Window {
     window
 }
 
+/// The Create tab with a card for each kind of mod.
+fn my_mods(name: &str) -> Window {
+    let mut window = wide(name);
+    window.list_mods(create::every_kind());
+    window.ready().open_tab(Tab::Create);
+    window.wait_for("Red Saber");
+    window
+}
+
 /// The Mods tab with a locked profile.
 fn locked(name: &str) -> Window {
     let mut window = Window::mods(name, "locked", K1);
@@ -288,6 +297,12 @@ const OPENINGS: &[Opening] = &[
         start: locked,
         steps: &[X("Bigger Blasters"), A("Turn off")],
         open: &[("Change it", "Cancel")],
+    },
+    Opening {
+        name: "create-menu",
+        start: my_mods,
+        steps: &[X("Red Saber")],
+        open: &[("Show in Mods", "Close")],
     },
     Opening {
         name: "undo",

@@ -37,6 +37,8 @@
 #   locked      as ok, but the active profile of KOTOR is locked
 #   slow_end    as ok, but needs half a second to stop
 #   stuck_end   as ok, but does not stop by itself
+#   no_mods     as ok, but it cannot list the player's own mods
+#   slow_mods   as ok, but needs half a second to list the player's own mods
 # `list` answers for the game that it names. The profile of KOTOR II has 60
 # Override files, three Steam Workshop items, and two mods that need Jedi
 # Academy. An edit of these parts shows in the next `list`, and the mods that
@@ -487,7 +489,10 @@ while IFS= read -r line; do
         *)
           reply "$id" "{$(folders)}" ;;
       esac ;;
+    no_mods:my_mods)
+      refuse "$id" IO "kjk cannot read the folder of My mods." ;;
     *:my_mods)
+      if [ "$mode" = "slow_mods" ]; then sleep 0.5; fi
       mods=$(cat "$(dirname "$log")/my_mods.json" 2> /dev/null)
       reply "$id" "${mods:-[]}" ;;
     *:folders)

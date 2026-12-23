@@ -565,7 +565,17 @@ pub fn focus_outline_role(ui: &egui::Ui, response: &egui::Response, role: crate:
 /// Draws the focus outline without registering into the controller focus
 /// ring (for top-bar tabs controlled by LB/RB).
 pub fn focus_outline_unregistered(ui: &egui::Ui, response: &egui::Response) {
-    paint_focus_outline(ui, response);
+    paint_focus_outline(ui, response, theme::RADIUS_MD);
+}
+
+/// The focus outline of a card, which has controls of its own below `stop`.
+/// The focus ring has the card at `stop`, so that a controller goes from the
+/// cards of one row down to the controls of the same cards.
+pub fn focus_outline_card(ui: &egui::Ui, card: &egui::Response, stop: egui::Rect) {
+    let mut place = card.clone();
+    place.rect = stop;
+    crate::ui::nav::register(ui, &place, crate::ui::nav::Role::Normal, false);
+    paint_focus_outline(ui, card, theme::RADIUS_LG);
 }
 
 fn focus_outline_with(
@@ -575,10 +585,11 @@ fn focus_outline_with(
     is_text_edit: bool,
 ) {
     crate::ui::nav::register(ui, response, role, is_text_edit);
-    paint_focus_outline(ui, response);
+    paint_focus_outline(ui, response, theme::RADIUS_MD);
 }
 
-fn paint_focus_outline(ui: &egui::Ui, response: &egui::Response) {
+/// The outline around a control whose corners have the radius `radius`.
+fn paint_focus_outline(ui: &egui::Ui, response: &egui::Response, radius: u8) {
     if response.gained_focus() {
         ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, theme::SPACE_6)), None);
     }
@@ -587,7 +598,7 @@ fn paint_focus_outline(ui: &egui::Ui, response: &egui::Response) {
         let clip = ui.clip_rect().expand(gap + theme::FOCUS_WIDTH);
         ui.painter().with_clip_rect(clip).rect_stroke(
             response.rect.expand(gap),
-            CornerRadius::same(theme::RADIUS_MD + gap as u8),
+            CornerRadius::same(radius + gap as u8),
             Stroke::new(theme::FOCUS_WIDTH, theme::INK),
             egui::StrokeKind::Middle,
         );

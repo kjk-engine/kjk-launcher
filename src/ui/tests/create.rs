@@ -1,15 +1,167 @@
 //! The Create tab: the states of the mod service, the cards of the player's
 //! own mods, and what their buttons and menus do.
 
+use super::controller::{focus_on, Opens};
 use super::*;
+use crate::launch::tests::OPENED;
+use crate::service::Query;
+use serde_json::{json, Value};
+
+/// How the launcher asks for the player's own mods.
+const ASK: &str = r#""op":"my_mods""#;
+
+/// A mod as kjk lists it: its ID, its name, who made it, its game and the
+/// profiles that have it.
+fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&str]) -> Value {
+    json!({
+        "id": id,
+        "game": game,
+        "version": "0.1.0",
+        "template": "saber",
+        "studio": false,
+        "used_by": used_by,
+        "picture": null,
+        "untrusted_metadata": {
+            "untrusted": true,
+            "name": name,
+            "authors": [maker],
+            "description": "",
+        },
+    })
+}
+
+/// A folder that kjk cannot read.
+fn broken() -> Value {
+    let error = "mod.toml: invalid mod.toml syntax: TOML parse error at line 1, column 8   | 1 | id = \"x   |        ^ invalid basic string, expected `\"` ";
+    json!({
+        "id": "broken-one",
+        "game": null,
+        "version": null,
+        "template": null,
+        "studio": false,
+        "used_by": [],
+        "picture": null,
+        "untrusted_metadata": { "untrusted": true, "error": error },
+    })
+}
+
+const REASON: &str = "Line 1 of mod.toml has a mistake (invalid basic string, expected `\"`).";
+
+/// One mod for each place that a mod can have, and a broken folder.
+pub(super) fn every_kind() -> Vec<Value> {
+    vec![
+        mine("saber-one", "Red Saber", "Claude", K1, &["restored"]),
+        mine(
+            "area-one",
+            "Old Cantina",
+            "claude-code",
+            K1,
+            &["default-k1"],
+        ),
+        mine("rules-one", "Faster Force", "You", TSL, &[]),
+        mine("duel-one", "Duel Hall", "Codex", "ja", &[]),
+        broken(),
+    ]
+}
 
 impl Window {
     /// The Create tab with the stand-in service in `mode`.
     fn create(name: &str, mode: &str) -> Window {
+        Window::create_with(name, mode, Vec::new())
+    }
+
+    /// As `create`, for a player with `mods` in My mods.
+    fn create_with(name: &str, mode: &str, mods: Vec<Value>) -> Window {
         let mut window = Window::open(name, mode, |_| {});
+        window.list_mods(mods);
         window.ready().open_tab(Tab::Create);
         window.settle();
         window
+    }
+
+    /// As `create_with`, once the cards are there.
+    fn cards(name: &str, mods: Vec<Value>) -> Window {
+        let mut window = Window::create_with(name, "ok", mods);
+        window.wait_until("the cards", |window| !window.asking());
+        window.settle();
+        window
+    }
+
+    /// Whether the page still waits for the first answer about the mods.
+    fn asking(&self) -> bool {
+        !self.log().contains(ASK) || self.shows("Loading your mods…")
+    }
+
+    /// Lets the service answer with `mods` from now on. A mod that names no
+    /// folder gets one on the disk.
+    pub(super) fn list_mods(&self, mut mods: Vec<Value>) {
+        for one in &mut mods {
+            if one["folder"].is_null() {
+                let folder = self.folder(one["id"].as_str().unwrap());
+                fs::create_dir_all(&folder).unwrap();
+                one["folder"] = json!(folder);
+            }
+        }
+        // The service can read the file at any time, so it changes at once.
+        let half = self.dir.join("my_mods.half");
+        fs::write(&half, json!(mods).to_string()).unwrap();
+        fs::rename(half, self.dir.join("my_mods.json")).unwrap();
+    }
+
+    /// The folder of the mod `id` in My mods.
+    fn folder(&self, id: &str) -> PathBuf {
+        self.dir.join("kjk/studio/projects").join(id)
+    }
+
+    /// How often the launcher asked for the mods.
+    fn asks(&self) -> usize {
+        self.log().matches(ASK).count()
+    }
+
+    /// The label and the place of each control, from the top left.
+    fn controls(&self) -> Vec<(String, egui::Rect)> {
+        let mut found: Vec<_> = (self.harness)
+            .query_all(egui_kittest::kittest::by().recursive(true))
+            .filter_map(|node| {
+                let inner = node.accesskit_node();
+                let clicks = inner.data().supports_action(egui::accesskit::Action::Click);
+                Some((inner.label().filter(|_| clicks)?, node.rect()))
+            })
+            .collect();
+        let place = |rect: &egui::Rect| (rect.top(), rect.left());
+        found.sort_by(|a, b| place(&a.1).partial_cmp(&place(&b.1)).unwrap());
+        found
+    }
+
+    /// The names of the cards, from the top left.
+    fn names(&mut self) -> Vec<String> {
+        let mods = self.ready().create.mods().unwrap_or_default();
+        (self.controls().into_iter())
+            .map(|(words, _)| words)
+            .filter(|words| mods.iter().any(|one| one.name() == words))
+            .collect()
+    }
+
+    /// The items of the open menu, which has the focus ring for itself.
+    fn menu_items(&mut self) -> Vec<String> {
+        assert!(self.ready().create.menu.is_some(), "{:#?}", self.words());
+        let ring: Vec<egui::Rect> = (self.ready().nav.prev.iter())
+            .map(|entry| entry.rect)
+            .collect();
+        (self.controls().into_iter())
+            .filter(|(_, rect)| ring.contains(rect))
+            .map(|(words, _)| words)
+            .collect()
+    }
+
+    /// What a screen reader says about the card `name` after its name.
+    fn about(&self, name: &str) -> String {
+        let nodes = (self.harness).query_all(egui_kittest::kittest::by().recursive(true));
+        nodes
+            .map(|node| node.accesskit_node())
+            .filter(|node| node.label().as_deref() == Some(name))
+            .find_map(|node| node.description())
+            .unwrap_or_else(|| panic!("no card {name}: {:#?}", self.words()))
     }
 
     /// Where the control or the words `words` start and end on the screen.
@@ -83,4 +235,367 @@ fn a_kjk_that_cannot_list_my_mods_has_mods_but_not_create() {
     window.ready().open_tab(Tab::Mods);
     window.wait_for("Game setup");
     assert!(!window.log().contains("my_mods"), "{}", window.log());
+}
+
+#[test]
+fn a_card_says_who_made_the_mod_and_which_profiles_have_it() {
+    let mut mods = every_kind();
+    mods[0]["used_by"] = json!(["restored", "default-k1"]);
+    let window = Window::cards("card-words", mods);
+    let cannot = format!("kjk cannot read this mod. {REASON}");
+    for (name, about) in [
+        (
+            "Red Saber",
+            "KOTOR · By Claude · In Restored and fixed and Default",
+        ),
+        ("Old Cantina", "KOTOR · By Claude Code · In Default"),
+        ("Faster Force", "KOTOR II · By you · In no profile"),
+        ("Duel Hall", "Jedi Academy · By Codex · In no profile"),
+        ("broken-one", &cannot),
+    ] {
+        assert_eq!(window.about(name), about);
+    }
+}
+
+#[test]
+fn the_pointer_shows_every_profile_and_why_kjk_cannot_read_a_mod() {
+    let mut mods = every_kind();
+    mods[0]["used_by"] = json!(["restored", "default-k1"]);
+    let mut window = Window::cards("card-hover", mods);
+    for (name, more) in [
+        ("Red Saber", "By Claude · In Restored and fixed and Default"),
+        ("broken-one", REASON),
+    ] {
+        let there = |window: &Window| window.words().iter().any(|words| words == more);
+        assert!(!there(&window), "{name}");
+        // The words are between the picture and the buttons.
+        let card = window.rect_of(name);
+        let words = card.top() + theme::CARD_PICTURE + theme::CARD_PAD.y + theme::CARD_NAME;
+        window.harness.hover_at(egui::pos2(card.center().x, words));
+        window.wait_until(name, |window| there(window));
+    }
+}
+
+#[test]
+fn the_filter_shows_the_cards_of_one_game() {
+    let mut window = Window::cards("filter", every_kind());
+    let all = [
+        "Red Saber",
+        "Old Cantina",
+        "Faster Force",
+        "Duel Hall",
+        "broken-one",
+    ];
+    for (filter, names) in [
+        ("KOTOR", &all[..2]),
+        ("KOTOR II", &all[2..3]),
+        ("All", &all[..]),
+    ] {
+        window.click(filter);
+        assert_eq!(window.names(), names, "{filter}");
+    }
+}
+
+#[test]
+fn an_empty_page_says_how_to_get_a_mod() {
+    let mut window = Window::cards("empty", Vec::new());
+    for words in [
+        "You have no mods here yet.",
+        "Ask your AI to make one, such as a new lightsaber.",
+    ] {
+        assert!(window.shows(words), "{words}: {:#?}", window.words());
+    }
+    // A filter without cards does not say that the player has no mods.
+    window.list_mods(vec![mine("saber-one", "Red Saber", "You", K1, &[])]);
+    window.wait_for("Red Saber");
+    window.click("KOTOR II");
+    assert!(window.shows("You have no mods for KOTOR II here yet."));
+    assert!(!window.shows("You have no mods here yet."));
+}
+
+#[test]
+fn a_service_that_cannot_list_the_mods_says_why() {
+    let mut window = Window::create("no-list", "no_mods");
+    window.wait_for("kjk could not read or write one of its files.");
+}
+
+#[test]
+fn the_menu_of_a_card_fits_the_place_of_the_mod() {
+    // The items of a menu follow the reason why kjk cannot read a mod.
+    for (name, items) in [
+        ("Red Saber", &["Open folder", "Show in Mods"][..]),
+        ("Old Cantina", &["Open folder", "Add to Restored and fixed"]),
+        ("Faster Force", &["Open folder", "Add to Default"]),
+        ("Duel Hall", &["Open folder"]),
+        ("broken-one", &["Open folder"]),
+    ] {
+        let mut window = Window::cards(&format!("menu-{name}"), every_kind());
+        window.right_click(name);
+        assert_eq!(window.menu_items(), items, "{name}");
+        let reason = window.words().iter().any(|words| words == REASON);
+        assert_eq!(reason, name == "broken-one", "{name}");
+        window.key(egui::Key::Escape);
+        assert!(window.ready().create.menu.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn enter_a_and_x_open_the_menu_of_the_card_with_the_focus() {
+    let opens: [(&str, Opens); 3] = [
+        ("enter", |window| window.key(egui::Key::Enter)),
+        ("a", |window| window.pad(PadAction::Confirm)),
+        ("x", |window| window.pad(PadAction::Keyboard)),
+    ];
+    for (name, open) in opens {
+        let mut window = Window::cards(&format!("menu-{name}"), every_kind());
+        focus_on(&mut window, "Red Saber");
+        let card = window.harness.ctx.memory(|m| m.focused());
+        assert!(card.is_some(), "{name}");
+        open(&mut window);
+        let items = window.menu_items();
+        assert_eq!(items, ["Open folder", "Show in Mods"], "{name}");
+        window.key(egui::Key::Escape);
+        let focus = window.harness.ctx.memory(|m| m.focused());
+        assert_eq!(focus, card, "{name}: the card has the focus again");
+    }
+}
+
+#[test]
+fn a_click_on_a_card_opens_no_menu() {
+    let mut window = Window::cards("card-click", every_kind());
+    window.click("Red Saber");
+    assert!(window.ready().create.menu.is_none());
+}
+
+#[test]
+fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
+    // The profile names the folder of a mod in My mods with `..` in it.
+    let mut one = mine("patch-one", "My Patch", "You", K1, &["restored"]);
+    one["folder"] = json!("/kjk/mods/other/../library/k1cp/1.10.0");
+    for game in [K1, TSL] {
+        let mut window = Window::mods(&format!("show-in-{game}"), "ok", game);
+        window.list_mods(vec![one.clone()]);
+        let ready = window.ready();
+        ready.mods.filter.only = Some(crate::mod_list::Only::Off);
+        (ready.config.mods_folded).insert("restored".into(), ["Fixes".to_string()].into());
+        ready.open_tab(Tab::Create);
+        window.wait_for("My Patch");
+        window.right_click("My Patch");
+        window.click("Show in Mods");
+        window.wait_until("the row", |window| {
+            window.shows("Game setup") && !window.ready().mods.selection.is_empty()
+        });
+        window.settle();
+        assert_eq!(window.selected(), ["K1 Community Patch"], "{game}");
+        // Only a row of the list has the check box of a mod.
+        assert!(window.checked("K1 Community Patch").is_some(), "{game}");
+    }
+}
+
+#[test]
+fn add_to_adds_the_folder_and_offers_undo() {
+    let mut window = Window::cards("add-to", every_kind());
+    let folder = window.folder("rules-one").display().to_string();
+    window.right_click("Faster Force");
+    window.click("Add to Default");
+    window.wait_for("Added \"Faster Force\" to \"Default\".");
+    let log = window.log();
+    let line = log.lines().find(|line| line.contains(r#""cmd":"add""#));
+    let line = line.unwrap_or_else(|| panic!("{log}"));
+    for part in [
+        r#""profile":"default-tsl""#,
+        &format!(r#""path":"{folder}""#),
+        r#""at":"suggested""#,
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    // Undo works once the launcher has the history with this change.
+    window.wait_until("the history", |window| window.ready().service.can_undo());
+    window.click("Undo");
+    window.sent("undo");
+    window.wait_until("no notice", |window| !window.shows("Added \"Faster"));
+}
+
+#[test]
+fn add_to_a_locked_profile_asks_first() {
+    let mut window = Window::create_with("add-locked", "locked", every_kind());
+    window.wait_for("Old Cantina");
+    window.right_click("Old Cantina");
+    window.click("Add to Restored and fixed");
+    window.wait_for("Change it");
+    window.never_sent(r#""cmd":"add""#);
+    window.click("Change it");
+    window.sent(r#""cmd":"add""#);
+}
+
+#[test]
+fn a_refused_add_says_why() {
+    let mut window = Window::create_with("add-refused", "conflict", every_kind());
+    window.wait_for("Old Cantina");
+    window.right_click("Old Cantina");
+    window.click("Add to Restored and fixed");
+    window.wait_for("Another program changed the mods first");
+    assert!(!window.shows("Undo"), "{:#?}", window.words());
+}
+
+#[test]
+fn every_open_folder_opens_the_right_folder() {
+    let mut window = Window::cards("open-folder", vec![broken()]);
+    let folder = window.folder("broken-one");
+    let home = folder.parent().unwrap().to_path_buf();
+    let opened = |path: &Path| {
+        let opened = OPENED.lock().unwrap();
+        opened.iter().filter(|folder| *folder == path).count()
+    };
+    window.click("Open folder");
+    assert_eq!((opened(&home), opened(&folder)), (1, 0), "the header");
+    window.click("Open folder @2");
+    assert_eq!((opened(&home), opened(&folder)), (1, 1), "the card");
+    window.right_click("broken-one");
+    window.click("Open folder @3");
+    assert_eq!((opened(&home), opened(&folder)), (1, 2), "the menu");
+    // The launcher does not make the folder of a deleted mod again.
+    fs::remove_dir(&folder).unwrap();
+    window.click("Open folder @2");
+    assert_eq!(opened(&folder), 2);
+    assert!(window.shows("The folder of \"broken-one\" is not there any more."));
+}
+
+#[test]
+fn the_launcher_asks_for_the_mods_when_they_can_have_changed() {
+    let mut window = Window::open("asks", "ok", |_| {});
+    window.wait_for("Game setup");
+    window.never_sent(ASK);
+    window.list_mods(every_kind());
+    window.ready().open_tab(Tab::Create);
+    window.wait_for("Red Saber");
+    // Nothing changes, so nothing is asked, and the window rests.
+    let asked = window.asks();
+    run_for(&mut window.harness, QUIET);
+    assert_eq!(window.asks(), asked);
+    let output = &window.harness.output().viewport_output;
+    let rests = output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(rests > Duration::from_millis(500), "{rests:?}");
+
+    // Each of these asks at once. Without a reason to ask, the launcher asks
+    // only some seconds later.
+    let changes: [(&str, Opens); 3] = [
+        ("the focus comes back", |window| {
+            window.harness.input_mut().focused = false;
+            window.settle();
+            window.harness.input_mut().focused = true;
+        }),
+        ("a change of the profile", |window| {
+            let before = window.ready().service.view().rev;
+            window.right_click("Faster Force");
+            window.click("Add to Default");
+            window.wait_until("the change", |window| {
+                window.ready().service.view().rev > before
+            });
+        }),
+        ("the tab opens again", |window| {
+            window.ready().open_tab(Tab::Mods);
+            window.settle();
+            window.ready().open_tab(Tab::Create);
+        }),
+    ];
+    for (what, change) in changes {
+        let before = window.ready().create.asked();
+        change(&mut window);
+        window.settle();
+        assert!(window.ready().create.asked() > before, "{what}");
+        window.wait_until("the answer", |window| {
+            !window.ready().service.asking(Query::MyMods)
+        });
+    }
+}
+
+#[test]
+fn the_launcher_asks_every_five_seconds_only_with_the_focus() {
+    let six = Duration::from_secs(6);
+    let mut window = Window::cards("asks-again", every_kind());
+    let before = window.asks();
+    // An AI changed a file, of which the service says nothing.
+    let mut mods = every_kind();
+    mods[0]["untrusted_metadata"]["name"] = json!("Blue Saber");
+    window.list_mods(mods);
+    run_for(&mut window.harness, six);
+    let asked = window.asks() - before;
+    assert!((1..=2).contains(&asked), "{asked}");
+    assert!(window.shows("Blue Saber") && !window.shows("Red Saber"));
+    for (what, change) in [("no focus", false), ("another tab", true)] {
+        window.harness.input_mut().focused = change;
+        if change {
+            window.ready().open_tab(Tab::Settings);
+        }
+        run_for(&mut window.harness, QUIET);
+        let before = window.asks();
+        run_for(&mut window.harness, six);
+        assert_eq!(window.asks(), before, "{what}");
+    }
+}
+
+#[test]
+fn the_launcher_waits_for_an_answer_before_it_asks_again() {
+    let mut window = Window::create_with("one-ask", "slow_mods", every_kind());
+    window.sent(ASK);
+    // The focus goes and comes back while the first answer is on its way.
+    for focused in [false, true, false, true] {
+        window.harness.input_mut().focused = focused;
+        window.settle();
+    }
+    assert_eq!(window.asks(), 1);
+    window.wait_for("Red Saber");
+    window.wait_until("the change in between", |window| window.asks() > 1);
+    run_for(&mut window.harness, QUIET);
+    assert_eq!(window.asks(), 2);
+}
+
+#[test]
+fn seven_cards_are_equal_in_three_two_or_one_columns() {
+    let mut mods: Vec<Value> = (1..7)
+        .map(|n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "You", K1, &[]))
+        .collect();
+    let long = "An extremely long name \u{1f5e1} کائنات ".repeat(40);
+    mods.push(mine("mod-7", &long, &long, K1, &["restored"]));
+    let mut window = Window::create_with("columns", "ok", mods);
+    offscreen::draw_every_script(&window.harness.ctx);
+    window.wait_for("Mod 6");
+    let last = window.ready().create.mods().unwrap()[6].name().to_string();
+    let widths = [(1600.0, 3), (960.0, 3), (800.0, 3), (640.0, 2), (420.0, 1)];
+    for (width, columns) in widths {
+        window.harness.set_size(egui::vec2(width, 1600.0));
+        window.settle();
+        let mut cards: Vec<egui::Rect> = (1..7)
+            .map(|n| window.rect_of(&format!("Mod {n}")))
+            .collect();
+        cards.push(window.rect_of(&last));
+        let first = cards[0];
+        let beside = cards.iter().filter(|card| card.top() == first.top());
+        assert_eq!(beside.count(), columns, "{width}");
+        for card in &cards {
+            assert!((card.width() - first.width()).abs() < 0.1, "{width}");
+            assert_eq!(card.height(), first.height(), "{width}");
+            assert!(card.left() >= 0.0 && card.right() <= width, "{width}");
+            let near = |other: &&egui::Rect| other.expand(theme::SPACE_3 - 0.5).intersects(*card);
+            assert_eq!(cards.iter().filter(near).count(), 1, "{width}: {cards:?}");
+        }
+    }
+}
+
+#[test]
+fn a_controller_reaches_every_card_and_button() {
+    let mut window = Window::cards("pad-cards", every_kind());
+    window.ready().couch = true;
+    window.harness.set_size(egui::vec2(960.0, 900.0));
+    window.settle();
+    let reached = super::controller::reachable(&mut window);
+    for words in ["All", "KOTOR", "KOTOR II", "Red Saber", "broken-one"] {
+        assert!(
+            reached.iter().any(|one| one == words),
+            "{words}: {reached:#?}"
+        );
+    }
+    let folders = reached.iter().filter(|one| *one == "Open folder").count();
+    assert_eq!(folders, 1 + every_kind().len(), "{reached:#?}");
 }

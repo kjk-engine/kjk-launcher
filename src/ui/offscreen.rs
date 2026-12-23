@@ -197,13 +197,26 @@ fn pair(rest: &str, between: char) -> egui::Vec2 {
     egui::vec2(number(a), number(b))
 }
 
+/// Lets the launcher draw signs that its own fonts do not have, with the
+/// fonts of the computer, as a real window does. A sign that no font has is a
+/// box.
+pub(super) fn draw_every_script(ctx: &egui::Context) {
+    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    ctx.add_font_provider(Arc::new(
+        egui_system_font_provider::SystemFontProvider::new(),
+    ));
+}
+
 /// Opens the launcher, and lets it run until the mod service answered.
 fn open() -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_size(shot::window_size().unwrap_or(theme::WINDOW))
         .with_pixels_per_point(2.0)
         .wgpu()
-        .build_eframe(|cc| App::new(&cc.egui_ctx, Vec::new(), None, None));
+        .build_eframe(|cc| {
+            draw_every_script(&cc.egui_ctx);
+            App::new(&cc.egui_ctx, Vec::new(), None, None)
+        });
     run_for(&mut harness, Duration::from_secs(3));
     harness
 }

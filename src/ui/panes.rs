@@ -3,7 +3,7 @@
 //! 52-pixel header that starts with `← Mod list`. Escape also returns to
 //! the list.
 
-use super::ask::Held;
+use super::ask::{Elsewhere, Held};
 use super::inspector::{back_button, pad_to};
 use super::*;
 use crate::activity;
@@ -12,7 +12,20 @@ use crate::mod_list::Layout;
 use crate::service::names::quoted;
 use crate::service::view::{actor_name, count, HistoryLine, Library, LibraryEntry, View};
 use crate::service::{Edit, Query};
-use serde_json::json;
+use serde_json::{json, Value};
+
+/// The command that adds the mod `path`, a library key or a folder, at the
+/// place in the load order that kjk suggests.
+fn add_command(path: Value) -> Value {
+    json!({ "cmd": "add", "path": path, "at": "suggested" })
+}
+
+/// The revision that `reply`, the answer to an add, made. It is `None` when
+/// the profile had the mod already.
+fn added_in(reply: &Value) -> Option<u64> {
+    let changed = reply.get("changed").and_then(Value::as_bool);
+    (reply.get("rev").and_then(Value::as_u64)).filter(|_| changed != Some(false))
+}
 
 /// The height of a full-pane view's header.
 const PANE_HEADER: f32 = 52.0;
@@ -215,18 +228,13 @@ impl Ready {
             });
         });
         if let Some((key, action)) = picked {
-            let command = json!({ "cmd": "add", "path": key, "at": "suggested" });
             match action {
-                RowAction::Add => self.edit_mods(Edit::Commands(vec![command]), Box::new(|_| {})),
+                RowAction::Add => {
+                    let edit = Edit::Commands(vec![add_command(json!(key))]);
+                    self.edit_mods(edit, Box::new(|_| {}));
+                }
                 RowAction::AddToOther(game) => {
-                    let profile = self.service.view().active(&game).map(str::to_string);
-                    let profiles: Vec<String> = profile.iter().cloned().collect();
-                    let held = Held::AddElsewhere {
-                        game,
-                        profile,
-                        command,
-                    };
-                    self.change(&profiles, held);
+                    self.add_to_active(Elsewhere { game, undo: None }, json!(key));
                 }
                 RowAction::InProfile | RowAction::Nothing => {}
             }
@@ -236,27 +244,49 @@ impl Ready {
         }
     }
 
-    /// The answer of an add to the other game's profile from the Library.
+    /// Adds the mod `path`, a library key or a folder, to the active profile
+    /// of a game.
+    pub(super) fn add_to_active(&mut self, to: Elsewhere, path: Value) {
+        let profile = self.service.view().active(&to.game).map(str::to_string);
+        let profiles: Vec<String> = profile.iter().cloned().collect();
+        let held = Held::AddElsewhere {
+            to,
+            profile,
+            command: add_command(path),
+        };
+        self.change(&profiles, held);
+    }
+
+    /// The answer of an add from Library or from Create to a profile that
+    /// Mods does not show.
     pub(super) fn library_answers(&mut self) {
         if (self.mods.sheet.as_ref()).is_some_and(add_sheet::Sheet::adding) {
             return;
         }
-        let Some(game) = self.mods.added_elsewhere.clone() else {
+        if self.mods.added_elsewhere.is_none() {
             return;
-        };
+        }
         let Some(answer) = self.service.take_answer(Query::Add) else {
             return;
         };
-        self.mods.added_elsewhere = None;
+        let Some(Elsewhere { game, undo }) = self.mods.added_elsewhere.take() else {
+            return;
+        };
         let line = self.service.view().game(&game);
-        let name = (line.and_then(|line| line.name.as_deref())).unwrap_or(game_name(&game));
-        self.notice = Some(match answer {
-            Ok(_) => Notice::Info(format!(
-                "Added the mod to {}, the active profile of {}.",
-                quoted(name),
+        let profile = quoted((line.and_then(|l| l.name.as_deref())).unwrap_or(game_name(&game)));
+        self.notice = Some(match (answer, undo) {
+            (Err(refusal), _) => Notice::Error(refusal.sentence()),
+            (Ok(_), None) => Notice::Info(format!(
+                "Added the mod to {profile}, the active profile of {}.",
                 game_name(&game)
             )),
-            Err(refusal) => Notice::Error(refusal.sentence()),
+            (Ok(reply), Some(name)) => match added_in(&reply) {
+                Some(made) => Notice::Undo {
+                    words: format!("Added {} to {profile}.", quoted(&name)),
+                    made,
+                },
+                None => Notice::Info(format!("{profile} has {} already.", quoted(&name))),
+            },
         });
     }
 

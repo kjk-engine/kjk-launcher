@@ -27,14 +27,21 @@ pub(super) enum Held {
     /// The next mods of the add sheet, for this active profile of their
     /// game.
     Add(Option<String>),
-    /// A mod of the library for the active profile of another game.
+    /// A mod for an active profile that Mods does not show.
     AddElsewhere {
-        game: String,
+        to: Elsewhere,
         profile: Option<String>,
         command: Value,
     },
     /// An undo, a redo or a restore.
     Revert(Revert),
+}
+
+/// The game whose active profile gets a mod from Library or from Create.
+pub(super) struct Elsewhere {
+    pub(super) game: String,
+    /// The mod's name, when the notice about it offers Undo.
+    pub(super) undo: Option<String>,
 }
 
 /// An undo, a redo or a restore. It goes only while the mods are still as
@@ -97,17 +104,17 @@ impl Ready {
             }
             Held::Add(profile) => self.add_next(profile.as_deref()),
             Held::AddElsewhere {
-                game,
+                to,
                 profile,
                 command,
             } => {
-                if self.service.view().active(&game) != profile.as_deref() {
+                if self.service.view().active(&to.game) != profile.as_deref() {
                     self.notice = Some(Notice::Warn(SWITCHED.into()));
                     return;
                 }
-                let target = self.active_target(&game);
+                let target = self.active_target(&to.game);
                 self.service.apply_query(Query::Add, target, vec![command]);
-                self.mods.added_elsewhere = Some(game);
+                self.mods.added_elsewhere = Some(to);
             }
             Held::Revert(revert) => {
                 if !self.service.can_undo() || self.service.view().rev != revert.rev {

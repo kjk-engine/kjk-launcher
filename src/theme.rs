@@ -94,6 +94,8 @@ pub const ROW: f32 = 32.0;
 pub const LIST_ROW: f32 = 36.0;
 /// The height of a compact button and a number field.
 pub const COMPACT: f32 = 24.0;
+/// The height of a line with a segmented control on it.
+pub const SEGMENTED: f32 = 26.0;
 /// A number field's smallest width.
 pub const NUMBER_WIDTH: f32 = 40.0;
 /// The room a row keeps free for its controls at the right end.
@@ -149,6 +151,19 @@ pub const SIGN: f32 = 8.0;
 /// The width of the left bar of a row that conflicts with the selected mod
 /// or that changed a moment ago.
 pub const ROW_BAR: f32 = 2.0;
+/// A card of a mod on the Create page: the least width, the height of its
+/// picture, the room around its text, and the height of the whole card.
+pub const CARD_MIN: f32 = 220.0;
+pub const CARD_PICTURE: f32 = 68.0;
+pub const CARD_PAD: egui::Vec2 = egui::vec2(SPACE_3, 10.0);
+pub const CARD: f32 = CARD_PICTURE + CARD_NAME + CARD_LINE + SPACE_2 + COMPACT + 2.0 * CARD_PAD.y;
+/// The height of a card's name and of the line below it.
+pub const CARD_NAME: f32 = 20.0;
+pub const CARD_LINE: f32 = 16.0;
+/// The background of a card's picture.
+pub const PICTURE: Color32 = Color32::from_rgb(0x16, 0x17, 0x16);
+/// The room between the buttons of a card.
+pub const CARD_BUTTONS: f32 = 6.0;
 /// The height of the controller hint bar under the footer.
 pub const HINT_ROW: f32 = 28.0;
 /// Face button badge diameter and painter stroke width for PlayStation shapes.

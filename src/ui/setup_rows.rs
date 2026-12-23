@@ -4,8 +4,9 @@
 //! `crate::game_setup` decides which rows there are and what they say.
 
 use super::activity_panel::buttons;
+use super::menu::MenuPlace;
 use super::mods_list::{bordered, menu_item, menu_line, paint_row_back};
-use super::mods_list::{Mark, MenuPlace, RowEvent, Shown};
+use super::mods_list::{Mark, RowEvent, Shown};
 use super::*;
 use crate::game_setup::{self, Part, State};
 use crate::mod_list as list;

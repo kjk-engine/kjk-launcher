@@ -21,15 +21,21 @@ pub fn quoted(text: &str) -> String {
 /// stays on one line, is cut to [`QUOTED`] characters and has no quotes
 /// inside, so that it never reads as the launcher's own words.
 fn inside_quotes(text: &str) -> String {
+    one_line(&text.replace('"', "'"), QUOTED)
+}
+
+/// `text`, which a mod's author wrote, on one line and cut with "…" to
+/// `most` characters.
+pub fn one_line(text: &str, most: usize) -> String {
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect();
-    let line = words.join(" ").replace('"', "'");
-    if line.chars().count() <= QUOTED {
+    let line = words.join(" ");
+    if line.chars().count() <= most {
         return line;
     }
-    let cut: String = line.chars().take(QUOTED - 1).collect();
+    let cut: String = line.chars().take(most.saturating_sub(1)).collect();
     format!("{}…", cut.trim_end())
 }
 

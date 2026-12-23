@@ -37,6 +37,8 @@ zip = "9.6.1"
 # Draws the launcher into memory, for pictures without a window
 # (src/ui/offscreen.rs).
 egui_kittest = { version = "0.37.0", features = ["eframe", "wgpu"] }
+# The fonts of the computer in those pictures, as eframe uses them in a window.
+egui_system_font_provider = "0.37.0"
 
 [build-dependencies]
 # kjk-launcher.exe's icon, through the toolchain's resource compiler.

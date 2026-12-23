@@ -11,6 +11,7 @@ mod frame;
 pub mod glyphs;
 mod inspector;
 mod lighting;
+mod menu;
 mod mod_service;
 mod mods;
 mod mods_list;
@@ -388,6 +389,8 @@ struct Ready {
     running_checked: Option<std::time::Instant>,
     /// The Mods tab's list, filter, selection and dialogs.
     mods: mods_list::ModsView,
+    /// The Create tab's mods, filter and menu.
+    create: create::CreateView,
     /// Whether the launcher is closing, or hidden until kjk exits. The mod
     /// service does not start again then.
     leaving: bool,
@@ -546,6 +549,7 @@ impl App {
                     playing: None,
                     running_checked: None,
                     mods,
+                    create: create::CreateView::default(),
                     cli_couch,
                     couch: couch_active,
                     gamescope,

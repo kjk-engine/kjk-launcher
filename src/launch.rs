@@ -282,22 +282,32 @@ pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
     named || bundled
 }
 
-/// Opens a folder in the system's file manager.
+/// Opens a folder in the system's file manager. A test only notes the folder
+/// in `OPENED`, because a file manager is a real window.
 pub fn open_folder(path: &Path) {
-    let _ = std::fs::create_dir_all(path);
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = Command::new(program).arg(path).spawn();
+    #[cfg(test)]
+    tests::OPENED.lock().unwrap().push(path.to_path_buf());
+    #[cfg(not(test))]
+    {
+        let _ = std::fs::create_dir_all(path);
+        let program = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let _ = Command::new(program).arg(path).spawn();
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// The folders that the launcher opened during the tests.
+    pub(crate) static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// Launcher folders in a fresh temporary folder.
     fn scratch(name: &str) -> Paths {
