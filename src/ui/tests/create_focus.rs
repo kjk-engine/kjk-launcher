@@ -60,6 +60,8 @@ impl Window {
         let mut found = vec![self.focused()];
         loop {
             self.pad(way);
+            // The page scrolls to a control above the window.
+            self.wait_until("the focus", |window| window.focus().is_some());
             let next = self.focused();
             if found.last() == Some(&next) {
                 return found;
@@ -157,6 +159,31 @@ fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
         let below = rows.iter().filter(|row| **row >= rows_of[down[0]]);
         assert_eq!(down.len(), below.count(), "{name}: {down:?} of {all:#?}");
     }
+}
+
+/// The launcher draws only the cards near the screen.
+#[test]
+fn a_controller_and_the_tab_key_reach_each_of_many_cards() {
+    let names: Vec<String> = (1..=40).map(|n| format!("Mod {n}")).collect();
+    let mods: Vec<Value> = names.iter().map(|name| rules(name, name)).collect();
+    at_once(&["pad", "tab"], |way| {
+        let mut window = Window::cards(&format!("reach-many-{way}"), mods.clone());
+        window.ready().couch = *way == "pad";
+        window.ready().open_tab(Tab::Create);
+        window.settle();
+        let reached = match *way {
+            "pad" => by_d_pad(&mut window),
+            _ => by_tab(&mut window),
+        };
+        let cards = reached.iter().map(|(name, _)| name);
+        let cards: Vec<&String> = cards.filter(|name| names.contains(name)).collect();
+        assert_eq!(cards, names.iter().collect::<Vec<_>>(), "{way}");
+        // Each card has three buttons.
+        for button in ["Try", "Open folder", "Pack"] {
+            let of = reached.iter().filter(|(name, _)| name == button);
+            assert!(of.count() >= names.len(), "{way}: {button}");
+        }
+    });
 }
 
 #[test]

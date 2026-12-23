@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// The most characters of a mod's own text that the launcher shows. A card
 /// has room for less, and the hover text shows this much.
-const LONGEST: usize = 160;
+pub const LONGEST: usize = 160;
 
 /// The most makers of a mod that the launcher reads.
 const MAKERS: usize = 20;

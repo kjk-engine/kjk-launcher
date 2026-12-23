@@ -3,8 +3,8 @@
 
 use crate::adding::sentence;
 use crate::command::End;
-use crate::my_mods::{first_problem, problem};
-use crate::service::names::quoted;
+use crate::my_mods::{first_problem, problem, LONGEST};
+use crate::service::names::{one_line, quoted};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -78,6 +78,14 @@ pub fn after_pack(end: &End, name: &str, folder: &Path) -> Option<Said> {
         words: format!("kjk could not pack {name}. {why}"),
         show: None,
     })
+}
+
+/// The line for the log after kjk made no picture of the mod in `folder`, or
+/// `None` when the launcher stopped it.
+pub fn no_picture(end: &End, folder: &Path) -> Option<String> {
+    let why = other_reason(end, folder)?;
+    let place = one_line(&folder.display().to_string(), LONGEST);
+    Some(format!("create: no picture of the mod in {place}. {why}"))
 }
 
 /// Why a command did not work, or `None` when the launcher stopped it.
@@ -321,6 +329,34 @@ mod tests {
                 assert!(said.words.ends_with(reason), "{}", said.words);
                 assert_eq!((said.done, said.show), (false, None));
             }
+        }
+    }
+
+    #[test]
+    fn the_log_gets_one_short_line_about_a_picture_that_kjk_did_not_make() {
+        let start = format!("create: no picture of the mod in {FOLDER}. ");
+        let long = "a\nb".repeat(100_000);
+        let cases = [
+            (End::Stopped, None),
+            (End::TooLong, Some("kjk took too long")),
+            (
+                answer(json!({ "message": "no model" }), false),
+                Some("No model."),
+            ),
+            (
+                answer(json!({ "message": long, "more": long }), false),
+                Some("A b"),
+            ),
+        ];
+        for (end, why) in cases {
+            let line = no_picture(&end, Path::new(FOLDER));
+            let Some(why) = why else {
+                assert_eq!(line, None);
+                continue;
+            };
+            let line = line.unwrap();
+            assert!(line.starts_with(&format!("{start}{why}")), "{line}");
+            assert!(line.len() < 300 && !line.contains('\n'), "{line}");
         }
     }
 }

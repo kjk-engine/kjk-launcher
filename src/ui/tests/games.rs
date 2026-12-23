@@ -195,11 +195,11 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
             K1,
             &[],
         )];
-        let mut window = Window::create_with(&folder, "stuck_end", mods);
-        window.wait_for_cards();
+        let mut window = Window::create_with(&folder, "stuck_end", Vec::new());
         // Two commands of kjk that do not end by themselves.
         window.acts("preview", "hang");
         window.acts("pack", "hang");
+        window.list_mods(mods);
         let picture = window.started_by("preview");
         window.click("Pack");
         let pack = window.started_by("pack");

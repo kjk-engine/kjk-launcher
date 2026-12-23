@@ -5,10 +5,11 @@
 
 use image::{ImageFormat, ImageReader, Limits};
 use std::collections::hash_map::DefaultHasher;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The most bytes of a picture's file. The pictures that kjk makes for a card
 /// have about 20,000 bytes.
@@ -21,9 +22,13 @@ const LARGEST_SIDE: u32 = 4096;
 /// size, and a screen with two pixels for each point needs all of it.
 const KEPT: [u32; 2] = [448, 224];
 
-/// The most files of one mod that the launcher looks at, and how deep it
-/// goes into the mod's folders.
-const MOST_FILES: usize = 4000;
+/// How long after its last change a file that is no picture can still become
+/// one, because a program writes it.
+const WRITING: Duration = Duration::from_secs(10);
+
+/// The most files and folders of one mod that the launcher looks at, and how
+/// deep it goes into the mod's folders.
+const MOST_FILES: usize = if cfg!(test) { 40 } else { 4000 };
 const DEEPEST: usize = 12;
 
 /// What tells one version of a file from another one.
@@ -33,15 +38,65 @@ pub struct Stamp {
     changed: Option<SystemTime>,
 }
 
-/// The stamp of `file`, or `None` when there is no such file.
-pub fn stamp(file: &Path) -> Option<Stamp> {
-    let about = std::fs::metadata(file)
-        .ok()
-        .filter(|about| about.is_file())?;
-    Some(Stamp {
-        bytes: about.len(),
-        changed: about.modified().ok(),
+impl Stamp {
+    fn of(file: &File) -> Option<Stamp> {
+        let about = file.metadata().ok().filter(|about| about.is_file())?;
+        Some(Stamp {
+            bytes: about.len(),
+            changed: about.modified().ok(),
+        })
+    }
+
+    /// Whether the last change of the file was a moment ago.
+    fn is_new(&self) -> bool {
+        let age = self.changed.and_then(|changed| changed.elapsed().ok());
+        age.is_none_or(|age| age < WRITING)
+    }
+}
+
+/// What a look at the file of a picture found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// `None` when there is no file, or no whole picture in it yet.
+    pub stamp: Option<Stamp>,
+    /// `None` when the launcher cannot read the file.
+    pub picture: Option<Picture>,
+}
+
+/// Looks at the picture in `file`. `known` is the stamp that the last look
+/// found. Returns `None` when the file is the same as at that look.
+pub fn look(file: &Path, known: Option<Option<Stamp>>) -> Option<Look> {
+    let opened = open(file).and_then(|file| Some((Stamp::of(&file)?, file)));
+    let stamp = opened.as_ref().map(|(stamp, _)| *stamp);
+    if known == Some(stamp) {
+        return None;
+    }
+    let picture = opened.and_then(|(_, file)| read(file));
+    // The next look reads a file again that a program still writes. The file
+    // can have the same size and time then.
+    let whole = |stamp: &Stamp| picture.is_some() || !stamp.is_new();
+    Some(Look {
+        stamp: stamp.filter(whole),
+        picture,
     })
+}
+
+/// Opens the real file at `path`. A link can lead to a file outside the
+/// folders of kjk, and a pipe has no end, so the launcher opens neither.
+fn open(path: &Path) -> Option<File> {
+    let about = std::fs::symlink_metadata(path).ok()?;
+    if !about.is_file() {
+        return None;
+    }
+    let mut options = File::options();
+    options.read(true);
+    // Another program can put a link or a pipe there after the check.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    options.open(path).ok()
 }
 
 /// A picture that fits on a card.
@@ -56,19 +111,18 @@ pub struct Picture {
 }
 
 /// Reads the picture in `file`, or `None` when it is too large or damaged.
-pub fn read(file: &Path) -> Option<Picture> {
+fn read(file: File) -> Option<Picture> {
     let mut bytes = Vec::new();
-    let from = std::fs::File::open(file).ok()?;
-    from.take(LARGEST_FILE + 1).read_to_end(&mut bytes).ok()?;
+    file.take(LARGEST_FILE + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > LARGEST_FILE {
         return None;
     }
     // A mistake in the code that opens a damaged file must not end the
     // thread, because the thread also looks at the other pictures.
-    std::panic::catch_unwind(|| open(&bytes)).ok().flatten()
+    std::panic::catch_unwind(|| decode(&bytes)).ok().flatten()
 }
 
-fn open(bytes: &[u8]) -> Option<Picture> {
+fn decode(bytes: &[u8]) -> Option<Picture> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -113,22 +167,28 @@ pub struct Files {
 }
 
 /// Looks at the files in `folder`. It follows no links, so it stays in the
-/// folder.
+/// folder. A `folder` that is a link itself has no files here.
 pub fn files(folder: &Path) -> Files {
     let mut found = Vec::new();
-    let mut open = vec![(folder.to_path_buf(), 0)];
-    while let Some((next, depth)) = open.pop() {
+    let mut looked = 0;
+    let mut open = Vec::new();
+    if std::fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir()) {
+        open.push((folder.to_path_buf(), 0));
+    }
+    'all: while let Some((next, depth)) = open.pop() {
         let entries = std::fs::read_dir(&next).into_iter().flatten().flatten();
         for entry in entries {
+            if looked == MOST_FILES {
+                break 'all;
+            }
+            looked += 1;
             let (path, Ok(about)) = (entry.path(), entry.metadata()) else {
                 continue;
             };
-            if about.is_dir() {
-                if depth < DEEPEST {
-                    open.push((path, depth + 1));
-                }
-            } else if found.len() < MOST_FILES {
+            if !about.is_dir() {
                 found.push((path, about.len(), about.modified().ok()));
+            } else if depth < DEEPEST {
+                open.push((path, depth + 1));
             }
         }
     }
@@ -155,6 +215,21 @@ mod tests {
         folder
     }
 
+    fn stamp(file: &Path) -> Option<Stamp> {
+        open(file).and_then(|file| Stamp::of(&file))
+    }
+
+    fn picture(file: &Path) -> Option<Picture> {
+        look(file, None).and_then(|look| look.picture)
+    }
+
+    /// Lets the last change of `file` be long ago.
+    fn make_old(file: &Path) {
+        let then = SystemTime::now() - 2 * WRITING;
+        let file = File::options().write(true).open(file).unwrap();
+        file.set_modified(then).unwrap();
+    }
+
     #[test]
     fn a_picture_is_small_in_memory_and_has_the_colours_of_its_edges() {
         let folder = scratch("small");
@@ -175,7 +250,7 @@ mod tests {
             })
             .save(&file)
             .unwrap();
-            let picture = read(&file).unwrap_or_else(|| panic!("{name}"));
+            let picture = picture(&file).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(picture.size, size, "{name}");
             assert_eq!(picture.pixels.len(), size[0] * size[1] * 4, "{name}");
             let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 12);
@@ -207,13 +282,85 @@ mod tests {
         for (name, bytes) in cases {
             let file = folder.join(name);
             std::fs::write(&file, bytes).unwrap();
-            assert_eq!(read(&file), None, "{name}");
+            assert_eq!(picture(&file), None, "{name}");
         }
         for file in [&wide, &folder.join("none.png"), &folder] {
-            assert_eq!(read(file), None, "{}", file.display());
+            assert_eq!(picture(file), None, "{}", file.display());
         }
-        assert!(read(&whole).is_some());
+        assert!(picture(&whole).is_some());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A program can write a picture with the size and the time that the file
+    /// had before.
+    #[test]
+    fn a_file_that_a_program_still_writes_is_read_again() {
+        let folder = scratch("writing");
+        let file = folder.join("saber.png");
+        RgbImage::new(64, 64).save(&file).unwrap();
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+        let nothing = Some(Look {
+            stamp: None,
+            picture: None,
+        });
+        assert_eq!(look(&file, None), nothing);
+        assert_eq!(look(&file, Some(None)), nothing, "the second look");
+        // A file that is damaged for some time stays damaged.
+        make_old(&file);
+        let damaged = look(&file, Some(None)).unwrap();
+        assert!(damaged.stamp.is_some() && damaged.picture.is_none());
+        assert_eq!(look(&file, Some(damaged.stamp)), None);
+        std::fs::write(&file, &whole).unwrap();
+        let read = look(&file, Some(damaged.stamp)).unwrap();
+        assert!(read.stamp.is_some() && read.picture.is_some());
+        assert_eq!(look(&file, Some(read.stamp)), None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(look(&file, Some(read.stamp)), nothing);
+        assert_eq!(look(&file, Some(None)), None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_a_pipe_are_no_pictures_and_no_folders() {
+        let folder = scratch("links");
+        let mods = folder.join("mod");
+        std::fs::create_dir_all(&mods).unwrap();
+        RgbImage::new(64, 64).save(mods.join("a.png")).unwrap();
+        let [link, linked_folder, pipe] =
+            ["link.png", "linked", "pipe.png"].map(|name| folder.join(name));
+        std::os::unix::fs::symlink(mods.join("a.png"), &link).unwrap();
+        std::os::unix::fs::symlink(&mods, &linked_folder).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(files(&mods).newest.is_some() && picture(&mods.join("a.png")).is_some());
+        assert_eq!(files(&linked_folder).newest, None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send([link, pipe].map(|file| look(&file, Some(None))));
+        });
+        let looks = rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(
+            looks.expect("the launcher waits for the pipe"),
+            [None, None]
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A folder with more folders than the launcher looks at.
+    #[test]
+    fn a_look_at_a_mod_ends_after_the_most_files_and_folders() {
+        for (folders, found) in [(MOST_FILES / 2, true), (MOST_FILES + 1, false)] {
+            let folder = scratch(&format!("many-{folders}"));
+            for at in 0..folders {
+                let inner = folder.join(at.to_string());
+                std::fs::create_dir(&inner).unwrap();
+                std::fs::write(inner.join("a.toml"), "").unwrap();
+            }
+            assert_eq!(files(&folder).newest.is_some(), found, "{folders}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     /// What a player or an AI does with a file.
@@ -236,11 +383,7 @@ mod tests {
             ("another size", |file| {
                 std::fs::write(file, "three").unwrap()
             }),
-            ("another time", |file| {
-                let then = SystemTime::UNIX_EPOCH;
-                let file = std::fs::File::options().write(true).open(file).unwrap();
-                file.set_modified(then).unwrap();
-            }),
+            ("another time", make_old),
             ("another name", |file| {
                 std::fs::rename(file, file.with_extension("txt")).unwrap();
             }),

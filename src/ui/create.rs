@@ -6,7 +6,7 @@ use super::drawings::Drawing;
 use super::menu::{self, MenuPlace};
 use super::mod_tools::Tools;
 use super::mods_list::{menu_item, menu_line};
-use super::pictures::{Loaded, Pictures, Shown};
+use super::pictures::{Loaded, Needs, Pictures, Shown};
 use super::*;
 use crate::adding::has_profiles;
 use crate::my_mods::{self, MyMod};
@@ -41,6 +41,9 @@ pub(super) struct CreateView {
     /// The folder of the mod that the player asked for on Mods. Its card gets
     /// the focus.
     find: Option<PathBuf>,
+    /// The folder of the mod whose card had the focus last. The launcher
+    /// draws this card also when it is not on the screen.
+    focus: Option<PathBuf>,
     pub(super) pictures: Pictures,
     pub(super) tools: Tools,
 }
@@ -201,19 +204,21 @@ impl Ready {
     /// the mods.
     fn create_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        self.my_mods_section(ui, ctx);
+        let needs = self.my_mods_section(ui, ctx);
+        self.create.pictures.need(ctx, needs);
         self.create_help(ui, ctx);
     }
 
-    /// The player's own mods, under one header row.
-    fn my_mods_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// The player's own mods, under one header row. Returns what the cards on
+    /// the screen need from the disk.
+    fn my_mods_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Needs {
         self.my_mods_header(ui);
         ui.add_space(theme::SPACE_2);
         let Some(mods) = self.create.mods.clone() else {
             let words =
                 (self.create.refused.clone()).unwrap_or_else(|| "Loading your mods…".into());
             widgets::muted(ui, words);
-            return;
+            return Needs::default();
         };
         if mods.is_empty() {
             widgets::panel(ui, |ui| {
@@ -222,7 +227,7 @@ impl Ready {
                 ui.label(widgets::text(words, Text::Heading, theme::INK));
                 widgets::muted(ui, "Ask your AI to make one, such as a new lightsaber.");
             });
-            return;
+            return Needs::default();
         }
         self.find_card(ctx, &mods);
         let filter = self.create.filter;
@@ -232,14 +237,16 @@ impl Ready {
                 ui,
                 format!("You have no mods for {} here yet.", game.name()),
             );
-            return;
+            return Needs::default();
         }
-        for (one, event) in self.cards(ui, &shown) {
+        let (events, needs) = self.cards(ui, &shown);
+        for (one, event) in events {
             match event {
                 CardEvent::Menu(place) => self.create.menu = Some((place, one.folder.clone())),
                 CardEvent::Act(act) => self.card_act(ctx, one, act),
             }
         }
+        needs
     }
 
     /// Opens Create with the focus on the card of the mod in `folder`.
@@ -265,6 +272,7 @@ impl Ready {
             self.create.filter = None;
         }
         ctx.memory_mut(|m| m.request_focus(card_id(one)));
+        self.create.focus = Some(one.folder.clone());
     }
 
     /// Whether the control `id` is a card, whose menu opens with every button
@@ -303,36 +311,60 @@ impl Ready {
         }
     }
 
-    /// The cards of `mods` in rows of equal cards, and what the player did on
-    /// them.
-    fn cards<'a>(&self, ui: &mut egui::Ui, mods: &[&'a MyMod]) -> Vec<(&'a MyMod, CardEvent)> {
+    /// The cards of `mods` in rows of equal cards, what the player did on
+    /// them, and what they need from the disk. The launcher draws only the
+    /// rows that the player can see or go to with a key or a controller.
+    fn cards<'a>(
+        &mut self,
+        ui: &mut egui::Ui,
+        mods: &[&'a MyMod],
+    ) -> (Vec<(&'a MyMod, CardEvent)>, Needs) {
         let gap = theme::SPACE_3;
         let width = ui.available_width();
         let columns = columns(width);
         let card = (width - gap * (columns - 1) as f32) / columns as f32;
+        let rows: Vec<&[&MyMod]> = mods.chunks(columns).collect();
+        let step = theme::CARD + gap;
+        let size = egui::vec2(width, step * rows.len() as f32 - gap);
+        let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        // The controls below keep their ids when other cards show, because the
+        // cards are in a `Ui` of their own.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("cards").max_rect(space));
+        let near = near_rows(ui.clip_rect().y_range(), space.top(), step, rows.len());
+
+        let focus = (self.create.focus.as_ref())
+            .and_then(|folder| mods.iter().position(|one| one.folder == *folder));
+        let row_of_focus = focus.map(|at| at / columns);
+        let mut focused = None;
+        let mut events = Vec::new();
+        let ctx = ui.ctx().clone();
         let page = Page {
             ready: self,
             view: self.service.view(),
         };
-        let mut events = Vec::new();
-        for (at, row) in mods.chunks(columns).enumerate() {
-            if at > 0 {
-                ui.add_space(gap);
+        for (at, row) in rows.iter().enumerate() {
+            let next_to_focus = row_of_focus.is_some_and(|focus| focus.abs_diff(at) <= 1);
+            let an_end = at == 0 || at + 1 == rows.len();
+            if !(near.contains(&at) || next_to_focus || an_end) {
+                continue;
             }
-            let size = egui::vec2(width, theme::CARD);
-            let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             for (column, one) in row.iter().enumerate() {
-                let left = space.left() + (card + gap) * column as f32;
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(left, space.top()),
-                    egui::vec2(card, theme::CARD),
-                );
+                let corner = egui::vec2((card + gap) * column as f32, step * at as f32);
+                let rect =
+                    egui::Rect::from_min_size(space.min + corner, egui::vec2(card, theme::CARD));
                 let first = at == 0 && column == 0;
-                let event = page.card(ui, rect, one, first);
-                events.extend(event.map(|event| (*one, event)));
+                let has_focus = nav::has_focus_in(&ctx, || {
+                    let event = page.card(ui, rect, one, first);
+                    events.extend(event.map(|event| (*one, event)));
+                });
+                if has_focus {
+                    focused = Some(one.folder.clone());
+                }
             }
         }
-        events
+        let needs = self.needs_of(near.iter().flat_map(|at| rows[*at].iter().copied()));
+        self.create.focus = focused.or(self.create.focus.take());
+        (events, needs)
     }
 
     /// The open right-click menu of a card.
@@ -469,6 +501,20 @@ fn columns(width: f32) -> usize {
     let gap = theme::SPACE_3;
     let fit = (width + gap) / (theme::CARD_MIN + gap);
     (fit as usize).clamp(1, 3)
+}
+
+/// The rows of cards that are on the screen from the top, and then the row
+/// below and the row above them. `seen` is the part of the page on the
+/// screen, `top` is where the first row starts, and `step` is how far the next
+/// row is below a row.
+fn near_rows(seen: egui::Rangef, top: f32, step: f32, rows: usize) -> Vec<usize> {
+    let row = |y: f32| ((y - top) / step).floor().max(0.0) as usize;
+    let (first, last) = (row(seen.min), row(seen.max));
+    let around = [Some(last + 1), first.checked_sub(1)];
+    (first..=last)
+        .chain(around.into_iter().flatten())
+        .filter(|at| *at < rows)
+        .collect()
 }
 
 /// The name of the profile `slug`.

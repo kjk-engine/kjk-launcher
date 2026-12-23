@@ -160,14 +160,10 @@ fn the_picture_is_whole_in_the_middle_of_its_card() {
 }
 
 #[test]
-fn kjk_makes_a_picture_for_each_mod_that_it_can_draw() {
+fn kjk_makes_the_picture_of_a_mod_without_one() {
     let mut rules = saber("rules-one", "Faster Force");
     rules["template"] = json!("rules");
-    let mut of_tsl = saber("saber-tsl", "Other Saber");
-    of_tsl["game"] = json!(TSL);
-    let mut of_ja = saber("saber-ja", "Third Saber");
-    of_ja["game"] = json!("ja");
-    let others = [rules, of_tsl, of_ja, broken()];
+    let others = [rules, broken()];
     let mods = |first: Value| [&[first][..], &others[..]].concat();
     let one = saber("saber-one", "Red Saber");
     let mut window = Window::making("make", mods(one.clone()), &[("preview", "wait")]);
@@ -186,10 +182,105 @@ fn kjk_makes_a_picture_for_each_mod_that_it_can_draw() {
     window.settle();
     assert!(!window.shows(MAKING));
     window.some_time();
+    // The rules have nothing to draw.
     let line = window.command_line("preview", "saber-one", "");
-    // The rules have nothing to draw, kjk cannot find KOTOR II here, and it
-    // draws no mod for Jedi Academy.
     assert_eq!(window.commands("preview"), [line]);
+}
+
+#[test]
+fn kjk_draws_no_mod_for_jedi_academy_and_none_without_its_game() {
+    let of_game = |game: &str| {
+        let mut one = saber(&format!("saber-{game}"), game);
+        one["game"] = json!(game);
+        one
+    };
+    let mods: Vec<Value> = ["ja", TSL, K1].map(of_game).into();
+    for (every_game, drawn) in [(false, &[K1][..]), (true, &[TSL, K1])] {
+        let name = format!("make-games-{every_game}");
+        let mut window = Window::making(&name, Vec::new(), &[("preview", "fail")]);
+        if every_game {
+            fs::write(window.dir.join("every_game"), "").unwrap();
+            window.ready().games = Games::Stale;
+            window.wait_until("Jedi Academy", |window| {
+                window.ready().game_there(Game::Ja) == Some(true)
+            });
+        }
+        window.list_mods(mods.clone());
+        window.ready().create.due = true;
+        window.wait_until("the pictures", |window| {
+            window.commands("preview").len() == drawn.len()
+        });
+        window.some_time();
+        let lines: Vec<String> = (drawn.iter())
+            .map(|game| window.command_line("preview", &format!("saber-{game}"), ""))
+            .collect();
+        assert_eq!(window.commands("preview"), lines);
+        // The launcher does not look at the files of the other mods.
+        let folders: Vec<PathBuf> = (drawn.iter())
+            .map(|game| window.folder(&format!("saber-{game}")))
+            .collect();
+        assert_eq!(window.ready().create.pictures.folders(), folders);
+    }
+}
+
+/// How many pictures are in the memory of the window.
+fn in_memory(window: &Window) -> usize {
+    let textures = window.harness.ctx.tex_manager();
+    let textures = textures.read();
+    let covers = |name: &str| name.contains("covers");
+    (textures.allocated())
+        .filter(|(_, about)| covers(&about.name))
+        .count()
+}
+
+#[test]
+fn create_draws_and_loads_only_the_cards_near_the_screen() {
+    const MANY: usize = 90;
+    let mut window = Window::making("many", Vec::new(), &[]);
+    // The first pictures take a moment each.
+    let mods: Vec<Value> = (0..MANY)
+        .map(|n| {
+            let (id, side) = (format!("mod-{n}"), if n < 3 { 2400 } else { 100 });
+            let file = window.paint(&format!("{id}.jpg"), RED, [side, side]);
+            with_picture(saber(&id, &format!("Mod {n}")), &file)
+        })
+        .collect();
+    window.list_mods(mods);
+    window.ready().create.due = true;
+    // Each picture shows as soon as the launcher loaded it.
+    window.wait_shown("mod-0", "red [224, 224]");
+    assert_eq!(window.shown("mod-2"), "waiting");
+    let show = |window: &mut Window, n: usize| {
+        let folder = window.folder(&format!("mod-{n}"));
+        window.ready().show_in_create(folder);
+        window.wait_shown(&format!("mod-{n}"), "red [100, 100]");
+        window.settle();
+        assert_eq!(window.focused().0, format!("Mod {n}"));
+    };
+    // The cards that the player goes to come before the ones above them.
+    show(&mut window, 45);
+    assert_eq!(window.shown("mod-2"), "waiting");
+
+    // Also the cards above and below the window.
+    let drawn = |window: &Window| -> Vec<String> {
+        let all = egui_kittest::kittest::by().recursive(true);
+        let all = window.harness.query_all(all);
+        all.filter(|node| node.accesskit_node().description().is_some())
+            .filter_map(|node| node.accesskit_node().label())
+            .filter(|name| name.starts_with("Mod "))
+            .collect()
+    };
+    for n in (3..MANY).step_by(3) {
+        show(&mut window, n);
+        let drawn = drawn(&window);
+        assert!((3..=24).contains(&drawn.len()), "{n}: {drawn:?}");
+        for end in ["Mod 0", "Mod 89"] {
+            assert!(drawn.iter().any(|name| name == end), "{n}: {drawn:?}");
+        }
+        assert!(in_memory(&window) < 60, "{n}: {}", in_memory(&window));
+    }
+    assert_eq!(window.shown("mod-3"), "waiting");
+    show(&mut window, 3);
 }
 
 /// `one` with the folder that `list_mods` made for it.
@@ -217,7 +308,7 @@ fn a_picture_that_kjk_cannot_make_is_no_error_and_waits_for_a_change() {
     at_once(&modes, |mode| {
         let mods = vec![saber("saber-one", "Red Saber")];
         let name = format!("make-{mode}");
-        let mut window = Window::making(&name, mods, &[("preview", mode)]);
+        let mut window = Window::making(&name, mods.clone(), &[("preview", mode)]);
         let tries = |window: &mut Window, count: usize| {
             window.wait_until("a try", |window| window.commands("preview").len() == count);
             window.wait_shown("saber-one", "drawing");
@@ -231,6 +322,13 @@ fn a_picture_that_kjk_cannot_make_is_no_error_and_waits_for_a_change() {
         fs::write(window.folder("saber-one").join("mod.toml"), "new").unwrap();
         window.ready().create.due = true;
         tries(&mut window, 2);
+        // A mod that was gone is a new one when it comes back.
+        window.list_mods(Vec::new());
+        window.ready().create.due = true;
+        window.wait_for("You have no mods here yet");
+        window.list_mods(mods);
+        window.ready().create.due = true;
+        tries(&mut window, 3);
     });
 }
 
