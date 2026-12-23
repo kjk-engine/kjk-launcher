@@ -52,6 +52,8 @@ fn turning_jedi_academy_off_names_how_many_mods_wait() {
     window.click("Jedi Academy");
     window.wait_for(notice);
     window.wait_until("both mods wait", |window| waiting(window) == BOTH);
+    // The alert bar moves the rows down in the next frame.
+    window.settle();
     // The notice goes when the player turns Jedi Academy on again, and the
     // one about the mods that are back takes its place.
     window.click("Jedi Academy");
