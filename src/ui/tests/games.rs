@@ -105,6 +105,29 @@ fn one_way_to_start_a_game_stops_the_others() {
     });
 }
 
+/// The warnings beside Play come and go when the service of kjk answers or
+/// ends, which can happen while the player holds the button of the mouse.
+#[test]
+fn a_click_on_play_counts_when_the_words_beside_it_change() {
+    const WARNINGS: &str = "1 warning · 1 paused";
+    let mut window = Window::with_games("games-pill", &[]);
+    window.ready().config.keep_open_after_play = true;
+    let play = window.starts(Tab::Play, "Play")[0].0;
+    window.wait_for(WARNINGS);
+    let button = |window: &mut Window, pressed| {
+        let event = mouse(play, egui::PointerButton::Primary, pressed);
+        window.harness.event(event);
+        window.harness.step();
+    };
+    window.harness.event(egui::Event::PointerMoved(play));
+    button(&mut window, true);
+    window.ready().service.shut_down();
+    window.harness.step();
+    assert!(!window.shows(WARNINGS));
+    button(&mut window, false);
+    assert!(window.ready().game_running());
+}
+
 /// With the settings of a new player, the launcher closes after the start.
 #[test]
 fn a_second_press_of_play_starts_nothing_while_the_launcher_closes() {
@@ -246,8 +269,14 @@ fn a_job_moves_files_only_once_the_helpers_are_gone() {
     window.ready().start_move(&ctx, to.clone());
     let service = window.ready().service.ending().to_vec();
     assert_eq!(service.len(), 1);
-    while !service[0].given() {
-        assert!(!to.exists(), "the service still has its files open");
+    loop {
+        // The move can happen right after the end of the service, so the test
+        // looks at the folder first.
+        let moved = to.exists();
+        if service[0].given() {
+            break;
+        }
+        assert!(!moved, "the service still has its files open");
         run_for(&mut window.harness, Duration::from_millis(20));
     }
     window.wait_until("the end of the move", |window| window.ready().job.is_none());

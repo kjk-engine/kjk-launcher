@@ -749,8 +749,9 @@ impl eframe::App for App {
 /// How long the launcher waits at its end for a download that it stops.
 const DOWNLOAD_ENDS: Duration = Duration::from_secs(2);
 
-/// How long a job that moves or deletes files waits for the helpers.
-const HELPERS_END: Duration = Duration::from_secs(5);
+/// How long a job that moves or deletes files waits for the helpers. It is
+/// longer than the end of the mod service can take.
+const HELPERS_END: Duration = mod_link::STOPS_IN.saturating_add(Duration::from_secs(2));
 
 /// "Checked for updates 3 minutes ago."
 fn checked_ago(minutes: u64) -> String {

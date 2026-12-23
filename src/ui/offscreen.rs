@@ -155,12 +155,17 @@ fn await_control(harness: &mut Harness<'_, App>, target: &str) -> egui::Pos2 {
 pub(super) fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
     harness.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
-        harness.event(egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
+        harness.event(mouse(pos, button, pressed));
+    }
+}
+
+/// The player presses `button` of the mouse at `pos`, or lets it go.
+pub(super) fn mouse(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
     }
 }
 

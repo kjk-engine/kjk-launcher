@@ -64,6 +64,9 @@ const STOP_GRACE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 2 })
 /// How long a service that is killed can take until it is gone.
 const END_WAIT: Duration = Duration::from_secs(1);
 
+/// How long it can take until a service that the launcher stops is gone.
+pub const STOPS_IN: Duration = STOP_GRACE.saturating_add(END_WAIT);
+
 /// How many lines of the service's error output the report keeps.
 const LOG_LINES: usize = 40;
 
@@ -616,7 +619,7 @@ impl Client {
     /// before it exits, so that no service stays behind.
     pub fn shut_down(&mut self) {
         self.want(None);
-        helper::wait_for_all(&self.ending, STOP_GRACE + END_WAIT);
+        helper::wait_for_all(&self.ending, STOPS_IN);
         self.ending.clear();
     }
 

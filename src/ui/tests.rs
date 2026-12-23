@@ -3,7 +3,7 @@
 //! draws it into memory. It clicks and presses keys as a player does, and
 //! checks the words on screen and the requests that the service received.
 
-use super::offscreen::{click, find, labels, pad, run_for};
+use super::offscreen::{click, find, labels, mouse, pad, run_for};
 use super::*;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
@@ -253,12 +253,7 @@ impl Window {
 
     /// Drags from the control `from` to `to` in steps, as a hand does.
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let button = |pos, pressed| mouse(pos, egui::PointerButton::Primary, pressed);
         self.harness.event(egui::Event::PointerMoved(from));
         self.harness.event(button(from, true));
         self.harness.step();
