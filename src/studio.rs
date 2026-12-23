@@ -337,7 +337,6 @@ pub fn clean_leftovers(paths: &Paths) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::Config;
     use crate::github::tests::{release, with_studio};
     use crate::github::Asset;
     use sha2::{Digest, Sha256};
@@ -822,9 +821,9 @@ pub(crate) mod tests {
         studio_in(&folder(&version), "old");
         // The launcher says so before the download, which would fail here.
         let release = served(Wrong::Checksum, false);
-        let config = Config {
+        let config = crate::config::Config {
             current: Some(other.tag.clone()),
-            ..Config::default()
+            ..Default::default()
         };
         // A kjk that Studio started has its files there too.
         let mut running = game_at(&folder(&version));
@@ -848,13 +847,9 @@ pub(crate) mod tests {
         assert_eq!((moved.moved, moved.problems.len()), (1, 1));
         assert!(moved.problems[0].contains("kjk 0.27.0 is open"));
         assert_eq!(fs::read(find(&version).unwrap().program).unwrap(), b"old");
-        assert_eq!(
-            names(&version.dir)
-                .iter()
-                .filter(|name| name.contains('.'))
-                .count(),
-            2
-        );
+        let mut left = names(&version.dir);
+        left.retain(|name| name.starts_with(FOLDER));
+        assert_eq!(left, [FOLDER], "nothing of the refused installs stays");
 
         running.end();
         install::uninstall(&paths, TAG).unwrap();

@@ -15,6 +15,7 @@ struct Entry {
     /// How many bytes the file has after the unpacking.
     size: u64,
     /// Who can read, write and start the file, on macOS and Linux.
+    #[cfg_attr(windows, expect(dead_code))]
     mode: Option<u32>,
 }
 

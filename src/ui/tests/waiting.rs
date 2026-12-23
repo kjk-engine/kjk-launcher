@@ -77,6 +77,8 @@ fn the_card_asks_for_the_folder_of_a_missing_jedi_academy() {
     assert!(window.shows("Turn off \"Saber Forms Expanded\""));
     assert!(!window.shows("Turn on Jedi Academy"));
     window.ready().couch = true;
+    // On Linux, the button moves when "Type a path" beside it goes away.
+    window.settle();
     window.click("Choose folder");
     assert_eq!(window.typed_for(), Some(PathFor::Game(Game::Ja)));
 }

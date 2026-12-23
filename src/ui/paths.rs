@@ -68,7 +68,7 @@ impl TypedPath {
     }
 
     /// Empties the field, for a test that types another path.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn clear(&mut self) {
         self.text.clear();
     }
