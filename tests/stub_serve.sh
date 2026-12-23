@@ -51,7 +51,9 @@
 # Override files, three Steam Workshop items, and two mods that need Jedi
 # Academy. An edit of these parts shows in the next `list`, and the mods that
 # it pauses or brings back are in the reply. A mod of KOTOR that is turned on
-# or off also shows so in the next `list`. `inspect` names a mod by its
+# or off also shows so in the next `list`. KOTOR has a second profile,
+# default-k1, with the mod Red Saber, which a `profile_use` makes the active
+# one. `inspect` names a mod by its
 # path: a path with "broken" in it is a damaged archive, ".rar" is a RAR
 # archive, "secret" is a locked archive, "tsl" is a mod for KOTOR II, and
 # "duel" is a mod for KOTOR II that needs Jedi Academy. "hk-voice" is the mod
@@ -98,6 +100,7 @@ if [ "$mode" = "plain" ]; then features=; fi
 rev=3
 newest='"actor":"You","ai":false'
 checked=2
+default_checked=0
 library=/kjk/mods/library
 library_there=true
 if [ "$mode" = "no_library" ]; then library_there=false; fi
@@ -114,6 +117,8 @@ voice_there=false
 # Whether Claude Code added the mod quick-steps.
 ai_added=false
 
+# The active profile of KOTOR.
+active=restored
 # The mods of KOTOR's profile that are off, between spaces.
 mods_off=" robes "
 
@@ -275,6 +280,7 @@ make_change() {
     *'"part":"workshop"'*) workshop_on=$on ;;
     *'"cmd":"enable"'*|*'"cmd":"disable"'*)
       mods_off=$(switched "$mods_off" "$(field "$1" name)") ;;
+    *'"cmd":"profile_use"'*) active=$(field "$1" slug) ;;
     *'"cmd":"workshop_item"'*)
       items_off=$(switched "$items_off" "$(field "$1" item)") ;;
     *'"cmd":"workshop_move"'*)
@@ -333,6 +339,22 @@ list_k1() {
   if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
   echo "{\"profile\":\"restored\",\"name\":\"${turn}Restored and fixed\",\"game\":\"k1\",\"locked\":$locked,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
+}
+
+# The health of the profile default-k1. It has no check until the player
+# asks for one.
+default_health() {
+  state=missing
+  if [ "$default_checked" = "$rev" ]; then state=current; fi
+  echo "{\"state\":\"ready\",\"problems\":0,\"warnings\":0,\"paused\":[],\"install_check\":\"$state\",\"install_check_rev\":$default_checked,\"line\":\"Ready\"}"
+}
+
+# The profile of KOTOR that is not active at the start.
+list_default_k1() {
+  mods="$(layer install install true "" '"path":"/games/kotor"')"
+  mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
+  mods="$mods,$(mod_of_k1 red-saber mod_folder "" '"title":"Red Saber","path":"/kjk/mods/library/red-saber/1.0"')"
+  echo "{\"profile\":\"default-k1\",\"name\":\"Default\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(default_health),\"issues\":[],\"groups\":[],\"setup\":$(setup k1 "" 0)}"
 }
 
 # A mod of KOTOR II that needs Jedi Academy: its name and its title.
@@ -436,11 +458,13 @@ while IFS= read -r line; do
       running=false
       now=
       k1="\"name\":\"${turn}Restored and fixed\",\"health\":$(health)"
+      if [ "$active" = default-k1 ]; then k1="\"name\":\"Default\",\"health\":$(default_health)"; fi
       if [ "$mode" = "live" ]; then running=true; now=$playing; fi
       if [ "$mode" = "damaged" ]; then k1='"name":null,"health":null'; fi
-      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"restored\",$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
+      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"$active\",$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
     *:profiles)
-      reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":false,"locked":false,"mods":0},{"slug":"restored","name":"'$turn'Restored and fixed","game":"k1","active":true,"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
+      case "$active" in restored) first=false second=true ;; *) first=true second=false ;; esac
+      reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":'$first',"locked":false,"mods":1},{"slug":"restored","name":"'$turn'Restored and fixed","game":"k1","active":'$second',"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
     *:access)
       reply "$id" '{"mode":"allow","paused":false}' ;;
     *:history)
@@ -450,8 +474,9 @@ while IFS= read -r line; do
       fi
       reply "$id" "[$mine{\"rev\":3,\"time\":1,\"actor\":\"Claude Code\",\"ai\":true,\"session\":\"mcp-1\",\"profiles\":[\"restored\"],\"mods\":[\"k1cp\"],\"untrusted_metadata\":$(theirs '"summary":"Turned on k1cp."')},{\"rev\":2,\"time\":1,\"actor\":\"You\",\"ai\":false,\"profiles\":[\"default-tsl\"],\"mods\":[],\"untrusted_metadata\":$(theirs '"summary":"Turned off the Steam Workshop item 485537937."')}]" ;;
     *:list)
-      case "$mode:$line" in
+      case "$mode:$active:$line" in
         *'"game":"tsl"'*) reply "$id" "$(list_tsl)" ;;
+        *'"profile":"default-k1"'*|*:default-k1:*'"game":"k1"'*) reply "$id" "$(list_default_k1)" ;;
         damaged:*) refuse "$id" BAD_REQUEST "The file of the profile restored is invalid." ;;
         *) reply "$id" "$(list_k1)" ;;
       esac ;;
@@ -460,6 +485,12 @@ while IFS= read -r line; do
     no_game:check)
       refuse "$id" GAME_NOT_FOUND "kjk cannot find KOTOR, so it cannot check the mods against the game's files." ;;
     *:check)
+      case "$line" in
+        *'"profile":"default-k1"'*)
+          default_checked=$rev
+          reply "$id" "{\"profile\":\"default-k1\",\"health\":$(default_health)}"
+          continue ;;
+      esac
       checked=$rev
       rm -f "$log.new_folder"
       if [ "$mode" = "slow_check" ]; then

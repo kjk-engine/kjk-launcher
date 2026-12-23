@@ -13,6 +13,7 @@ mod frame;
 mod games;
 pub mod glyphs;
 mod inspector;
+mod later_start;
 mod lighting;
 mod menu;
 mod mod_service;
@@ -33,17 +34,20 @@ mod studio;
 mod tests;
 mod versions;
 
+use crate::args::{ShowMods, Start};
 use crate::backup::{self, Backup};
 use crate::config::{self, Config, Paths};
 use crate::couch;
 use crate::folders;
 use crate::github::{self, Release, Releases};
 use crate::install::{self, Installed, Moved, Progress};
+use crate::kept::Later;
 use crate::kjk_report::{self, Game, GameStatus, Report};
 use crate::kjk_settings;
 use crate::launch::{self, SteamReason};
 use crate::mod_answers::Said;
 use crate::pad::{PadAction, PadKind, PadPoller, PollerMsg, STALE_EVENT_AGE};
+use crate::running::{self, Begin, Running};
 use crate::service::view::{self as mod_view, HistoryLine};
 use crate::service::{self as mod_link, Client};
 use crate::shot::{self, Shot};
@@ -61,19 +65,24 @@ use std::time::{Duration, Instant};
 
 use paths::{folder_buttons, PathFor, TypedPath};
 
-/// Opens the window. `steam` carries the reason when `--play` could not
-/// start kjk at once. `cli_couch` is an explicit `--couch` or `--desktop`
-/// flag from the command line.
-pub fn run(
-    args: Vec<String>,
-    steam: Option<SteamReason>,
-    cli_couch: Option<bool>,
-) -> eframe::Result {
-    let config_couch = config::open_noting()
-        .map(|(_, cfg, _)| cfg.couch_mode)
-        .unwrap_or_default();
+/// Opens the window, or hands `start` to the launcher that runs and returns.
+/// `steam` carries the reason when `--play` could not start kjk at once.
+pub fn run(start: Start, steam: Option<SteamReason>) -> eframe::Result {
+    let opened = config::open_noting();
+    let mut running = None;
+    if let Ok((paths, ..)) = &opened {
+        // Steam counts the time of the launcher that it started itself, and
+        // gives it the controllers, so that one stays. kjk Studio passes the
+        // variables of Steam on, so its request always goes over.
+        let ask = steam.is_none() && (start.mods.is_some() || !couch::under_steam());
+        match running::begin(&paths.root, &start, ask) {
+            Begin::HandedOver => return Ok(()),
+            Begin::Open(this) => running = this,
+        }
+    }
+    let config_couch = (opened.as_ref()).map_or_else(|_| Default::default(), |o| o.1.couch_mode);
     let initial_couch = couch::resolve(
-        cli_couch,
+        start.couch,
         couch::env_override(),
         config_couch,
         couch::auto_couch(),
@@ -96,7 +105,13 @@ pub fn run(
     eframe::run_native(
         "kjk launcher",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, args, steam, cli_couch)))),
+        Box::new(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, opened, start, steam);
+            if let App::Ready(ready) = &mut app {
+                ready.listen(&cc.egui_ctx, running);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -489,6 +504,14 @@ struct Ready {
     /// The names of the mods whose folder the player wanted to open and which
     /// is gone. Another thread looks for the folder and sends the name.
     gone: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    /// The requests of later starts of the launcher.
+    running: Option<Running>,
+    /// Since when the window tries to get in front of the others.
+    to_front: Option<Instant>,
+    /// Whether the window had the focus on the last frame.
+    had_focus: bool,
+    /// What the file about this launcher in kjk's folder says.
+    noted: Later<(PathBuf, PathBuf, Option<PathBuf>), ()>,
     /// Explicit CLI override for Couch Mode (`--couch` / `--desktop`).
     cli_couch: Option<bool>,
     /// Whether fullscreen 10-foot Couch Mode is currently active.
@@ -531,23 +554,13 @@ enum App {
 }
 
 impl App {
-    fn new(
-        ctx: &egui::Context,
-        args: Vec<String>,
-        steam: Option<SteamReason>,
-        cli_couch: Option<bool>,
-    ) -> App {
-        App::open(ctx, config::open_noting(), args, steam, cli_couch)
-    }
-
     /// The launcher with the folders and the settings in `opened`, and the
-    /// words of a problem with its folder.
+    /// words of a problem with its folder. It shows what `start` asks for.
     fn open(
         ctx: &egui::Context,
         opened: Result<(Paths, Config, Option<String>), String>,
-        args: Vec<String>,
+        start: Start,
         steam: Option<SteamReason>,
-        cli_couch: Option<bool>,
     ) -> App {
         theme::install(ctx);
         frame::start(ctx);
@@ -559,7 +572,7 @@ impl App {
                 let wake_ctx = ctx.clone();
                 let mods = mods_list::ModsView::new(config.mods_inspector.unwrap_or(true));
                 let couch_active = couch::resolve(
-                    cli_couch,
+                    start.couch,
                     couch::env_override(),
                     config.couch_mode,
                     couch::auto_couch(),
@@ -605,7 +618,7 @@ impl App {
                     confirm: None,
                     notice: None,
                     tab: Tab::from_env(),
-                    args,
+                    args: start.pass,
                     from_steam,
                     mark: theme::Mark::new(),
                     games: Games::Stale,
@@ -644,7 +657,11 @@ impl App {
                     running_checked: None,
                     mods,
                     create: create::CreateView::default(),
-                    cli_couch,
+                    running: None,
+                    to_front: None,
+                    had_focus: false,
+                    noted: Later::default(),
+                    cli_couch: start.couch,
                     couch: couch_active,
                     gamescope,
                     input_mode: initial_mode,
@@ -669,6 +686,9 @@ impl App {
                     .map(Notice::Warn)
                     .or(moved.map(Notice::Error));
                 ready.confirm = shot::move_to().map(Confirm::MoveKjk);
+                if let Some(mods) = start.mods {
+                    ready.ask_for_mods(mods);
+                }
                 if ready.config.check_on_start {
                     ready.check(ctx);
                 }
@@ -684,6 +704,14 @@ impl eframe::App for App {
         if let App::Ready(ready) = self {
             ready.shot.input(raw);
             ready.process_pad_raw_input(ctx, raw);
+        }
+    }
+
+    /// This also runs while the window is minimized or covered, and no frame
+    /// is drawn. A later start of the launcher must not wait for a frame.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let App::Ready(ready) = self {
+            ready.keep_running(ctx);
         }
     }
 
@@ -1235,6 +1263,7 @@ impl Ready {
                 if save {
                     self.save();
                 }
+                self.stay_found();
                 self.games = Games::Stale;
                 // The service starts again with the new folder.
                 self.service.want(None);
@@ -1853,10 +1882,18 @@ impl Ready {
             "Updating the launcher to {}",
             release_menu::number(&release.tag_name)
         );
+        // The new launcher starts while this one still runs, and must open.
+        let close = self.running.as_ref().map(Running::closer);
+        let close = move |closed| close.iter().for_each(|close| close(closed));
         self.start_job(ctx, title, JobKind::Download, move |progress| {
-            match crate::selfupdate::update(&release, &downloads, progress, &forward_args) {
+            let start = |home: &std::path::Path| {
+                close(true);
+                crate::selfupdate::restart(home, &forward_args)
+            };
+            match crate::selfupdate::update(&release, &downloads, progress, start) {
                 Ok(launcher) => Outcome::SelfUpdated { launcher, wait },
                 Err(e) => {
+                    close(false);
                     eprintln!("launcher update: {e}");
                     let link = release.html_url;
                     Outcome::SelfUpdateFailed { link }

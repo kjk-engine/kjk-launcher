@@ -7,7 +7,7 @@ use super::create::mine;
 use super::*;
 use crate::launch::tests::OPENED;
 use crate::studio::tests::{served, Wrong};
-use crate::studio_run::tests::stand_in;
+use crate::studio_run::tests::{script_at, stand_in};
 use serde_json::{json, Value};
 
 const TAG: &str = "v0.27.0";
@@ -58,13 +58,9 @@ impl Window {
         window.ready().releases = releases;
         window.ready().online = Some(true);
         let program = install::game_binary(&window.install(TAG));
-        fs::remove_file(&program).unwrap();
         // The stand-in finds its files beside the program that starts it.
-        let script = format!(
-            "#!/bin/sh\nexec '{}' \"$@\"\n",
-            window.dir.join("kjk-stub").display()
-        );
-        script_at(&program, &script);
+        let stub = window.dir.join("kjk-stub");
+        script_at(&program, &format!("exec '{}' \"$@\"", stub.display()));
         window.choose(TAG);
         window.wait_for_cards();
         window
@@ -109,13 +105,6 @@ impl Window {
         found.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
         found.into_iter().map(|((words, _), _)| words).collect()
     }
-}
-
-/// Writes a script that can run.
-fn script_at(file: &Path, words: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(file, words).unwrap();
-    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]

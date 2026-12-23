@@ -295,10 +295,19 @@ impl Sheet {
     }
 }
 
+/// The target of a request about the profile `slug` of `game`, or about the
+/// active one when the launcher knows none.
+pub(super) fn profile_target(slug: Option<&str>, game: &str) -> Value {
+    match slug {
+        Some(slug) => json!({ "profile": slug }),
+        None => json!({ "game": game }),
+    }
+}
+
 /// What the launcher does once the sheet closes: the game that Mods opens,
 /// and the notice about mods that went to a profile which Mods did not show.
 /// `added` is the number of mods for each game's key, `shown` is the game of
-/// the Mods tab, and `profile_of` names a game's active profile.
+/// the Mods tab, and `profile_of` names the profile that got a game's mods.
 fn after_add(
     added: &[(String, usize)],
     shown: &str,
@@ -378,23 +387,20 @@ impl Ready {
             sheet.items.extend(more);
             return;
         }
-        let profile = self.service.view().active(game).map(str::to_string);
+        let profile = self.service.view().shown_in(game);
         self.mods.sheet = Some(Sheet::new(files, game, profile));
         self.inspect_current();
     }
 
-    /// The target of a request about the active profile of `game`.
-    pub(super) fn active_target(&self, game: &str) -> Value {
-        match self.service.view().active(game) {
-            Some(slug) => json!({ "profile": slug }),
-            None => json!({ "game": game }),
-        }
+    /// The target of an add to the profile of `game` that Mods shows.
+    fn shown_target(&self, game: &str) -> Value {
+        profile_target(self.service.view().shown_in(game).as_deref(), game)
     }
 
-    /// The name of the active profile of `game`.
-    fn active_name(&self, game: &str) -> String {
-        (self.service.view().game(game))
-            .and_then(|line| line.name.clone())
+    /// The name of the profile of `game` that Mods shows.
+    fn shown_name(&self, game: &str) -> String {
+        (self.service.view().shown_line(game))
+            .and_then(|line| line.name)
             .unwrap_or_else(|| adding::game_name(game).to_string())
     }
 
@@ -413,7 +419,7 @@ impl Ready {
         let Some(item) = self.mods.sheet.as_ref().and_then(Sheet::current) else {
             return;
         };
-        let (target, command) = (self.active_target(&item.game), item.command());
+        let (target, command) = (self.shown_target(&item.game), item.command());
         (self.service).apply_query(Query::DryRun, target, vec![command]);
     }
 
@@ -480,7 +486,7 @@ impl Ready {
         sheet.problem = None;
         match sheet.next_game() {
             Some(game) => {
-                let profile = self.service.view().active(&game).map(str::to_string);
+                let profile = self.service.view().shown_in(&game);
                 let profiles: Vec<String> = profile.iter().cloned().collect();
                 self.change(&profiles, Held::Add(profile));
             }
@@ -489,14 +495,14 @@ impl Ready {
     }
 
     /// Sends the add of the next game's mods, once the player agreed to
-    /// every question about it. `profile` is the active profile that these
-    /// questions were about.
+    /// every question about it. `profile` is the profile that these questions
+    /// were about.
     pub(super) fn add_next(&mut self, profile: Option<&str>) {
         let Some(game) = self.mods.sheet.as_mut().and_then(Sheet::next_game) else {
             return;
         };
-        let target = self.active_target(&game);
-        let switched = self.service.view().active(&game) != profile;
+        let target = self.shown_target(&game);
+        let switched = self.service.view().shown_in(&game).as_deref() != profile;
         self.stop_reading();
         let Some(sheet) = &mut self.mods.sheet else {
             return;
@@ -540,7 +546,7 @@ impl Ready {
             return;
         };
         let shown = self.mods_game().key();
-        let (game, words) = after_add(&sheet.added, shown, |game| self.active_name(game));
+        let (game, words) = after_add(&sheet.added, shown, |game| self.shown_name(game));
         if let Some(game) = game {
             self.show_mods_of(game);
         }
@@ -616,7 +622,7 @@ impl Ready {
                         body(ui, update_words(row.title(), restores));
                         widgets::wrapped(ui, warnings, Text::Label, theme::INK_FAINT);
                     } else {
-                        let name = quoted(&self.active_name(&item.game));
+                        let name = quoted(&self.shown_name(&item.game));
                         sheet_section(ui, &format!("Load position in {name}"));
                         let warnings = Some(warnings).filter(|words| !words.is_empty());
                         radio(ui, "place", "End of list", warnings, true, false);
@@ -751,7 +757,7 @@ impl Ready {
         let title = format!(
             "Drop {} to add to {}",
             count(hovered, "file"),
-            quoted(&self.active_name(self.mods_game().key()))
+            quoted(&self.shown_name(self.mods_game().key()))
         );
         let files = match hovered {
             1 => "the file".to_string(),

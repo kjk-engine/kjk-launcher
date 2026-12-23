@@ -69,6 +69,10 @@ changes an AI or the command line makes, so the window shows them at once.
   says who and how many changes, such as "Claude Code made 3 changes while
   the launcher was closed." The launcher remembers the newest change it
   showed for each profile in `launcher.json`.
+- kjk Studio can open Mods with a profile that is not the active one. A line
+  under the header then names both profiles. Your changes go to the profile that
+  you see, and Play still starts the active one. `Make it active` switches to the
+  profile that you see, and `Show the active one` goes back.
 - When the service stops, the launcher starts it again, up to 3 times within
   a minute. After that, Mods offers "Restart mod service" and "Copy report".
 - No release of kjk has the mod service yet. With such a version, Mods says
@@ -291,6 +295,26 @@ You can also force Couch Mode on any computer with `kjk-launcher --couch`
 Controller and Couch Mode → Always on**), or force a regular desktop window
 with `kjk-launcher --desktop`.
 
+## Start options
+
+One launcher runs at a time. When you start the launcher again, the window that
+is open comes to the front, and the second launcher ends. kjk Studio uses the
+option `--mods` to open the launcher.
+
+| Command | What it does |
+|---|---|
+| `kjk-launcher --mods` | Opens the Mods tab. |
+| `kjk-launcher --mods --game tsl --profile dark-side` | Opens the Mods tab with the profile `dark-side` of KOTOR II. The game is `k1` or `tsl`. You can leave out `--game` or `--profile`. The profile does not become the active one. |
+| `kjk-launcher --couch`, `kjk-launcher --desktop` | Starts in Couch Mode or in a regular window (see above). |
+| `kjk-launcher --play` | Starts kjk at once, for Steam's launch options (see Steam play time). |
+| `kjk-launcher -- <args>` | Passes `<args>` to kjk when you press Play. |
+
+- When the profile does not exist, Mods shows the active one.
+- A second window opens when the first launcher does not answer within 2
+  seconds, or when another user of the computer runs it.
+- A launcher that Steam starts always opens its own window, because Steam counts
+  the time of that launcher.
+
 ## Where things are
 
 Everything is in one folder, the kjk folder. It is `%APPDATA%\kjk` on
@@ -305,6 +329,8 @@ Windows, `~/Library/Application Support/kjk` on macOS and
 | kjk Studio | `studio\` in the folder of its version, such as `versions\0.27.0\studio\` |
 | Your mods and projects | `studio\projects\` |
 | The launcher's settings, release lists and downloads | `launcher\` |
+| Where the launcher and the selected kjk Studio are, for kjk and kjk Studio | `launcher.json`. The launcher writes it when one of the two paths changed. |
+| How a second start reaches the launcher that runs | `launcher\running.json`. It is there only while the launcher runs. |
 | The launcher's log | `launcher\logs\launcher.log`, and the one before it in `launcher.old.log` |
 | The kjk command for AI tools | `bin\kjk.exe` on Windows, with `bin\kjk.target` beside it, and `bin/kjk` elsewhere |
 
@@ -329,8 +355,7 @@ cargo build --release
 
 The build makes `kjk-launcher` (the window) and `kjk-launcher-cli` (the same
 actions for scripts and tests). `kjk-launcher-cli status` shows the
-installed versions and whether an update is offered. `kjk-launcher -- <args>`
-passes `<args>` to kjk when you press Play.
+installed versions and whether an update is offered.
 
 ## Testing without touching your own install
 

@@ -603,7 +603,8 @@ impl Ready {
             "Steam can also count the time you play kjk under KOTOR or KOTOR II. Open that game's Properties in Steam and paste this line into Launch options.",
         );
         let line = self.looked.steam_line.get((), |()| {
-            crate::args::steam_line(&std::env::current_exe().unwrap_or_default())
+            let launcher = crate::this_launcher::path().or_else(|| std::env::current_exe().ok());
+            crate::args::steam_line(&launcher.unwrap_or_default())
         });
         let mut copy = false;
         widgets::row(

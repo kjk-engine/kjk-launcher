@@ -27,8 +27,7 @@ pub(super) enum Held {
     /// The commands that delete a profile, and the notice that offers Undo
     /// afterwards.
     DeleteProfile(Vec<Value>, String),
-    /// The next mods of the add sheet, for this active profile of their
-    /// game.
+    /// The next mods of the add sheet, for this profile of their game.
     Add(Option<String>),
     /// A mod for an active profile that Mods does not show.
     AddElsewhere {
@@ -120,7 +119,7 @@ impl Ready {
                     self.notice = Some(Notice::Warn(SWITCHED.into()));
                     return;
                 }
-                let target = self.active_target(&to.game);
+                let target = add_sheet::profile_target(profile.as_deref(), &to.game);
                 self.service.apply_query(Query::Add, target, vec![command]);
                 self.mods.added_elsewhere = Some(to);
             }

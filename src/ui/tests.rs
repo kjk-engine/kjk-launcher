@@ -50,6 +50,12 @@ impl Window {
 
     /// The launcher on the Mods tab, with `change` made to its settings.
     fn open(name: &str, mode: &str, change: impl FnOnce(&mut Config)) -> Window {
+        Window::start(name, mode, Start::default(), change)
+    }
+
+    /// As `open`, for a launcher that was started with `start`. It opens the
+    /// Mods tab by itself when `start` asks for it.
+    fn start(name: &str, mode: &str, start: Start, change: impl FnOnce(&mut Config)) -> Window {
         let id = std::process::id();
         let dir = std::env::temp_dir().join(format!("kjk-launcher-ui-{name}-{id}"));
         let _ = fs::remove_dir_all(&dir);
@@ -71,8 +77,9 @@ impl Window {
             .with_size(theme::WINDOW)
             .build_eframe(|cc| {
                 let opened = Ok((paths, config, None));
-                let mut app = App::open(&cc.egui_ctx, opened, Vec::new(), None, None);
-                if let App::Ready(ready) = &mut app {
+                let on_mods = start.mods.is_none();
+                let mut app = App::open(&cc.egui_ctx, opened, start, None);
+                if let (App::Ready(ready), true) = (&mut app, on_mods) {
                     ready.tab = Tab::Mods;
                 }
                 app
@@ -343,6 +350,7 @@ mod create_help;
 mod create_studio;
 mod games;
 mod gamescope;
+mod later_start;
 mod leaving;
 mod library;
 mod list;

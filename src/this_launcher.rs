@@ -8,7 +8,13 @@
 //!   not move yet, from a hidden read-only folder with a random name (App
 //!   Translocation). The app's own folder is the path that works later.
 
+use crate::config::write_atomic;
+use serde_json::{json, Map, Value};
+use std::fs;
 use std::path::{Path, PathBuf};
+
+/// The file in kjk's folder that names this launcher.
+const FILE: &str = "launcher.json";
 
 /// The full path of this launcher, or `None` when the launcher cannot tell
 /// which path works later.
@@ -23,6 +29,46 @@ pub fn path() -> Option<PathBuf> {
     }
     let (shown, from) = mounted(&exe)?;
     original(&exe, &shown, &from).filter(|path| path.is_file())
+}
+
+/// Writes into kjk's folder `kjk` where this launcher is, and the program of
+/// the selected kjk Studio when there is one. kjk Studio and kjk find both by
+/// this file. It stays as it is when it says so already.
+///
+/// The launcher's own settings `settings` have the same name. They are in the
+/// folder `kjk` itself when `KJK_LAUNCHER_HOME` names that folder, and then
+/// nothing is written.
+pub fn note(kjk: &Path, settings: &Path, studio: Option<&Path>) -> Result<(), String> {
+    match path() {
+        Some(launcher) => note_as(&launcher, kjk, settings, studio),
+        None => Ok(()),
+    }
+}
+
+fn note_as(
+    launcher: &Path,
+    kjk: &Path,
+    settings: &Path,
+    studio: Option<&Path>,
+) -> Result<(), String> {
+    let file = kjk.join(FILE);
+    if file == settings {
+        return Ok(());
+    }
+    let known: Option<Map<String, Value>> =
+        (fs::read(&file).ok()).and_then(|text| serde_json::from_slice(&text).ok());
+    let mut words = known.clone().unwrap_or_default();
+    words.insert("path".into(), json!(launcher));
+    match studio {
+        Some(studio) => words.insert("studio".into(), json!(studio)),
+        None => words.remove("studio"),
+    };
+    if known.as_ref() == Some(&words) {
+        return Ok(());
+    }
+    fs::create_dir_all(kjk).map_err(|e| format!("{}: {e}", kjk.display()))?;
+    let text = serde_json::to_vec_pretty(&words).map_err(|e| e.to_string())?;
+    write_atomic(&file, &text)
 }
 
 /// The file of the AppImage that runs as `exe`. Its start program names the
@@ -125,5 +171,40 @@ mod tests {
     #[test]
     fn this_program_is_named_by_its_own_file() {
         assert_eq!(path(), std::env::current_exe().ok());
+    }
+
+    #[test]
+    fn the_file_names_the_launcher_and_changes_only_with_it() {
+        let kjk = std::env::temp_dir().join(format!("kjk-note-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&kjk);
+        let (file, settings) = (kjk.join(FILE), kjk.join("launcher").join(FILE));
+        let (one, two) = (Path::new("/a/kjk-launcher"), Path::new("/b/kjk-launcher"));
+        let studio = Path::new("/k/kjk-studio");
+        let said = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+        for (launcher, studio, wanted) in [
+            (one, None, json!({ "path": one })),
+            (two, None, json!({ "path": two })),
+            (two, Some(studio), json!({ "path": two, "studio": studio })),
+            (two, None, json!({ "path": two })),
+        ] {
+            note_as(launcher, &kjk, &settings, studio).unwrap();
+            assert_eq!(said(), wanted);
+            // The same words write nothing.
+            let old = fs::File::options().write(true).open(&file).unwrap();
+            old.set_modified(std::time::UNIX_EPOCH).unwrap();
+            note_as(launcher, &kjk, &settings, studio).unwrap();
+            let modified = fs::metadata(&file).unwrap().modified().unwrap();
+            assert_eq!(modified, std::time::UNIX_EPOCH);
+        }
+        // A newer kjk can keep more in the file.
+        fs::write(&file, r#"{"path":"/old","more":1}"#).unwrap();
+        note_as(one, &kjk, &settings, None).unwrap();
+        assert_eq!(said(), json!({ "path": one, "more": 1 }));
+        // A damaged file is written again, and settings are left alone.
+        fs::write(&file, "{").unwrap();
+        note_as(one, &kjk, &file, None).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+        note_as(one, &kjk, &settings, None).unwrap();
+        assert_eq!(said(), json!({ "path": one }));
     }
 }

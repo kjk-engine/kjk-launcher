@@ -102,6 +102,21 @@ impl StudioView {
     }
 }
 
+impl StudioView {
+    /// Whether the launcher looked for the kjk Studio of the selected version.
+    pub(super) fn known(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// The program of the selected version's kjk Studio.
+    pub(super) fn program(&self) -> Option<&Path> {
+        match &self.state {
+            Some(State::Installed(found)) => Some(&found.program),
+            _ => None,
+        }
+    }
+}
+
 impl Ready {
     /// Runs on every frame. Looks for the kjk Studio of the selected version,
     /// and takes the news of the one that started.

@@ -31,6 +31,7 @@ pub mod own;
 pub mod pad;
 pub mod pictures;
 pub mod run;
+pub mod running;
 pub mod selfupdate;
 pub mod service;
 pub mod shim;

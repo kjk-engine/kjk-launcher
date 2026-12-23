@@ -73,6 +73,9 @@ pub struct View {
     /// it drew last without a copy of its mods, and can tell by the pointer
     /// whether the list is still the same.
     pub listing: Option<Arc<Listing>>,
+    /// The game and the slug of a profile that the Mods tab shows in place of
+    /// the active one.
+    pub opened: Option<(String, String)>,
     /// Whether kjk refused the list that the Mods tab asked for last.
     pub list_refused: bool,
     /// The revision that the mod list shows. The launcher sends it with
@@ -166,6 +169,27 @@ impl View {
     /// The slug of the active profile of `game`.
     pub fn active(&self, game: &str) -> Option<&str> {
         self.game(game)?.active.as_deref()
+    }
+
+    /// The line of `game` with the profile that Mods shows: the one that the
+    /// player opened, or else the active one.
+    pub fn shown_line(&self, game: &str) -> Option<GameLine> {
+        let line = self.game(game);
+        let Some((_, slug)) = self.opened.as_ref().filter(|(of, _)| of == game) else {
+            return line.cloned();
+        };
+        Some(GameLine {
+            game: game.to_string(),
+            active: Some(slug.clone()),
+            name: self.profile_name(slug).map(str::to_string),
+            // The list says it.
+            health: None,
+        })
+    }
+
+    /// The slug of the profile of `game` that Mods shows.
+    pub fn shown_in(&self, game: &str) -> Option<String> {
+        self.shown_line(game)?.active
     }
 
     /// Whether the history has the newest revision. While it does not, an

@@ -258,7 +258,7 @@ fn listing(name: &str, mode: &str) -> (Target, Client) {
     let target = stub(name, mode, "0.27.0");
     let mut client = client();
     client.want(Some(target.clone()));
-    client.show_game(Some("k1"));
+    client.show("k1", None);
     wait_until(&mut client, "the list", |c| c.view().listing.is_some());
     (target, client)
 }
@@ -321,7 +321,7 @@ fn the_list_of_the_game_that_mods_shows_loads_with_every_refresh() {
 fn a_profile_that_kjk_cannot_read_has_no_list_and_a_name_that_says_so() {
     let mut client = client();
     client.want(Some(stub("damaged", "damaged", "0.27.0")));
-    client.show_game(Some("k1"));
+    client.show("k1", None);
     wait_until(&mut client, "the refusal", |c| {
         loaded(c) && c.view().list_refused
     });
@@ -329,7 +329,7 @@ fn a_profile_that_kjk_cannot_read_has_no_list_and_a_name_that_says_so() {
     let line = view.game("k1").unwrap();
     assert_eq!(line.profile_words(), "Damaged profile");
     assert!(client.take_errors().is_empty(), "Mods says it by itself");
-    client.show_game(Some("tsl"));
+    client.show("tsl", None);
     assert!(!client.view().list_refused, "the other list is on its way");
     wait_until(&mut client, "the other list", |c| {
         c.view().listing.is_some()
@@ -340,30 +340,34 @@ fn a_profile_that_kjk_cannot_read_has_no_list_and_a_name_that_says_so() {
 }
 
 #[test]
-fn an_answer_about_the_game_that_mods_showed_before_is_left_out() {
-    // In the first mode the service lists the mods of KOTOR, and in the
-    // second one it refuses that list.
-    for mode in ["ok", "damaged"] {
-        let target = stub(&format!("switch-{mode}"), mode, "0.27.0");
+fn an_answer_about_what_mods_showed_before_is_left_out() {
+    // In the first mode the service lists the mods of KOTOR's active profile,
+    // and in the second one it refuses that list.
+    let to = [
+        ("tsl", None, "default-tsl"),
+        ("k1", Some("default-k1"), "default-k1"),
+    ];
+    for (mode, (game, opened, shows)) in to.map(|to| [("ok", to), ("damaged", to)]).concat() {
+        let case = format!("{mode}-{shows}");
+        let target = stub(&format!("switch-{case}"), mode, "0.27.0");
         let mut client = client();
         client.want(Some(target.clone()));
-        client.show_game(Some("k1"));
+        client.show("k1", None);
         wait_until(&mut client, "the first refresh", settled);
         let list = r#""game":"k1","id""#;
         let before = sent(&target, list);
         client.refresh();
-        client.show_game(Some("tsl"));
-        wait_until(&mut client, "the list of KOTOR II", |c| {
-            let game = c
-                .view()
-                .listing
-                .as_ref()
-                .map(|listing| listing.game.as_str());
-            assert!(matches!(game, None | Some("tsl")), "{mode}: {game:?}");
-            assert!(!c.view().list_refused, "{mode}");
-            game.is_some() && settled(c)
+        client.show(game, opened);
+        assert_eq!(client.view().shown_in(game).as_deref(), Some(shows));
+        wait_until(&mut client, shows, |c| {
+            let listing = c.view().listing.as_ref();
+            let profile = listing.map(|listing| listing.profile.as_str());
+            let right = profile.is_none_or(|profile| profile == shows);
+            assert!(right, "{case}: {profile:?}");
+            assert!(!c.view().list_refused, "{case}");
+            profile.is_some() && settled(c)
         });
-        assert_eq!(sent(&target, list), before + 1, "{mode}");
+        assert_eq!(sent(&target, list), before + 1, "{case}");
     }
 }
 
@@ -427,7 +431,7 @@ fn an_edit_that_waits_keeps_its_profile_when_the_player_switches_the_game() {
     let (target, mut client) = listing("edit-switch", "ok");
     turn_off(&mut client, "bigger-blasters");
     turn_off(&mut client, "k1cp");
-    client.show_game(Some("tsl"));
+    client.show("tsl", None);
     wait_until(&mut client, "both edits", settled);
     let applies = sent(&target, r#""op":"apply""#);
     let right = sent(&target, r#""op":"apply","profile":"restored""#);
@@ -500,7 +504,7 @@ fn a_rev_conflict_of_an_add_or_an_import_reloads_and_the_same_button_works_again
 #[test]
 fn the_list_loads_again_after_a_refused_edit_and_refused_queries() {
     let (_, mut client) = listing("refused-both", "gone");
-    client.show_game(Some("tsl"));
+    client.show("tsl", None);
     wait_until(&mut client, "the list of KOTOR II", |c| {
         settled(c) && c.view().listing.is_some()
     });
@@ -678,7 +682,7 @@ fn a_steam_workshop_item_keeps_its_title_while_mods_shows_kotor() {
     client.want(Some(stub("item-titles", "ok", "0.27.0")));
     let tslrcm = "\"The Sith Lords Restored Content Mod (TSLRCM)\"";
     for (game, title) in [("k1", "485537937"), ("tsl", tslrcm), ("k1", tslrcm)] {
-        client.show_game(Some(game));
+        client.show(game, None);
         wait_until(&mut client, game, |c| {
             settled(c) && c.view().listing.is_some()
         });

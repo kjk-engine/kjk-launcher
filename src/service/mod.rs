@@ -335,6 +335,23 @@ pub struct PartSwitch {
     pub resumes: usize,
 }
 
+/// What the Mods tab lists: the profile `profile` of a game, or its active one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ListOf {
+    game: String,
+    profile: Option<String>,
+}
+
+impl ListOf {
+    /// The target of a request about it.
+    fn target(&self) -> Value {
+        match &self.profile {
+            Some(slug) => json!({ "profile": slug }),
+            None => json!({ "game": self.game }),
+        }
+    }
+}
+
 /// A request that makes a revision, while it waits for the requests before
 /// it. It goes with the revision that the answer to the last one named.
 struct Waiting {
@@ -401,10 +418,10 @@ pub struct Client {
     /// Whether the service refused an edit with `REV_CONFLICT` since the
     /// window last asked.
     conflict: bool,
-    /// The game whose active profile the Mods tab lists, `k1` or `tsl`.
-    list_game: Option<String>,
-    /// The game that the newest request for a list was about.
-    list_asked: Option<String>,
+    /// What the Mods tab lists.
+    list_of: Option<ListOf>,
+    /// What the newest request for a list was about.
+    list_asked: Option<ListOf>,
     /// The edits and the other requests that make a revision, while they
     /// wait to be sent. Each one goes when the service has answered the one
     /// before it, with the revision that answer named.
@@ -456,7 +473,7 @@ impl Client {
             changes: Vec::new(),
             errors: Vec::new(),
             conflict: false,
-            list_game: None,
+            list_of: None,
             list_asked: None,
             outbox: VecDeque::new(),
             sending: false,
@@ -810,7 +827,7 @@ impl Client {
                 Ask::List => {
                     // The answer about the game that Mods showed before says
                     // nothing about the game that it shows now.
-                    if self.list_asked == self.list_game {
+                    if self.list_asked == self.list_of {
                         self.view.listing = None;
                         self.view.list_refused = true;
                     }
@@ -1067,7 +1084,8 @@ impl Client {
             check::Next::Wait(wait) => Some(wait),
             check::Next::Ask => {
                 self.checks.asked(profile, rev);
-                let request = json!({ "op": "check", "game": listing.game });
+                let mut request = self.list_target();
+                request["op"] = json!("check");
                 self.query(Query::Check, request);
                 None
             }
@@ -1116,10 +1134,12 @@ impl Client {
             (Ask::Access, json!({ "op": "access" })),
             (Ask::Library, json!({ "op": "library" })),
         ];
-        if let Some(game) = &self.list_game {
-            asks.push((Ask::List, json!({ "op": "list", "game": game })));
+        if self.list_of.is_some() {
+            let mut request = self.list_target();
+            request["op"] = json!("list");
+            asks.push((Ask::List, request));
         }
-        self.list_asked = self.list_game.clone();
+        self.list_asked = self.list_of.clone();
         asks.extend([
             (Ask::History, json!({ "op": "history", "count": HISTORY })),
             (Ask::Pending, json!({ "op": "pending" })),
@@ -1130,28 +1150,45 @@ impl Client {
         }
     }
 
-    /// Lists the mods of the active profile of `game` (`k1` or `tsl`) from
-    /// now on, or of no game.
-    pub fn show_game(&mut self, game: Option<&str>) {
-        if self.list_game.as_deref() == game {
+    /// Whether a refresh waits for answers.
+    pub fn refreshing(&self) -> bool {
+        self.refreshing > 0
+    }
+
+    /// Lists the mods of `profile` from now on, or those of the active profile
+    /// of `game` (`k1` or `tsl`) when it is `None`. Showing a profile does not
+    /// make it the active one.
+    pub fn show(&mut self, game: &str, profile: Option<&str>) {
+        let of = ListOf {
+            game: game.to_string(),
+            profile: profile.map(str::to_string),
+        };
+        if self.list_of.as_ref() == Some(&of) {
             return;
         }
-        self.list_game = game.map(str::to_string);
-        self.view.listing = None;
-        self.view.list_refused = false;
-        self.view.shown = 0;
+        self.view.opened = of.profile.clone().map(|slug| (of.game.clone(), slug));
+        self.list_of = Some(of);
+        // The profile that the player opened can become the active one. The
+        // list on screen stays then.
+        let shown = self.view.shown_in(game);
+        let same = |listing: &Arc<Listing>| Some(&listing.profile) == shown.as_ref();
+        if !self.view.listing.as_ref().is_some_and(same) {
+            self.view.listing = None;
+            self.view.list_refused = false;
+            self.view.shown = 0;
+        }
         self.refresh();
     }
 
-    /// A new list from the service. A list of another game than the one
-    /// that Mods shows now was asked for before the player switched the
-    /// game, so it is left out. While the player's edits are out, the list
+    /// A new list from the service. A list of another game or profile than
+    /// the one that Mods shows now was asked for before the player switched,
+    /// so it is left out. While the player's edits are out, the list
     /// stays as the window shows it, and the refresh after the last answer
     /// brings the service's list. A list older than the one shown is a
     /// refresh that started before an edit, and it is left out too.
     fn listed(&mut self, mut listing: Listing) {
         self.view.items.learn(&listing);
-        if self.editing() || self.list_game.as_deref() != Some(listing.game.as_str()) {
+        if self.editing() || self.list_asked != self.list_of {
             return;
         }
         let same_profile =
@@ -1265,15 +1302,19 @@ impl Client {
         }
     }
 
-    /// The profile an edit changes: the one the list shows, or else the
-    /// active profile of the game that Mods shows. The service needs one of
-    /// them when both games have an active profile.
+    /// The profile an edit changes: the one the list shows, or else the one
+    /// that Mods waits for. The service needs one when both games have an
+    /// active profile.
     fn edit_target(&self) -> Value {
-        match (&self.view.listing, &self.list_game) {
-            (Some(listing), _) => json!({ "profile": listing.profile }),
-            (None, Some(game)) => json!({ "game": game }),
-            (None, None) => json!({}),
+        match &self.view.listing {
+            Some(listing) => json!({ "profile": listing.profile }),
+            None => self.list_target(),
         }
+    }
+
+    /// The target of a request about what the Mods tab lists.
+    fn list_target(&self) -> Value {
+        (self.list_of.as_ref()).map_or_else(|| json!({}), ListOf::target)
     }
 
     /// The service applied an edit: the list shows its revision now, and

@@ -116,16 +116,27 @@ fn size(file: &Path) -> u64 {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use crate::studio::tests::{studio_in, version_in};
+    use crate::studio::tests::{packed_program, version_in};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    /// Makes the program `file`, which runs the shell lines `lines`. It is a
+    /// link to `tests/stub_script.sh`.
+    pub(crate) fn script_at(file: &Path, lines: &str) {
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stub_script.sh");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut beside = file.as_os_str().to_owned();
+        beside.push(".lines");
+        fs::write(beside, lines).unwrap();
+        let _ = fs::remove_file(file);
+        std::os::unix::fs::symlink(shared, file).unwrap();
+    }
 
     /// A stand-in for kjk Studio in `dir`. It writes its arguments and its
     /// variables into the file `starts` there, and then runs the line `then`.
     pub(crate) fn stand_in(dir: &Path, then: &str) -> PathBuf {
         let starts = dir.join("starts");
-        let words = [
-            "#!/bin/sh".to_string(),
+        let lines = [
             format!("exec 3>> '{}'", starts.display()),
             "echo \"open $# $1\" >&3".to_string(),
             "echo \"in $PWD\" >&3".to_string(),
@@ -133,7 +144,9 @@ pub(crate) mod tests {
             "exec 3>&-".to_string(),
             then.to_string(),
         ];
-        studio_in(dir, &words.join("\n"))
+        let program = dir.join(packed_program());
+        script_at(&program, &lines.join("\n"));
+        program
     }
 
     fn scratch(name: &str) -> (Paths, Installed) {

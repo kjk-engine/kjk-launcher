@@ -4,7 +4,8 @@
 //! launcher (see `shot.rs`), so a script can pick the tab and the folders.
 //!
 //! `KJK_LAUNCHER_STEPS=<file>` names the script and `KJK_LAUNCHER_PICTURES`
-//! names the folder for the pictures. Run it with:
+//! names the folder for the pictures. `KJK_LAUNCHER_START` has the options
+//! that the launcher starts with, such as `--mods --game tsl`. Run it with:
 //!
 //! `cargo test --lib -- --ignored --exact ui::offscreen::plays_a_script`
 //!
@@ -32,6 +33,8 @@
 //! - `sh <command>` runs a shell command and waits for it to end.
 //! - `reopen <command>` closes the launcher, runs a shell command, and opens
 //!   the launcher again.
+//! - `start <options>` starts the launcher once more with these options, while
+//!   the first one runs. It fails when the first one does not take them.
 //! - `tree` prints every label in the window.
 //!
 //! A script must not click a button that opens the system's file dialog,
@@ -207,15 +210,33 @@ pub(super) fn draw_every_script(ctx: &egui::Context) {
     ));
 }
 
-/// Opens the launcher, and lets it run until the mod service answered.
+/// What the launcher does with the options in `words`.
+fn start_with(words: &str) -> Start {
+    let words: Vec<String> = words.split_whitespace().map(String::from).collect();
+    crate::args::parse(&words).start
+}
+
+/// Opens the launcher, and lets it run until the mod service answered. Later
+/// starts find it.
 fn open() -> Harness<'static, App> {
+    let start = start_with(&std::env::var("KJK_LAUNCHER_START").unwrap_or_default());
+    let opened = config::open_noting();
+    let root = opened.as_ref().map(|(paths, ..)| paths.root.clone());
+    let begun = running::begin(&root.expect("the launcher's folder"), &start, false);
+    let Begin::Open(this) = begun else {
+        panic!("another launcher took the options");
+    };
     let mut harness = Harness::builder()
         .with_size(shot::window_size().unwrap_or(theme::WINDOW))
         .with_pixels_per_point(2.0)
         .wgpu()
         .build_eframe(|cc| {
             draw_every_script(&cc.egui_ctx);
-            App::new(&cc.egui_ctx, Vec::new(), None, None)
+            let mut app = App::open(&cc.egui_ctx, opened, start, None);
+            if let App::Ready(ready) = &mut app {
+                ready.listen(&cc.egui_ctx, this);
+            }
+            app
         });
     run_for(&mut harness, Duration::from_secs(3));
     harness
@@ -296,6 +317,16 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
             run_shell(rest);
             *harness = open();
             return;
+        }
+        "start" => {
+            let App::Ready(ready) = harness.state() else {
+                panic!("the launcher did not open");
+            };
+            let (root, start) = (ready.paths.root.clone(), start_with(rest));
+            let later = std::thread::spawn(move || running::begin(&root, &start, true));
+            wait_until(harness, |_| later.is_finished());
+            let begun = later.join().expect("the later start ends");
+            assert!(matches!(begun, Begin::HandedOver), "{line}");
         }
         "tree" => {
             for (label, at, clicks) in labels(harness) {

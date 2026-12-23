@@ -3,8 +3,9 @@
 
 use kjk_launcher::args::{self, Mode};
 
-/// `kjk-launcher [--couch|--desktop] [-- args]` opens the window, and the
-/// args after `--` (or non-launcher args) go to kjk when it starts.
+/// `kjk-launcher [--couch|--desktop] [--mods ...] [-- args]` opens the window,
+/// and the args after `--` (or non-launcher args) go to kjk when it starts.
+/// A launcher that runs already gets the request in place of a new window.
 /// `kjk-launcher --play ...` starts kjk at once for Steam's launch options,
 /// and opens the window only when the player is needed.
 fn main() -> eframe::Result {
@@ -17,7 +18,7 @@ fn main() -> eframe::Result {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = args::parse(&raw_args);
     match parsed.mode {
-        Mode::Window { pass } => kjk_launcher::ui::run(pass, None, parsed.couch),
+        Mode::Window => kjk_launcher::ui::run(parsed.start, None),
         Mode::Play => match kjk_launcher::launch::from_steam() {
             Ok(code) => {
                 if code != 0 {
@@ -25,7 +26,7 @@ fn main() -> eframe::Result {
                 }
                 Ok(())
             }
-            Err(reason) => kjk_launcher::ui::run(Vec::new(), Some(reason), parsed.couch),
+            Err(reason) => kjk_launcher::ui::run(parsed.start, Some(reason)),
         },
     }
 }

@@ -281,7 +281,7 @@ pub(crate) mod tests {
     }
 
     /// Where the package has the program of kjk Studio.
-    fn packed_program() -> &'static str {
+    pub(crate) fn packed_program() -> &'static str {
         if cfg!(windows) {
             "kjk-studio.exe"
         } else if cfg!(target_os = "macos") {

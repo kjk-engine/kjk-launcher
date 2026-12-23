@@ -24,8 +24,15 @@ impl Ready {
         }
         let target = self.service_target();
         self.service.want(target);
-        self.service.show_game(Some(self.mods_game().key()));
-        self.service.poll();
+        self.keep_opened_profile();
+        let game = self.mods_game();
+        let opened = (self.mods.opened.as_ref()).filter(|(of, _)| *of == game);
+        (self.service).show(game.key(), opened.map(|(_, slug)| slug.as_str()));
+        // egui can draw a frame three times, until each control is in its
+        // place. Nothing new shows between two of these drawings.
+        if ctx.current_pass_index() == 0 {
+            self.service.poll();
+        }
         self.point_shim();
         if let Some(wait) = self.service.check_shown(std::time::Instant::now()) {
             ctx.request_repaint_after(wait);
@@ -106,6 +113,9 @@ impl Ready {
     /// or hides, so that none stays behind. Does not wait for them.
     pub(super) fn leave(&mut self) {
         self.leaving = true;
+        if let Some(running) = &self.running {
+            running.end();
+        }
         self.stop_helpers();
     }
 
@@ -238,9 +248,10 @@ impl Ready {
         }
     }
 
-    /// Opens Mods with the mods of `game`, and remembers the game.
+    /// Opens Mods with the active profile of `game`, and remembers the game.
     pub(super) fn show_mods_of(&mut self, game: Game) {
         self.open_tab(Tab::Mods);
+        self.mods.opened = None;
         self.config.mods_game = Some(game.key().to_string());
         self.save();
     }

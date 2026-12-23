@@ -66,6 +66,11 @@ pub(super) struct ModsView {
     /// The row whose menu the player asked for with X on a controller, in
     /// this frame.
     pub(super) menu_of: Option<egui::Id>,
+    /// The profile that Mods shows in place of the active one of its game.
+    pub(super) opened: Option<(Game, String)>,
+    /// The profile that a start of the launcher asked for, until the service
+    /// lists it, and whether the service was asked again.
+    pub(super) asked: Option<(ShowMods, bool)>,
     /// The open profile dialog.
     pub(super) dialog: Option<super::mods::NameDialog>,
     /// A change to a locked profile, while the launcher asks the player.
@@ -339,7 +344,8 @@ impl Ready {
             // A service that starts again loads the same profile, whose
             // dialogs then stay open.
             let gone = mods.seen.as_ref().is_some_and(|seen| {
-                seen.game != game || (view.loaded && view.active(game) != Some(&seen.profile))
+                let shown = view.shown_in(game);
+                seen.game != game || (view.loaded && shown.as_ref() != Some(&seen.profile))
             });
             if gone {
                 mods.seen = None;
@@ -407,6 +413,9 @@ impl Ready {
     pub(super) fn mods_view(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         self.mods_header(ui);
+        // The controls below keep their ids, and the focus, when the line comes
+        // or goes.
+        ui.scope(|ui| self.opened_line(ui));
         let Some(listing) = self.service.view().listing.clone() else {
             self.mods_without_list(ui);
             return;
@@ -569,13 +578,18 @@ impl Ready {
     fn mods_without_list(&mut self, ui: &mut egui::Ui) {
         let game = self.mods_game();
         let view = self.service.view();
-        let words = if view.active(game.key()).is_some() && view.list_refused {
+        let shown = view.shown_in(game.key()).is_some();
+        let words = if shown && view.list_refused {
+            let what = if view.opened.is_some() {
+                "this profile".to_string()
+            } else {
+                format!("the active profile of {}", game.name())
+            };
             format!(
-                "kjk cannot read the active profile of {}, because its file is damaged. Choose \
-                 another profile or make a new one in the menu above.",
-                game.name()
+                "kjk cannot read {what}, because its file is damaged. Choose another profile or \
+                 make a new one in the menu above."
             )
-        } else if view.active(game.key()).is_some() {
+        } else if shown {
             "Loading the mod list…".to_string()
         } else if view.profiles_of(game.key()).next().is_some() {
             format!(
