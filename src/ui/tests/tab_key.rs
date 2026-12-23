@@ -83,12 +83,20 @@ fn the_tab_key_reads_the_rows_of_the_older_pages_from_the_left() {
     ];
     for (page, open, rows) in pages {
         open(window.ready());
+        // The launcher draws the new page before the test looks at it. Some
+        // controls appear only after kjk has answered.
         run_for(&mut window.harness, QUIET);
+        window.wait_until(page, |window| {
+            let shown = window.placed(|_| true);
+            (rows.iter().copied().flatten())
+                .all(|name| shown.iter().any(|((label, _), _)| label == name))
+        });
         // A page at rest draws each frame only once.
-        let passes = window.harness.ctx.cumulative_pass_nr();
-        window.settle();
-        let passes = window.harness.ctx.cumulative_pass_nr() - passes;
-        assert_eq!(passes, 4, "{page}");
+        window.wait_until(&format!("the rest of {page}"), |window| {
+            let passes = window.harness.ctx.cumulative_pass_nr();
+            window.settle();
+            window.harness.ctx.cumulative_pass_nr() - passes == 4
+        });
         // The first control again, because Tab can start inside a row.
         let mut reached = by_tab(&mut window);
         reached.push(reached[0].clone());
