@@ -62,6 +62,7 @@
 # After a test makes the file $STUB_SERVE_LOG.new_folder, the full check of
 # KOTOR's profile is missing until the next `check`, as it is after the
 # player chose another game folder.
+# An add waits as long as the file $STUB_SERVE_LOG.hold is there.
 # When its input ends, it writes "stopped" into the log and exits.
 if [ "$1" != "mod" ] || [ "$2" != "serve" ]; then
   exit 2
@@ -395,6 +396,7 @@ while IFS= read -r line; do
   id=${rest%%[!0-9]*}
   rest=${line#*\"op\":\"}
   op=${rest%%\"*}
+  case "$line" in *'"cmd":"add"'*) while [ -e "$log.hold" ]; do sleep 0.02; done ;; esac
   # The profile that the change is for. A batch names it at its start.
   case "$line" in *'"profile":"'*) target=$(field "$line" profile) ;; esac
   case "$mode:$op" in
@@ -473,7 +475,7 @@ while IFS= read -r line; do
           fi ;;
       esac ;;
     *:library)
-      reply "$id" "[{\"id\":\"k1cp\",\"version\":\"1.10.0\",\"layer_kind\":\"tsl_patch\",\"game\":\"k1\",\"files\":214,\"bytes\":52428800,\"added\":1,\"used_by\":[\"restored\"],\"untrusted_metadata\":$(theirs '"name":"K1 Community Patch","source":"k1cp-1.10.0.zip","options":[{"name":"Full install","description":"Every fix"},{"name":"Minimal","description":"Bug fixes only"}]')},{\"id\":\"robes\",\"version\":\"2\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":2,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Robes","source":"robes.zip"')}]" ;;
+      reply "$id" "[{\"id\":\"k1cp\",\"version\":\"1.10.0\",\"layer_kind\":\"tsl_patch\",\"game\":\"k1\",\"files\":214,\"bytes\":52428800,\"added\":1,\"used_by\":[\"restored\"],\"untrusted_metadata\":$(theirs '"name":"K1 Community Patch","source":"k1cp-1.10.0.zip","options":[{"name":"Full install","description":"Every fix"},{"name":"Minimal","description":"Bug fixes only"}]')},{\"id\":\"robes\",\"version\":\"2\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":2,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Robes","source":"robes.zip"')},{\"id\":\"old-robes\",\"version\":\"1\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":3,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Old Robes","source":"old-robes.zip"')}]" ;;
     live:pending|plan_ja:pending)
       reply "$id" "[$(plan waiting)]" ;;
     *:pending)

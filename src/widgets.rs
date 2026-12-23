@@ -134,6 +134,11 @@ pub fn compact_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     compact(ui, outlined(label, Text::Label))
 }
 
+/// How wide `compact_button` with these words is.
+pub fn compact_width(ui: &egui::Ui, label: &str) -> f32 {
+    width(ui, label, Text::Label) + 2.0 * theme::SPACE_3
+}
+
 /// Adds `button` as a compact one, whose words stay on one line. It uses no
 /// child `Ui`, because a row that wraps cannot move a child `Ui` to its next
 /// line.
@@ -195,6 +200,11 @@ pub fn compact_primary_menu(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// before the words.
 pub fn ghost_button(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>) -> egui::Response {
     ghost(ui, label, dot, theme::SPACE_2)
+}
+
+/// How wide `ghost_button` with these words and no dot is.
+pub fn ghost_width(ui: &egui::Ui, label: &str) -> f32 {
+    width(ui, label, Text::Label) + 2.0 * theme::SPACE_2
 }
 
 /// A ghost button at the left edge of a page or a panel. Its words start
@@ -623,10 +633,10 @@ pub fn link(ui: &mut egui::Ui, words: &str, url: &str) -> egui::Response {
     add(ui, egui::Hyperlink::from_label_and_url(words, url))
 }
 
-/// A command on one line, in a dark box that fills the rest of the line. A
-/// command that is too long is cut with "…", and the pointer shows all of it.
-pub fn command_line(ui: &mut egui::Ui, command: &str) {
-    let size = egui::vec2(ui.available_width(), theme::COMPACT);
+/// A command on one line, in a dark box that is `width` wide. A command that
+/// is too long is cut with "…", and the pointer shows all of it.
+pub fn command_line(ui: &mut egui::Ui, command: &str, width: f32) {
+    let size = egui::vec2(width, theme::COMPACT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let radius = CornerRadius::same(theme::RADIUS_SM);
     ui.painter().rect_filled(rect, radius, theme::GROUND);

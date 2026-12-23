@@ -34,12 +34,38 @@ pub enum Role {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub id: egui::Id,
+    /// The part of the control that shows, or all of it while it is hidden.
     pub rect: egui::Rect,
+    /// The edge of its list, while the control is scrolled out of the list.
+    pub hidden: Option<f32>,
     pub layer_id: egui::LayerId,
     pub role: Role,
     pub is_text_edit: bool,
     /// Whether X on a controller opens a menu of this control.
     pub has_menu: bool,
+}
+
+impl Entry {
+    /// How far down the window a controller meets the control. One that is
+    /// scrolled out of its list counts at the edge of the list, so it comes
+    /// after the controls above the list and before those below it.
+    fn height(&self) -> f32 {
+        self.hidden.unwrap_or(self.rect.center().y)
+    }
+
+    /// The order of the controls: from the top to the bottom, and then from
+    /// the left to the right.
+    fn order(&self, other: &Entry) -> std::cmp::Ordering {
+        let (a, b) = (self.rect.center(), other.rect.center());
+        (self.height().total_cmp(&other.height()))
+            .then(a.y.total_cmp(&b.y))
+            .then(a.x.total_cmp(&b.x))
+    }
+
+    /// Whether both controls are in one row.
+    fn beside(&self, other: &Entry) -> bool {
+        self.hidden == other.hidden && vertical_overlap(self.rect, other.rect)
+    }
 }
 
 /// Persistent context key for the frame's collected focus entries.
@@ -85,14 +111,13 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
     }
     // A row that is cut by the edge of its list is where its visible part
     // is, and not beside the buttons below the list.
-    let visible = response.rect.intersect(ui.clip_rect());
+    let (whole, list) = (response.rect, ui.clip_rect());
+    let visible = whole.intersect(list);
+    let hidden = !visible.is_positive();
     let entry = Entry {
         id: response.id,
-        rect: if visible.is_positive() {
-            visible
-        } else {
-            response.rect
-        },
+        rect: if hidden { whole } else { visible },
+        hidden: hidden.then(|| whole.center().y.max(list.top()).min(list.bottom())),
         layer_id: response.layer_id,
         role,
         is_text_edit,
@@ -102,6 +127,7 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
         let list = data.get_temp_mut_or_default::<Vec<Entry>>(next_ring_id());
         if let Some(existing) = list.iter_mut().find(|e| e.id == entry.id) {
             existing.rect = entry.rect;
+            existing.hidden = entry.hidden;
             existing.layer_id = entry.layer_id;
             if entry.role != Role::Normal {
                 existing.role = entry.role;
@@ -148,15 +174,23 @@ pub fn has_focus_in(ctx: &egui::Context, add: impl FnOnce()) -> bool {
     (drawn(ctx).iter().skip(before)).any(|entry| Some(entry.id) == focused)
 }
 
-/// Puts the focus on the first control in the layer `layer_id`. Returns
-/// false when the layer has no control that works yet, as on the first frame
-/// of a menu, on which egui only measures it.
-pub fn focus_first(ctx: &egui::Context, layer_id: egui::LayerId) -> bool {
-    let first = (drawn(ctx).iter()).find_map(|e| (e.layer_id == layer_id).then_some(e.id));
-    if let Some(id) = first {
-        ctx.memory_mut(|m| m.request_focus(id));
+/// Keeps the focus in the layer `layer_id` of an open menu. The first control
+/// there gets the focus when a control behind the menu has it. No control has
+/// it while none in the layer works, as on the first frame of a menu, on which
+/// egui only measures it.
+pub fn keep_in_layer(ctx: &egui::Context, layer_id: egui::LayerId) {
+    let mut ring = drawn(ctx);
+    ring.retain(|entry| entry.layer_id == layer_id);
+    let focused = ctx.memory(|m| m.focused());
+    if ring.iter().any(|entry| Some(entry.id) == focused) {
+        return;
     }
-    first.is_some()
+    let first = ring.first().map(|entry| entry.id);
+    ctx.memory_mut(|m| match (first, focused) {
+        (Some(id), _) => m.request_focus(id),
+        (None, Some(id)) => m.surrender_focus(id),
+        (None, None) => {}
+    });
 }
 
 /// Marks `layer_id` as the active modal/popup focus layer for this frame so
@@ -184,31 +218,16 @@ pub fn begin_frame(ctx: &egui::Context) {
 /// Finalizes the frame's ring, filtering to only the active interactive layer
 /// and ordering entries top-to-bottom (then left-to-right) so bottom-panel
 /// controls such as the Couch Mode Exit button never precede page content.
+/// While a menu or a dialog is open, the ring has only its controls. It is
+/// empty when none of them works.
 pub fn finish_frame(ctx: &egui::Context) -> Vec<Entry> {
-    let raw = drawn(ctx);
-    let explicit_top = active_layer(ctx);
-    let mut filtered = if let Some(top) = explicit_top {
-        let scoped: Vec<Entry> = raw.iter().filter(|e| e.layer_id == top).cloned().collect();
-        if !scoped.is_empty() {
-            scoped
-        } else {
-            raw
-        }
-    } else {
-        ctx.memory(|m| {
-            raw.into_iter()
-                .filter(|e| m.allows_interaction(e.layer_id))
-                .collect()
-        })
-    };
-    filtered.sort_by(|a, b| {
-        a.rect
-            .center()
-            .y
-            .total_cmp(&b.rect.center().y)
-            .then_with(|| a.rect.center().x.total_cmp(&b.rect.center().x))
-    });
-    filtered
+    let mut ring = drawn(ctx);
+    match active_layer(ctx) {
+        Some(top) => ring.retain(|entry| entry.layer_id == top),
+        None => ctx.memory(|m| ring.retain(|entry| m.allows_interaction(entry.layer_id))),
+    }
+    ring.sort_by(Entry::order);
+    ring
 }
 
 /// Double-buffered controller focus navigator.
@@ -390,10 +409,15 @@ impl FocusNav {
                 self.want_landing = false;
                 if let Some(id) = target {
                     ctx.memory_mut(|m| m.request_focus(id));
-                    focused = Some(id);
                     self.preferred_x = None;
                     ctx.request_repaint();
+                } else if let Some(id) = focused {
+                    // The page still loads, or no item of the open menu
+                    // works. The focus waits, so that A does not press Exit
+                    // or a control behind the menu.
+                    ctx.memory_mut(|m| m.surrender_focus(id));
                 }
+                focused = target;
             } else if !covered {
                 // The focus did not go away with what closed.
                 self.return_focus = None;
@@ -436,19 +460,10 @@ pub fn pick_landing(entries: &[Entry], prefer_update: bool) -> Option<egui::Id> 
 /// ranges overlap by at least half of the shorter height.
 pub fn group_rows(entries: &[Entry]) -> Vec<Vec<&Entry>> {
     let mut sorted: Vec<&Entry> = entries.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.rect
-            .center()
-            .y
-            .total_cmp(&b.rect.center().y)
-            .then_with(|| a.rect.center().x.total_cmp(&b.rect.center().x))
-    });
+    sorted.sort_by(|a, b| a.order(b));
     let mut rows: Vec<Vec<&Entry>> = Vec::new();
     for entry in sorted {
-        let same_row = rows.last().is_some_and(|row| {
-            row.iter()
-                .any(|other| vertical_overlap(other.rect, entry.rect))
-        });
+        let same_row = (rows.last()).is_some_and(|row| row.iter().any(|other| other.beside(entry)));
         if same_row {
             rows.last_mut().unwrap().push(entry);
         } else {
@@ -525,6 +540,7 @@ mod tests {
         Entry {
             id: egui::Id::unique(name),
             rect: egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
+            hidden: None,
             layer_id: egui::LayerId::background(),
             role,
             is_text_edit: false,
@@ -598,5 +614,116 @@ mod tests {
         let all = Some(egui::Id::unique("all"));
         assert_eq!(pick_landing(&nav.prev, false), all);
         assert_eq!(nav.step(None, NavDir::Down), all);
+    }
+
+    /// Draws a page with `controls` in Couch Mode, and returns the control
+    /// that has the focus then.
+    fn draw(ctx: &egui::Context, nav: &mut FocusNav, controls: &[&Entry]) -> Option<egui::Id> {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            begin_frame(ui.ctx());
+            for control in controls {
+                let response = ui.interact(control.rect, control.id, egui::Sense::click());
+                register(ui, &response, control.role, false);
+            }
+            nav.end_frame(ui.ctx(), true);
+        });
+        output.textures_delta.clear();
+        ctx.memory(|m| m.focused())
+    }
+
+    #[test]
+    fn a_page_that_loads_after_exit_had_the_focus_opens_on_its_own_control() {
+        let exit = entry("exit", 700.0, 400.0, 60.0, 24.0, Role::Exit);
+        let one = entry("one", 32.0, 60.0, 40.0, 24.0, Role::Landing);
+        let (ctx, mut nav) = (egui::Context::default(), FocusNav::default());
+        // The player can press Down while the page loads.
+        for pressed in [false, true] {
+            draw(&ctx, &mut nav, &[&one, &exit]);
+            ctx.memory_mut(|m| m.request_focus(exit.id));
+            assert_eq!(draw(&ctx, &mut nav, &[&one, &exit]), Some(exit.id));
+            // Another tab opens, and only the footer is there yet.
+            nav.want_landing = true;
+            for _ in 0..3 {
+                assert_eq!(draw(&ctx, &mut nav, &[&exit]), None);
+            }
+            let mut expected = one.id;
+            if pressed {
+                expected = nav.step(None, NavDir::Down).unwrap();
+                assert_eq!(expected, exit.id);
+                ctx.memory_mut(|m| m.request_focus(expected));
+            }
+            assert_eq!(draw(&ctx, &mut nav, &[&one, &exit]), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_list_that_scrolls_comes_before_the_controls_below_it() {
+        for scrolled in [0.0, 200.0, 400.0] {
+            let (ctx, mut nav) = (egui::Context::default(), FocusNav::default());
+            let mut drawn = Vec::new();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                begin_frame(ui.ctx());
+                drawn.clear();
+                let mut button = |ui: &mut egui::Ui, words: String| {
+                    let response = ui.button(words);
+                    register(ui, &response, Role::Normal, false);
+                    drawn.push(response.id);
+                };
+                button(ui, "header".into());
+                egui::ScrollArea::vertical()
+                    .max_height(60.0)
+                    .vertical_scroll_offset(scrolled)
+                    .show(ui, |ui| {
+                        for row in 0..20 {
+                            button(ui, format!("row {row}"));
+                        }
+                    });
+                button(ui, "notice".into());
+                button(ui, "exit".into());
+                nav.end_frame(ui.ctx(), false);
+            });
+            output.textures_delta.clear();
+            let ring: Vec<egui::Id> = nav.prev.iter().map(|entry| entry.id).collect();
+            assert_eq!(ring, drawn, "{scrolled}");
+        }
+    }
+
+    #[test]
+    fn a_control_out_of_its_list_comes_before_the_controls_below_the_list() {
+        let hidden = |name: &str, x: f32, y: f32, edge: f32| Entry {
+            hidden: Some(edge),
+            ..entry(name, x, y, 100.0, 24.0, Role::Normal)
+        };
+        let shown = |name: &str, y: f32| entry(name, 32.0, y, 100.0, 24.0, Role::Normal);
+        let entries = [
+            shown("exit", 560.0),
+            // Without the list these would be beside the notice.
+            hidden("row 9", 32.0, 520.0, 500.0),
+            hidden("beside row 9", 200.0, 520.0, 500.0),
+            hidden("row 8", 32.0, 490.0, 500.0),
+            shown("notice", 520.0),
+            shown("row 7", 460.0),
+            hidden("row 1", 32.0, -300.0, 60.0),
+            hidden("row 2", 32.0, 20.0, 60.0),
+            shown("header", 20.0),
+        ];
+        let expected: [&[&str]; 8] = [
+            &["header"],
+            &["row 1"],
+            &["row 2"],
+            &["row 7"],
+            &["row 8"],
+            &["row 9", "beside row 9"],
+            &["notice"],
+            &["exit"],
+        ];
+        let expected = expected.map(|row| {
+            let ids = row.iter().map(|name| egui::Id::unique(*name));
+            ids.collect::<Vec<_>>()
+        });
+        let rows: Vec<Vec<egui::Id>> = (group_rows(&entries).into_iter())
+            .map(|row| row.into_iter().map(|entry| entry.id).collect())
+            .collect();
+        assert_eq!(rows, expected);
     }
 }

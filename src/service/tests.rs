@@ -646,7 +646,7 @@ fn a_state_message_updates_kjk_the_access_and_the_waiting_plans() {
     assert_eq!(view.plans[0].plan_id, "plan-1");
     assert_eq!(view.plans[0].commands()[0]["cmd"], "disable");
     assert_eq!(view.plans[0].predicted.health.as_ref().unwrap().warnings, 1);
-    assert_eq!(view.library.len(), 2);
+    assert_eq!(view.library.len(), 3);
     assert_eq!(view.library[0].key(), "k1cp@1.10.0");
     assert_eq!(view.library[0].options().len(), 2);
     assert!(view.library[1].used_by.is_empty());

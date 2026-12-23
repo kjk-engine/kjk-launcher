@@ -43,6 +43,9 @@ pub(super) struct LibraryView {
     pub(super) unused: bool,
     pub(super) search: String,
     shown: LibraryRows,
+    /// The key of the mod whose button the player pressed last with the
+    /// keyboard or a controller.
+    pressed: Option<String>,
 }
 
 /// The library mods that the filter keeps. The launcher works them out again
@@ -171,9 +174,10 @@ impl Ready {
         let idle = !self.service.editing() && !self.service.asking(Query::Add);
         let view = self.service.view();
         let rows = &self.mods.library.shown.rows;
+        let mut pressed = self.mods.library.pressed.clone();
         let mut picked: Option<(String, RowAction)> = None;
         let mut delete: Option<LibraryEntry> = None;
-        let scroll = self.pending_scroll_delta;
+        let (scroll, pads) = (self.pending_scroll_delta, self.show_pad_ui());
         pad_to(ui, 0.0, |ui| {
             if rows.is_empty() {
                 let shown = &self.mods.library.shown;
@@ -186,7 +190,7 @@ impl Ready {
                     cell(ui, words, Text::Label, theme::INK_FAINT, width);
                 }
             });
-            table_rows(ui, "library", rows.len(), scroll, |ui, at| {
+            let list = table_rows(ui, "library", rows.len(), scroll, |ui, at| {
                 let entry = &library[rows[at]];
                 cell(ui, entry.name(), Text::Body, theme::INK, widths[0]);
                 let facts = [
@@ -220,13 +224,22 @@ impl Ready {
                         RowAction::Add => "Add mod".to_string(),
                         RowAction::AddToOther(game) => format!("Add to {}", game_name(game)),
                     };
-                    let button = ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, &words));
-                    if button.inner.clicked() {
+                    // The pressed button keeps the focus while kjk adds the
+                    // mod.
+                    let works = idle || pressed.as_deref() == Some(&*entry.key());
+                    let button = ui.add_enabled_ui(works, |ui| widgets::compact_button(ui, &words));
+                    if button.inner.clicked() && idle {
+                        pressed = button.inner.has_focus().then(|| entry.key());
                         picked = Some((entry.key(), action));
                     }
                 });
             });
+            // The row of an added mod has no button any more.
+            if pads {
+                self.nav.keep_in_view(ui.ctx(), list);
+            }
         });
+        self.mods.library.pressed = pressed;
         if let Some((key, action)) = picked {
             match action {
                 RowAction::Add => {
@@ -433,13 +446,14 @@ fn no_rows(total: usize, unused: bool, search: &str) -> &'static str {
 /// view. `scroll` is how far the right stick scrolls it in this frame.
 /// `add` draws the row at a place. The table reaches the right edge of
 /// the window, so that its scroll bar does not cover the ends of the rows.
+/// Returns where the rows are.
 fn table_rows(
     ui: &mut egui::Ui,
     id: &str,
     total: usize,
     scroll: f32,
     mut add: impl FnMut(&mut egui::Ui, usize),
-) {
+) -> egui::Rect {
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .id_salt(id)
@@ -449,7 +463,8 @@ fn table_rows(
             for at in range {
                 table_row(ui, false, |ui| add(ui, at));
             }
-        });
+        })
+        .inner_rect
 }
 
 /// A table row, `ROW` high, with a hairline below it. It ends `SPACE_4`

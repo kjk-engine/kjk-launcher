@@ -1,7 +1,42 @@
-//! The library folder on the Mods page of Settings, when kjk finds it and
-//! when it is missing.
+//! The Library with a controller, and the library folder on the Mods page of
+//! Settings, when kjk finds it and when it is missing.
 
+use super::controller::{couch, focus_on};
 use super::*;
+
+#[test]
+fn a_controller_stays_in_the_library_after_it_added_a_mod() {
+    let mut window = couch("library-focus");
+    window.ready().open_pane(panes::Pane::Library);
+    window.wait_for("Old Robes");
+    let row = |window: &Window| {
+        let focus = window.harness.ctx.memory(|m| m.focused());
+        let ring = match window.harness.state() {
+            App::Ready(ready) => &ready.nav.prev,
+            App::Broken(why) => panic!("{why}"),
+        };
+        let entry = ring.iter().find(|entry| Some(entry.id) == focus);
+        (window.focused().0, entry.expect("the focus").rect.center())
+    };
+    focus_on(&mut window, "Add mod @2");
+    let second = row(&window);
+    assert_eq!(second.0, "Add mod");
+    // While kjk adds the mod, a second press does nothing.
+    window.hold_adds(true);
+    for _ in 0..2 {
+        window.pad(PadAction::Confirm);
+        assert_eq!(row(&window), second);
+    }
+    window.hold_adds(false);
+    window.answered();
+    assert_eq!(row(&window), second);
+    assert_eq!(window.log().matches(r#""cmd":"add""#).count(), 1);
+    // The row loses its button, as the row of a mod in the profile does.
+    let first = find(&window.harness, "Add mod @1");
+    window.ready().mods.library.search = "robes".into();
+    window.settle();
+    assert_eq!(row(&window).1, first);
+}
 
 const MISSING: &str = "kjk cannot find this folder, so the mods in your profiles miss their files.";
 const QUESTION: &str = "The library is missing";

@@ -1,7 +1,9 @@
 //! The launcher under gamescope, the compositor of Steam Deck Game Mode. It
 //! shows no window of another program, so no control may open one.
 
-use super::controller::Opens;
+use super::controller::{focus_on, reachable, Opens, DOWN};
+use super::create::every_kind;
+use super::create_focus::LEFT;
 use super::settings::Page;
 use super::*;
 
@@ -25,7 +27,7 @@ fn start(name: &str, gamescope: bool, game: &str) -> Window {
 
 #[test]
 fn no_control_opens_the_window_of_another_program() {
-    let places: [(&str, &str, Opens, &[&str]); 9] = [
+    let places: [(&str, &str, Opens, &[&str]); 10] = [
         (
             "row",
             K1,
@@ -76,7 +78,7 @@ fn no_control_opens_the_window_of_another_program() {
             "create",
             K1,
             |window| {
-                window.list_mods(create::every_kind());
+                window.list_mods(every_kind());
                 window.ready().open_tab(Tab::Create);
                 window.wait_for("Red Saber");
                 window.right_click("Red Saber");
@@ -85,10 +87,21 @@ fn no_control_opens_the_window_of_another_program() {
             &["Open folder"],
         ),
         (
+            "broken",
+            K1,
+            |window| {
+                window.list_mods(every_kind());
+                window.ready().open_tab(Tab::Create);
+                window.wait_for("broken-one");
+                window.right_click("broken-one");
+            },
+            &["Open folder"],
+        ),
+        (
             "pack",
             K1,
             |window| {
-                window.list_mods(create::every_kind());
+                window.list_mods(every_kind());
                 window.ready().open_tab(Tab::Create);
                 window.wait_for("Red Saber");
                 window.click("Pack");
@@ -115,6 +128,48 @@ fn no_control_opens_the_window_of_another_program() {
             }
         }
     });
+}
+
+#[test]
+fn a_menu_without_an_item_that_works_keeps_the_focus() {
+    // Game Mode has no file manager, and kjk cannot try or pack this mod.
+    for couch in [true, false] {
+        let mut window = Window::cards(&format!("scope-menu-{couch}"), every_kind());
+        window.ready().gamescope = true;
+        window.ready().couch = couch;
+        window.settle();
+        focus_on(&mut window, "broken-one");
+        window.key(egui::Key::Enter);
+        assert!(window.shows("Line 1 of mod.toml has a mistake"));
+        assert_eq!(reachable(&mut window), [""; 0]);
+        let presses = if couch {
+            [DOWN, LEFT, PadAction::Confirm]
+                .map(|press| (press, egui::Key::Tab))
+                .to_vec()
+        } else {
+            [
+                egui::Key::Tab,
+                egui::Key::Enter,
+                egui::Key::Tab,
+                egui::Key::Space,
+            ]
+            .map(|key| (PadAction::Confirm, key))
+            .to_vec()
+        };
+        for (press, key) in presses {
+            if couch {
+                window.pad(press);
+            } else {
+                window.key(key);
+            }
+            assert!(window.ready().create.menu.is_some(), "{press:?} {key:?}");
+            assert_eq!(window.focus(), None, "{press:?} {key:?}");
+        }
+        assert_eq!(window.commands("pack").len(), 0);
+        window.key(egui::Key::Escape);
+        assert!(window.ready().create.menu.is_none());
+        assert_eq!(window.focused().0, "broken-one", "couch: {couch}");
+    }
 }
 
 #[test]

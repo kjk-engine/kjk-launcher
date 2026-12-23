@@ -68,6 +68,14 @@ enum Act {
     AddToProfile,
 }
 
+impl Act {
+    /// Whether the control that does it stops working until kjk is done. The
+    /// focus goes to the card of the mod then.
+    fn stops_its_control(self) -> bool {
+        matches!(self, Act::Try | Act::Pack)
+    }
+}
+
 /// What the player did on a card.
 enum CardEvent {
     Menu(MenuPlace),
@@ -329,7 +337,7 @@ impl Ready {
 
     /// The open right-click menu of a card.
     fn card_menu(&mut self, ctx: &egui::Context, menu: Option<(MenuPlace, PathBuf)>) {
-        let Some((mut place, folder)) = menu else {
+        let Some((place, folder)) = menu else {
             return;
         };
         // The folder can go away while its menu is open.
@@ -339,11 +347,15 @@ impl Ready {
         };
         let (picked, open) =
             place.show(ctx, "create card menu", |ui| self.card_menu_items(ui, one));
+        if let Some(act) = picked {
+            if place.by_key() && act.stops_its_control() {
+                // The menu can be of the button that stops working.
+                ctx.memory_mut(|m| m.request_focus(card_id(one)));
+            }
+            self.card_act(ctx, one, act);
+        }
         if open {
             self.create.menu = Some((place, folder));
-        }
-        if let Some(act) = picked {
-            self.card_act(ctx, one, act);
         }
     }
 
@@ -555,9 +567,7 @@ impl Page<'_> {
                 button = button.on_disabled_hover_text(why);
             }
             if button.clicked() {
-                if button.has_focus() && act != Act::OpenFolder {
-                    // The button stops working until kjk is done, so the
-                    // focus goes to the card.
+                if button.has_focus() && act.stops_its_control() {
                     ui.memory_mut(|m| m.request_focus(card_id(one)));
                 }
                 event = Some(CardEvent::Act(act));

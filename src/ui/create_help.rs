@@ -38,21 +38,26 @@ impl Ready {
             _ => None,
         };
         let (mut copy, mut others) = (false, false);
+        // The Tab key goes from one control to the next one in the order in
+        // which the launcher draws them, so it draws them from the left.
+        let (copies, opens) = ("Copy", "Other tools");
         widgets::bar(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_3;
+            let gap = theme::SPACE_3;
+            ui.spacing_mut().item_spacing.x = gap;
             ui.label(widgets::text("AI tools", Text::Label, theme::INK_BRIGHT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                others = widgets::ghost_button(ui, "Other tools", None).clicked();
-                match &command {
-                    Some(command) => {
-                        let button = widgets::compact_button(ui, "Copy");
-                        widgets::describe(ui, &button, "The command for Claude Code");
-                        copy = button.clicked();
-                        widgets::command_line(ui, command);
-                    }
-                    None => widgets::section_label(ui, ai::NO_COMMAND),
-                }
-            });
+            let room = ui.available_width() - gap - widgets::ghost_width(ui, opens);
+            if let Some(command) = &command {
+                let room = room - gap - widgets::compact_width(ui, copies);
+                widgets::command_line(ui, command, room);
+                let button = widgets::compact_button(ui, copies);
+                widgets::describe(ui, &button, "The command for Claude Code");
+                copy = button.clicked();
+            } else {
+                let words = widgets::width(ui, ai::NO_COMMAND, Text::Label);
+                ui.add_space((room - words).max(0.0));
+                widgets::section_label(ui, ai::NO_COMMAND);
+            }
+            others = widgets::ghost_button(ui, opens, None).clicked();
         });
         if let Some(command) = command.filter(|_| copy) {
             self.copy(ctx, command);

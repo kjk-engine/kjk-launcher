@@ -10,10 +10,9 @@ pub(super) const WIDTH: f32 = 220.0;
 pub(super) struct MenuPlace {
     at: egui::Pos2,
     /// The control that opened the menu, when the player used the keyboard
-    /// or a controller. It gets the focus back when the menu closes.
+    /// or a controller. The focus stays in the menu then, and this control
+    /// gets it back when the menu closes.
     opener: Option<egui::Id>,
-    /// Whether the first item of the menu still has to get the focus.
-    focus: bool,
 }
 
 impl MenuPlace {
@@ -24,24 +23,24 @@ impl MenuPlace {
         MenuPlace {
             at: pointer.unwrap_or(from.rect.left_bottom()),
             opener: pointer.is_none().then_some(from.id),
-            focus: pointer.is_none(),
         }
     }
 
     /// The place `at`, for a menu that no control opened.
     pub(super) fn at(at: egui::Pos2) -> MenuPlace {
-        MenuPlace {
-            at,
-            opener: None,
-            focus: false,
-        }
+        MenuPlace { at, opener: None }
+    }
+
+    /// Whether the player opened the menu with the keyboard or a controller.
+    pub(super) fn by_key(&self) -> bool {
+        self.opener.is_some()
     }
 
     /// Draws the menu with the items of `add`, which returns what the player
     /// picked. Returns that, and whether the menu stays open. A click outside
     /// the menu or Escape closes it.
     pub(super) fn show<T>(
-        &mut self,
+        &self,
         ctx: &egui::Context,
         name: &str,
         add: impl FnOnce(&mut egui::Ui) -> Option<T>,
@@ -59,8 +58,8 @@ impl MenuPlace {
                 });
             });
         let layer = area.response.layer_id;
-        if self.focus {
-            self.focus = !nav::focus_first(ctx, layer);
+        if self.by_key() {
+            nav::keep_in_layer(ctx, layer);
         }
         let outside = ctx.input(|i| {
             i.pointer.any_pressed()

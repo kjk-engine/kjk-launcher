@@ -8,7 +8,7 @@ use super::*;
 use serde_json::Value;
 
 /// A mod of KOTOR that has no picture and gets none.
-fn rules(id: &str, name: &str) -> Value {
+pub(super) fn rules(id: &str, name: &str) -> Value {
     let mut one = mine(id, name, "Claude", K1, &[]);
     one["template"] = serde_json::json!("rules");
     one
@@ -105,6 +105,30 @@ fn the_focus_goes_to_the_card_when_its_button_stops_working() {
         window.go(command);
         window.wait_until("the end", |window| window.works("Second Mod", button));
         assert_eq!(window.focused().0, "Second Mod", "{button}");
+    }
+}
+
+#[test]
+fn the_focus_goes_to_the_card_after_the_menu_of_its_button() {
+    for couch in [true, false] {
+        for (button, command) in [("Try", "try"), ("Pack", "pack")] {
+            let name = format!("tools-menu-{command}-{couch}");
+            let mut window = two_mods(&name, &[(command, "wait")]);
+            window.ready().couch = couch;
+            window.settle();
+            focus_on(&mut window, &format!("{button} @2"));
+            let there = (button.to_string(), "Second Mod".to_string());
+            assert_eq!(window.focused(), there);
+            // X on a controller opens the menu of the button.
+            window.pad(PadAction::Keyboard);
+            window.ready().input_mode = InputMode::Pointer;
+            assert!(window.ready().create.menu.is_some());
+            let item = format!("{button} @3");
+            focus_on(&mut window, &item);
+            window.key(egui::Key::Enter);
+            assert!(!window.works("Second Mod", button), "{name}");
+            assert_eq!(window.focused().0, "Second Mod", "{name}");
+        }
     }
 }
 

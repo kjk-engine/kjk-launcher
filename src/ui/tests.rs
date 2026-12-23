@@ -265,6 +265,17 @@ impl Window {
         fs::read_to_string(self.dir.join("log")).unwrap_or_default()
     }
 
+    /// Whether the stand-in waits with its answer to an add.
+    fn hold_adds(&self, wait: bool) {
+        let hold = self.dir.join("log.hold");
+        let done = if wait {
+            fs::write(hold, "")
+        } else {
+            fs::remove_file(hold)
+        };
+        done.expect("the file that holds the adds");
+    }
+
     fn sent(&mut self, part: &str) {
         self.wait_until(part, |window| window.log().contains(part));
     }

@@ -1596,7 +1596,7 @@ impl Ready {
     /// Escape closes it.
     fn row_menu(&mut self, ctx: &egui::Context, frame: &Shown) {
         // The menu goes back when it stays open.
-        let Some(mut menu) = self.mods.menu.take() else {
+        let Some(menu) = self.mods.menu.take() else {
             return;
         };
         let there = match &menu.of {

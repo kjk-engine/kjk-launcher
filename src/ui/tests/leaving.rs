@@ -29,7 +29,8 @@ impl Step {
                 return None;
             }
         };
-        window.wait_for(words);
+        let (label, _) = words.split_once(" @").unwrap_or((words, ""));
+        window.wait_for(label);
         focus_on(window, words);
         let pressed = focus(window);
         window.pad(action);
@@ -184,15 +185,15 @@ const OPENINGS: &[Opening] = &[
         name: "library",
         start: wide,
         steps: &[A("Add"), A("Open library")],
-        open: &[("2 mods · 53 MB", "Back")],
+        open: &[("3 mods · 55 MB", "Back")],
     },
     Opening {
         name: "library-delete",
         start: wide,
-        steps: &[A("Add"), A("Open library"), A("Delete from disk")],
+        steps: &[A("Add"), A("Open library"), A("Delete from disk @1")],
         open: &[
             ("Undo cannot bring deleted files back.", "Cancel"),
-            ("2 mods · 53 MB", "Back"),
+            ("3 mods · 55 MB", "Back"),
         ],
     },
     Opening {

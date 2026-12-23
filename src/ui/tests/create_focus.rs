@@ -2,8 +2,9 @@
 //! Mods to its card.
 
 use super::controller::{focus_on, DOWN};
-use super::create::{every_kind, mine};
+use super::create::{broken, every_kind, mine};
 use super::leaving::hints;
+use super::mod_tools::rules;
 use super::*;
 use crate::pad::NavDir;
 use serde_json::{json, Value};
@@ -15,12 +16,13 @@ pub(super) const RIGHT: PadAction = PadAction::Move(NavDir::Right);
 pub(super) type Named = (String, String);
 
 impl Window {
-    /// The controls of the page that work and that `wanted` picks. The words
-    /// in a control and the tabs of the top bar are not among them.
-    fn named(
+    /// The controls of the page that work and that `wanted` picks, and where
+    /// they are, in the order in which the launcher draws them. The words in
+    /// a control and the tabs of the top bar are not among them.
+    fn placed(
         &self,
         wanted: impl Fn(&egui_kittest::kittest::AccessKitNode<'_>) -> bool,
-    ) -> Vec<Named> {
+    ) -> Vec<(Named, egui::Rect)> {
         (self.harness)
             .query_all(egui_kittest::kittest::by().recursive(true))
             .filter(|node| {
@@ -29,20 +31,27 @@ impl Window {
                 let works = clicks && inner.role() != egui::Role::Label && !inner.is_disabled();
                 works && node.rect().top() > theme::TOP_BAR
             })
-            .map(|node| node.accesskit_node())
-            .filter(|node| wanted(node))
+            .filter(|node| wanted(&node.accesskit_node()))
             .map(|node| {
-                let about = node.description().unwrap_or_default();
-                (node.label().unwrap_or_default(), about)
+                let inner = node.accesskit_node();
+                let about = inner.description().unwrap_or_default();
+                ((inner.label().unwrap_or_default(), about), node.rect())
             })
             .collect()
     }
 
+    /// The control that has the focus, or `None` without one.
+    pub(super) fn focus(&self) -> Option<Named> {
+        let mut found = self.placed(|node| node.is_focused());
+        assert!(found.len() < 2, "{found:?}");
+        found.pop().map(|(control, _)| control)
+    }
+
     /// The control that has the focus.
+    #[track_caller]
     pub(super) fn focused(&self) -> Named {
-        let mut found = self.named(|node| node.is_focused());
-        assert_eq!(found.len(), 1, "{found:?} in {:#?}", self.words());
-        found.remove(0)
+        let focus = self.focus();
+        focus.unwrap_or_else(|| panic!("no focus in {:#?}", self.words()))
     }
 
     /// Presses the D-pad until the focus stays where it is, and returns every
@@ -81,43 +90,127 @@ fn by_tab(window: &mut Window) -> Vec<Named> {
     loop {
         window.key(egui::Key::Tab);
         // The tabs of the top bar have the focus in between.
-        for control in window.named(|node| node.is_focused()) {
-            if reached.contains(&control) {
-                return reached;
-            }
-            reached.push(control);
+        let Some(control) = window.focus() else {
+            continue;
+        };
+        if reached.contains(&control) {
+            return reached;
         }
+        reached.push(control);
+    }
+}
+
+/// How far down the page a control is. The controls below the page are after
+/// all of it, also while the page scrolls.
+fn height((name, _): &Named, rect: &egui::Rect) -> f32 {
+    let below = match name.as_str() {
+        "Dismiss" => 1.0,
+        "Exit" => 2.0,
+        _ => 0.0,
+    };
+    rect.center().y.round() + 10_000.0 * below
+}
+
+#[test]
+fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
+    // The page of nine mods is higher than the window.
+    let nine: Vec<Value> = (1..=9)
+        .map(|n| rules(&format!("mod-{n}"), &format!("Mod {n}")))
+        .collect();
+    let four: Vec<Value> = nine[..3].iter().cloned().chain([broken()]).collect();
+    for (name, mods, gamescope, card) in [
+        ("kinds", every_kind(), false, "broken-one"),
+        ("nine", nine, false, "Mod 5"),
+        // Steam Deck Game Mode has no guides below the mods, and the fourth
+        // mod has no button that works.
+        ("four", four, true, "broken-one"),
+    ] {
+        let mut window = Window::cards(&format!("reach-{name}"), mods);
+        window.ready().couch = true;
+        window.ready().gamescope = gamescope;
+        window.ready().notice = Some(Notice::Info("Copied.".into()));
+        window.ready().open_tab(Tab::Create);
+        window.settle();
+        let reached = by_d_pad(&mut window);
+        // The page scrolls back to its first line.
+        window.hold(PadAction::Move(NavDir::Up));
+        let mut all = window.placed(|_| true);
+        all.sort_by(|(a, a_place), (b, b_place)| {
+            (height(a, a_place).total_cmp(&height(b, b_place)))
+                .then(a_place.left().total_cmp(&b_place.left()))
+        });
+        let rows_of: Vec<f32> = all.iter().map(|(of, rect)| height(of, rect)).collect();
+        let mut rows = rows_of.clone();
+        rows.dedup();
+        let all: Vec<Named> = all.into_iter().map(|(control, _)| control).collect();
+        assert_eq!(reached, all, "{name}");
+        let end: Vec<&str> = (all.iter().rev().take(4))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(end, ["Exit", "Dismiss", "Other tools", "Copy"], "{name}");
+        // The page did not scroll yet when the player presses Down on the last
+        // card that shows. No press goes back up or leaves out a row.
+        focus_on(&mut window, card);
+        let place = |control: &Named| all.iter().position(|other| other == control).unwrap();
+        let down: Vec<usize> = window.hold(DOWN).iter().map(place).collect();
+        assert!(down.is_sorted(), "{name}: {down:?} of {all:#?}");
+        let below = rows.iter().filter(|row| **row >= rows_of[down[0]]);
+        assert_eq!(down.len(), below.count(), "{name}: {down:?} of {all:#?}");
     }
 }
 
 #[test]
-fn the_keyboard_and_a_controller_reach_every_control() {
-    for way in ["d-pad", "tab"] {
-        let mut window = Window::cards(&format!("reach-{way}"), every_kind());
-        let couch = way == "d-pad";
-        window.ready().couch = couch;
-        window.ready().open_tab(Tab::Create);
+fn the_tab_key_reaches_every_control_and_reads_each_line_from_the_left() {
+    let mut window = Window::cards("reach-tab", every_kind());
+    let mut reached = by_tab(&mut window);
+    let all = window.placed(|_| true);
+    let place = |control: &Named| {
+        let found = all.iter().find(|(other, _)| other == control);
+        found.unwrap_or_else(|| panic!("{control:?} is new")).1
+    };
+    for pair in reached.windows(2) {
+        let (one, next) = (place(&pair[0]), place(&pair[1]));
+        let one_line = (one.center().y - next.center().y).abs() < 1.0;
+        assert!(!one_line || one.right() <= next.left(), "{pair:?}");
+    }
+    // The page has a card and up to three buttons for each mod.
+    for wanted in ["Red Saber", "broken-one", "Packing", "Copy", "Other tools"] {
+        let there = reached.iter().any(|(name, _)| name == wanted);
+        assert!(there, "{wanted}: {reached:#?}");
+    }
+    assert!(
+        reached.iter().all(|(name, _)| !name.is_empty()),
+        "{reached:#?}"
+    );
+    let tried = reached.iter().filter(|(name, _)| name == "Try");
+    let of: Vec<&str> = tried.map(|(_, about)| about.as_str()).collect();
+    assert_eq!(of, ["Red Saber", "Old Cantina"]);
+    let mut all: Vec<Named> = all.into_iter().map(|(control, _)| control).collect();
+    for list in [&mut reached, &mut all] {
+        list.sort();
+    }
+    assert_eq!(reached, all);
+}
+
+#[test]
+fn a_page_that_still_loads_does_not_get_the_focus_of_exit() {
+    for (tab, words) in [(Tab::Mods, "Game setup"), (Tab::Create, "Red Saber")] {
+        // The next service starts only after this one ended.
+        let mut window = Window::create_with("landing-exit", "slow_end", every_kind());
+        window.ready().couch = true;
+        window.wait_for_cards();
+        window.ready().open_tab(Tab::Settings);
         window.settle();
-        let mut all = window.named(|_| true);
-        let mut reached = if couch {
-            by_d_pad(&mut window)
-        } else {
-            by_tab(&mut window)
-        };
-        for list in [&mut reached, &mut all] {
-            list.sort();
-            list.dedup();
-        }
-        assert_eq!(reached, all, "{way}");
-        // The page has a card and up to three buttons for each mod.
-        for wanted in ["Red Saber", "broken-one", "Packing", "Copy", "Other tools"] {
-            let there = all.iter().any(|(name, _)| name == wanted);
-            assert!(there, "{way}: {wanted}: {all:#?}");
-        }
-        assert!(all.iter().all(|(name, _)| !name.is_empty()), "{all:#?}");
-        let tried = all.iter().filter(|(name, _)| name == "Try");
-        let of: Vec<&str> = tried.map(|(_, about)| about.as_str()).collect();
-        assert_eq!(of, ["Old Cantina", "Red Saber"], "{way}");
+        focus_on(&mut window, "Exit");
+        assert_eq!(window.focused().0, "Exit");
+        window.ready().stop_helpers();
+        window.ready().open_tab(tab);
+        window.settle();
+        assert!(window.shows("Starting mod service"), "{words}");
+        // A press of A does nothing now. Before, it closed the launcher.
+        assert_eq!(window.focus(), None, "{words}");
+        window.wait_for(words);
+        assert_ne!(window.focused().0, "Exit", "{words}");
     }
 }
 
@@ -244,10 +337,8 @@ fn show_in_create_puts_the_focus_on_the_card_of_the_mod() {
         window.list_mods(mods.clone());
         window.click("Show in Create");
         window.wait_until("the card", |window| {
-            let focus = window.named(|node| node.is_focused());
-            focus
-                .iter()
-                .any(|(name, about)| name == "Bigger Blasters" && !about.is_empty())
+            let focus = window.focus();
+            focus.is_some_and(|(name, about)| name == "Bigger Blasters" && !about.is_empty())
         });
         run_for(&mut window.harness, QUIET);
         let card = window.rect_of("Bigger Blasters");
