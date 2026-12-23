@@ -124,10 +124,7 @@ impl Ready {
     /// window hides until kjk exits.
     fn play(&mut self, ctx: &egui::Context) {
         let stay_alive = self.from_steam || crate::couch::under_steam();
-        // The thread that reads the controllers ends before kjk starts, so
-        // that kjk is the only program that uses them.
-        self.stop_pad_poller();
-        self.create.pictures.stop_now();
+        self.make_way_for_a_game();
         match launch::play(&self.paths, &mut self.config, &self.args) {
             Ok(started) if stay_alive => {
                 // Steam counts the time while the launcher runs: it

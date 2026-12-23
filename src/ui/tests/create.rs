@@ -82,14 +82,14 @@ impl Window {
     /// As `create_with`, once the cards are there.
     pub(super) fn cards(name: &str, mods: Vec<Value>) -> Window {
         let mut window = Window::create_with(name, "ok", mods);
-        window.wait_until("the cards", |window| !window.asking());
-        window.settle();
+        window.wait_for_cards();
         window
     }
 
-    /// Whether the page still waits for the first answer about the mods.
-    fn asking(&self) -> bool {
-        !self.log().contains(ASK) || self.shows("Loading your mods…")
+    /// Waits for the first answer about the mods.
+    pub(super) fn wait_for_cards(&mut self) {
+        self.wait_until("the cards", |window| window.ready().create.mods().is_some());
+        self.settle();
     }
 
     /// Lets the service answer with `mods` from now on. A mod that names no
@@ -162,6 +162,17 @@ impl Window {
             .filter(|node| node.label().as_deref() == Some(name))
             .find_map(|node| node.description())
             .unwrap_or_else(|| panic!("no card {name}: {:#?}", self.words()))
+    }
+
+    /// Whether the button `words` on the card `name` works.
+    pub(super) fn works(&self, name: &str, words: &str) -> bool {
+        let nodes = (self.harness).query_all(egui_kittest::kittest::by().recursive(true));
+        nodes
+            .map(|node| node.accesskit_node())
+            .filter(|node| node.label().as_deref() == Some(words))
+            .find(|node| node.description().as_deref() == Some(name))
+            .map(|node| !node.is_disabled())
+            .unwrap_or_else(|| panic!("no {words} on {name}: {:#?}", self.words()))
     }
 
     /// Where the control or the words `words` start and end on the screen.
@@ -323,10 +334,17 @@ fn a_service_that_cannot_list_the_mods_says_why() {
 fn the_menu_of_a_card_fits_the_place_of_the_mod() {
     // The items of a menu follow the reason why kjk cannot read a mod.
     for (name, items) in [
-        ("Red Saber", &["Open folder", "Show in Mods"][..]),
-        ("Old Cantina", &["Open folder", "Add to Restored and fixed"]),
-        ("Faster Force", &["Open folder", "Add to Default"]),
-        ("Duel Hall", &["Open folder"]),
+        (
+            "Red Saber",
+            &["Try", "Open folder", "Pack", "Show in Mods"][..],
+        ),
+        (
+            "Old Cantina",
+            &["Try", "Open folder", "Pack", "Add to Restored and fixed"],
+        ),
+        // kjk cannot find KOTOR II here.
+        ("Faster Force", &["Open folder", "Pack", "Add to Default"]),
+        ("Duel Hall", &["Open folder", "Pack"]),
         ("broken-one", &["Open folder"]),
     ] {
         let mut window = Window::cards(&format!("menu-{name}"), every_kind());
@@ -353,7 +371,8 @@ fn enter_a_and_x_open_the_menu_of_the_card_with_the_focus() {
         assert!(card.is_some(), "{name}");
         open(&mut window);
         let items = window.menu_items();
-        assert_eq!(items, ["Open folder", "Show in Mods"], "{name}");
+        let all = ["Try", "Open folder", "Pack", "Show in Mods"];
+        assert_eq!(items, all, "{name}");
         window.key(egui::Key::Escape);
         let focus = window.harness.ctx.memory(|m| m.focused());
         assert_eq!(focus, card, "{name}: the card has the focus again");
@@ -438,15 +457,17 @@ fn a_refused_add_says_why() {
     assert!(!window.shows("Undo"), "{:#?}", window.words());
 }
 
+/// How often the launcher opened the folder `path`.
+pub(super) fn opened(path: &Path) -> usize {
+    let opened = OPENED.lock().unwrap();
+    opened.iter().filter(|folder| *folder == path).count()
+}
+
 #[test]
 fn every_open_folder_opens_the_right_folder() {
     let mut window = Window::cards("open-folder", vec![broken()]);
     let folder = window.folder("broken-one");
     let home = folder.parent().unwrap().to_path_buf();
-    let opened = |path: &Path| {
-        let opened = OPENED.lock().unwrap();
-        opened.iter().filter(|folder| *folder == path).count()
-    };
     window.click("Open folder");
     assert_eq!((opened(&home), opened(&folder)), (1, 0), "the header");
     window.click("Open folder @2");

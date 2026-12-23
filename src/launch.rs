@@ -108,6 +108,16 @@ pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Start
         config.launched.push(tag.clone());
         config.save(paths)?;
     }
+    let child = start(&version.dir, &version.exe(), args, &play_env(config))?;
+    Ok(Started {
+        tag,
+        backup: taken,
+        child,
+    })
+}
+
+/// The variables for a kjk that starts a game.
+pub fn play_env(config: &Config) -> Vec<(&'static str, PathBuf)> {
     let mut env = crate::config::kjk_env();
     env.extend(reshade_env());
     if config.skip_splash {
@@ -115,12 +125,7 @@ pub fn play(paths: &Paths, config: &mut Config, args: &[String]) -> Result<Start
         // kjk versions that predate the flag still start without error.
         env.push(("KJK_NO_SPLASH", PathBuf::from("1")));
     }
-    let child = start(&version.dir, &version.exe(), args, &env)?;
-    Ok(Started {
-        tag,
-        backup: taken,
-        child,
-    })
+    env
 }
 
 pub fn save_editor(paths: &Paths, config: &Config) -> Result<(), String> {

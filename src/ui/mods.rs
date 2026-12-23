@@ -451,7 +451,7 @@ impl Ready {
     fn play_from_mods(&mut self, ctx: &egui::Context, game: Game) {
         let direct = self.service.has("play_game").then_some(game);
         let args = game_args(&self.args, direct);
-        self.stop_pad_poller();
+        self.make_way_for_a_game();
         match launch::play(&self.paths, &mut self.config, &args) {
             Ok(started) => self.watch_game(ctx, started.child),
             Err(e) => {

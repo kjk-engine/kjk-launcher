@@ -20,8 +20,7 @@ impl Window {
         }
         window.list_mods(mods);
         window.ready().open_tab(Tab::Create);
-        window.wait_until("the cards", |window| window.ready().create.mods().is_some());
-        window.settle();
+        window.wait_for_cards();
         window
     }
 

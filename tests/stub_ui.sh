@@ -6,6 +6,7 @@
 # when many of them start at the same time.
 here=$(dirname "$0")
 tests=$(dirname "$(readlink "$0")")
+if [ -f "$here/every_game" ]; then STUB_KJK_READY=1; export STUB_KJK_READY; fi
 if [ "$1" = "installs" ]; then exec "$tests/stub_kjk.sh" "$@"; fi
 if [ "$1" = "mod" ] && [ "$2" != "serve" ]; then
   STUB_MOD=$here

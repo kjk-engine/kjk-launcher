@@ -208,14 +208,36 @@ pub fn problem(words: &str, folder: &Path) -> String {
     }
 }
 
-/// `words` with the names of files in `folder` as they are inside it.
-fn without_folder(words: &str, folder: &Path) -> String {
-    let folder = folder.to_string_lossy();
-    if folder.is_empty() {
-        return words.to_string();
+/// The first mistake in `found`, which is what kjk found in the mod in
+/// `folder`. kjk splits the words about one mistake into lines, and only the
+/// first of these lines names the file.
+pub fn first_problem<'a>(
+    found: impl IntoIterator<Item = &'a str>,
+    folder: &Path,
+) -> Option<String> {
+    let mut lines = found.into_iter().map(|line| without_folder(line, folder));
+    let mut first = lines.next()?;
+    let names_file = |line: &String| line.split_once(": ").is_some_and(|(file, _)| is_file(file));
+    for line in lines.take_while(|line| !names_file(line)) {
+        first.push('\n');
+        first.push_str(&line);
     }
+    Some(problem(&first, folder))
+}
+
+/// `words` with the names of files in `folder` as they are inside it. kjk
+/// names such a file with all of its folders, or from the mod's folder on.
+fn without_folder(words: &str, folder: &Path) -> String {
+    let Some(name) = folder.file_name().map(|name| name.to_string_lossy()) else {
+        return words.to_string();
+    };
+    let folder = folder.to_string_lossy();
     ["/", "\\"].iter().fold(words.to_string(), |words, slash| {
-        words.replace(&format!("{folder}{slash}"), "")
+        let words = words.replace(&format!("{folder}{slash}"), "");
+        match words.strip_prefix(&format!("{name}{slash}")) {
+            Some(inside) => inside.to_string(),
+            None => words,
+        }
     })
 }
 

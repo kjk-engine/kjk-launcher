@@ -57,6 +57,7 @@ impl Ready {
         self.offer_undo();
         let changes = self.service.take_changes();
         let answered = self.take_my_mods();
+        self.keep_tools(ctx);
         self.keep_pictures(ctx, answered);
         self.keep_my_mods(ctx, !changes.is_empty());
         self.track_list(ctx, &changes);
@@ -107,11 +108,12 @@ impl Ready {
         self.stop_helpers();
     }
 
-    /// Stops the mod service and the command that makes a picture, and waits
-    /// until they stopped. The service starts again by itself when the
-    /// launcher needs it.
+    /// Stops the mod service and the commands that make a picture or a
+    /// package, and waits until they stopped. The service starts again by
+    /// itself when the launcher needs it.
     pub(super) fn stop_helpers(&mut self) {
         self.create.pictures.stop_now();
+        self.create.tools.stop_now();
         self.service.shut_down();
     }
 
@@ -248,11 +250,12 @@ impl Ready {
         Some(matches!(status, GameStatus::Found { .. }))
     }
 
-    /// Whether kjk runs: the game that Play started, or a kjk that the
-    /// service says runs.
+    /// Whether kjk runs: the game that Play or `Try` started, or a kjk that
+    /// the service says runs.
     pub(super) fn game_running(&self) -> bool {
         self.kjk_running
             || self.playing.is_some()
+            || self.create.tools.trying()
             || (self.service.is_ready() && self.service.view().running)
     }
 

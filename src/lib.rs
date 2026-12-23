@@ -21,6 +21,7 @@ pub mod kjk_settings;
 pub mod launch;
 pub mod lighting;
 pub mod log;
+pub mod mod_answers;
 pub mod mod_list;
 pub mod my_mods;
 pub mod notes;

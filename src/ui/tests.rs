@@ -308,6 +308,7 @@ mod gamescope;
 mod leaving;
 mod library;
 mod list;
+mod mod_tools;
 mod override_card;
 mod pictures;
 mod settings_general;

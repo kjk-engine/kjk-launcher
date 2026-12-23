@@ -89,12 +89,18 @@ Create says which version it needs.
 - Each mod has a card with its game, its name, who made it, and the profiles
   that have it. The filter at the top shows the mods for one game. A mod for
   Jedi Academy shows under All.
+- `Try` starts the game with that mod, and the launcher stays open. The trial
+  does not change your saves. When it fails, the launcher says why and can open
+  the folder with the game's log.
+- `Pack` makes a `.kjkmod` file of the mod, which you can give to other players.
+  The launcher says where the file is. When kjk cannot pack the mod, the launcher
+  names the file and the line with the mistake.
 - `Open folder` on a card opens the folder of that mod, and `Open folder` at the
   top opens the folder of all your mods.
 - A card shows a picture of the mod. While Create is open, kjk makes one by
   itself for an item, a lightsaber, armour, a look or a texture. Other mods show
   a drawing of what they change.
-- Right-click a card for more. `Show in Mods` selects the mod in the Mods tab.
+- Right-click a card for the same buttons and more. `Show in Mods` selects the mod in the Mods tab.
   `Add to` adds a mod to the active profile of its game, and you can undo it.
 - When kjk cannot read a mod, its card says so. The reason is in the menu and
   in the text that shows when you point at the card.

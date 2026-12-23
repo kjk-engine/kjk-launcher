@@ -14,6 +14,7 @@ mod inspector;
 mod lighting;
 mod menu;
 mod mod_service;
+mod mod_tools;
 mod mods;
 mod mods_list;
 pub mod nav;
@@ -38,6 +39,7 @@ use crate::install::{self, Installed, Moved, Progress};
 use crate::kjk_report::{self, Game, GameStatus, Report};
 use crate::kjk_settings;
 use crate::launch::{self, SteamReason};
+use crate::mod_answers::Said;
 use crate::pad::{PadAction, PadKind, PadPoller, PollerMsg, STALE_EVENT_AGE};
 use crate::service::view::{self as mod_view, HistoryLine};
 use crate::service::{self as mod_link, Client};
@@ -237,6 +239,8 @@ enum Notice {
         words: String,
         switch: mod_link::PartSwitch,
     },
+    /// How a trial or a pack ended, with a button that opens a folder.
+    Tool(Said),
 }
 
 /// The open dialog that adds a build of the player's own.
@@ -628,7 +632,7 @@ impl Ready {
     /// Drops an error notice once an action goes ahead, so an old error
     /// does not stay on screen after the player tried again.
     fn clear_error(&mut self) {
-        if matches!(self.notice, Some(Notice::Error(_))) {
+        if matches!(self.notice, Some(Notice::Error(_) | Notice::Tool(_))) {
             self.notice = None;
         }
     }
@@ -1723,12 +1727,23 @@ impl Ready {
             Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
             Some(Notice::Undo { words, .. }) => (Status::Ok, words.clone(), Some("Undo")),
             Some(Notice::Academy { words, .. }) => (Status::Ok, words.clone(), None),
+            Some(Notice::Tool(said)) => {
+                let status = if said.done { Status::Ok } else { Status::Error };
+                // A file manager cannot open in Steam Deck Game Mode.
+                let show = said.show.as_ref().filter(|_| !self.gamescope);
+                (status, said.words.clone(), show.map(|show| show.button))
+            }
             None => return,
         };
         ui.add_space(theme::SPACE_3);
         let click = widgets::notice(ui, status, &words, action);
         if click.dismissed {
             self.notice = None;
+        }
+        if let Some(Notice::Tool(Said { show, .. })) = &self.notice {
+            if let Some(show) = show.as_ref().filter(|_| click.action) {
+                launch::open_folder(&show.folder);
+            }
         }
         // The change after this one may still be on its way.
         if click.action && self.service.can_undo() {

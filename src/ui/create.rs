@@ -4,6 +4,7 @@
 use super::ask::Elsewhere;
 use super::drawings::Drawing;
 use super::menu::{self, MenuPlace};
+use super::mod_tools::Tools;
 use super::mods_list::{menu_item, menu_line};
 use super::pictures::{Loaded, Pictures, Shown};
 use super::*;
@@ -38,6 +39,7 @@ pub(super) struct CreateView {
     /// The open right-click menu, and the folder of its mod.
     pub(super) menu: Option<(MenuPlace, PathBuf)>,
     pub(super) pictures: Pictures,
+    pub(super) tools: Tools,
 }
 
 /// What the launcher saw on the last frame. A change of any of it can mean
@@ -56,7 +58,9 @@ struct Seen {
 /// What the player can do with a mod, from its card or its menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
+    Try,
     OpenFolder,
+    Pack,
     ShowInMods,
     AddToProfile,
 }
@@ -158,7 +162,7 @@ impl Ready {
                     match self.no_service() {
                         Some(why) => self.service_panel(ui, ctx, why),
                         None if self.service.has(MY_MODS) => {
-                            self.create_page(ui);
+                            self.create_page(ui, ctx);
                             self.card_menu(ctx, menu);
                         }
                         None => self.create_needs_newer_kjk(ui, ctx),
@@ -180,13 +184,13 @@ impl Ready {
 
     /// The page while the service answers. A row for another tool goes above
     /// the mods.
-    fn create_page(&mut self, ui: &mut egui::Ui) {
+    fn create_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        self.my_mods_section(ui);
+        self.my_mods_section(ui, ctx);
     }
 
     /// The player's own mods, under one header row.
-    fn my_mods_section(&mut self, ui: &mut egui::Ui) {
+    fn my_mods_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.my_mods_header(ui);
         ui.add_space(theme::SPACE_2);
         let Some(mods) = self.create.mods.clone() else {
@@ -216,7 +220,7 @@ impl Ready {
         for (one, event) in self.cards(ui, &shown) {
             match event {
                 CardEvent::Menu(place) => self.create.menu = Some((place, one.folder.clone())),
-                CardEvent::Act(act) => self.card_act(one, act),
+                CardEvent::Act(act) => self.card_act(ctx, one, act),
             }
         }
     }
@@ -258,10 +262,8 @@ impl Ready {
         let columns = columns(width);
         let card = (width - gap * (columns - 1) as f32) / columns as f32;
         let page = Page {
+            ready: self,
             view: self.service.view(),
-            pictures: &self.create.pictures,
-            gamescope: self.gamescope,
-            menu_of: self.mods.menu_of,
         };
         let mut events = Vec::new();
         for (at, row) in mods.chunks(columns).enumerate() {
@@ -298,15 +300,19 @@ impl Ready {
             self.create.menu = Some((place, folder));
         }
         if let Some(act) = picked {
-            self.card_act(one, act);
+            self.card_act(ctx, one, act);
         }
     }
 
     fn card_menu_items(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<Act> {
         let mut picked = None;
-        let mut item = |ui: &mut egui::Ui, words: &str, act: Act| {
-            if menu_item(ui, words, "", false, true).clicked() {
+        let mut item = |ui: &mut egui::Ui, words: &str, act: Act, cannot: Option<String>| {
+            let item = menu_item(ui, words, "", false, cannot.is_none());
+            if item.clicked() {
                 picked = Some(act);
+            }
+            if let Some(why) = cannot {
+                item.on_hover_text(why);
             }
         };
         if let Some(error) = one.error() {
@@ -316,21 +322,33 @@ impl Ready {
             });
             menu_line(ui);
         }
-        if !self.gamescope {
-            item(ui, "Open folder", Act::OpenFolder);
+        for (act, words, cannot) in self.tools_of(one) {
+            item(ui, words, act, cannot);
         }
         match self.place_in_mods(one) {
             Some(InMods::Shown) => {
                 menu_line(ui);
-                item(ui, "Show in Mods", Act::ShowInMods);
+                item(ui, "Show in Mods", Act::ShowInMods, None);
             }
             Some(InMods::CanAdd(profile)) => {
                 menu_line(ui);
-                item(ui, &format!("Add to {profile}"), Act::AddToProfile);
+                item(ui, &format!("Add to {profile}"), Act::AddToProfile, None);
             }
             None => {}
         }
         picked
+    }
+
+    /// The buttons of a mod, on its card and in its menu, and why a button
+    /// does not work now. A file manager cannot open in Steam Deck Game Mode.
+    fn tools_of(&self, one: &MyMod) -> Vec<(Act, &'static str, Option<String>)> {
+        let mut tools = vec![
+            (Act::Try, "Try", self.cannot_try(one)),
+            (Act::OpenFolder, "Open folder", None),
+            (Act::Pack, "Pack", self.cannot_pack(one)),
+        ];
+        tools.retain(|(act, ..)| !self.gamescope || *act != Act::OpenFolder);
+        tools
     }
 
     /// Where the mod is in the active profile of its game. `None` is for a
@@ -347,8 +365,10 @@ impl Ready {
         })
     }
 
-    fn card_act(&mut self, one: &MyMod, act: Act) {
+    fn card_act(&mut self, ctx: &egui::Context, one: &MyMod, act: Act) {
         match act {
+            Act::Try => self.try_mod(ctx, one),
+            Act::Pack => self.pack_mod(ctx, one),
             Act::OpenFolder => self.open_mod_folder(&one.folder, one.name()),
             Act::ShowInMods => {
                 if let Some(game) = &one.game {
@@ -399,11 +419,8 @@ fn profile_name(view: &View, slug: &str) -> String {
 
 /// What every card of the page needs.
 struct Page<'a> {
+    ready: &'a Ready,
     view: &'a View,
-    pictures: &'a Pictures,
-    gamescope: bool,
-    /// The control whose menu the player asked for with X on a controller.
-    menu_of: Option<egui::Id>,
 }
 
 impl Page<'_> {
@@ -416,7 +433,8 @@ impl Page<'_> {
         (ui.painter()).rect_filled(rect, egui::CornerRadius::same(radius), theme::SURFACE);
         let mut picture = rect;
         picture.max.y = rect.top() + theme::CARD_PICTURE;
-        let shown = self.pictures.of(one);
+        let shown = self.ready.create.pictures.of(one);
+        let working = self.ready.create.tools.word(&one.folder);
         self.picture(ui, picture, one, &shown);
 
         let inner = rect.shrink2(theme::CARD_PAD);
@@ -425,14 +443,15 @@ impl Page<'_> {
             (picture.bottom() + theme::CARD_PAD.y)..=(inner.bottom() - theme::COMPACT),
         );
         let full = one.in_full(|slug| profile_name(self.view, slug));
-        let hover = self.words(ui, text, one, &full);
+        let hover = self.words(ui, text, one, &full, working);
         let mut about = match (one.error(), one.game_tag()) {
             (Some(error), _) => format!("{CANNOT_READ}. {error}"),
             (None, Some(game)) => format!("{game} · {full}"),
             (None, None) => full,
         };
-        if matches!(shown, Shown::Making) {
-            about = format!("{about} · {MAKING}");
+        let making = matches!(shown, Shown::Making).then_some(MAKING);
+        for word in working.into_iter().chain(making) {
+            about = format!("{about} · {word}");
         }
         widgets::name(&card, one.name());
         widgets::describe(ui, &card, &about);
@@ -442,7 +461,9 @@ impl Page<'_> {
         // The keyboard and a controller open the menu of a card with the
         // button that presses a control. A click of the mouse does nothing.
         let pressed = card.clicked() && card.interact_pointer_pos().is_none();
-        let mut event = menu::opens(ui, &card, self.menu_of)
+        // X on a controller asks for the menu of a control.
+        let menu_of = self.ready.mods.menu_of;
+        let mut event = menu::opens(ui, &card, menu_of)
             .or_else(|| pressed.then(|| MenuPlace::of(&card)))
             .map(CardEvent::Menu);
         if !hover.is_empty() {
@@ -469,17 +490,21 @@ impl Page<'_> {
     /// The buttons of a card, which say the mod's name to a screen reader.
     fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<CardEvent> {
         let mut event = None;
-        let mut button = |ui: &mut egui::Ui, words: &str, act: Act| {
-            let button = widgets::compact_button(ui, words);
+        for (act, words, cannot) in self.ready.tools_of(one) {
+            let button = ui.add_enabled_ui(cannot.is_none(), |ui| match act {
+                Act::Pack => widgets::ghost_button(ui, words, None),
+                _ => widgets::compact_button(ui, words),
+            });
+            let mut button = button.inner;
             widgets::describe(ui, &button, one.name());
+            if let Some(why) = cannot {
+                button = button.on_disabled_hover_text(why);
+            }
             if button.clicked() {
                 event = Some(CardEvent::Act(act));
-            } else if let Some(place) = menu::opens(ui, &button, self.menu_of) {
+            } else if let Some(place) = menu::opens(ui, &button, self.ready.mods.menu_of) {
                 event = Some(CardEvent::Menu(place));
             }
-        };
-        if !self.gamescope {
-            button(ui, "Open folder", Act::OpenFolder);
         }
         event
     }
@@ -517,8 +542,16 @@ impl Page<'_> {
 
     /// Paints the name of the mod and the line about it in `rect`. Returns
     /// what the pointer shows on them, which is all that did not fit. `full`
-    /// has every maker and every profile.
-    fn words(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod, full: &str) -> String {
+    /// has every maker and every profile. `working` says what kjk does with
+    /// the mod now.
+    fn words(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        one: &MyMod,
+        full: &str,
+        working: Option<&str>,
+    ) -> String {
         let (left, room) = (rect.left(), rect.width());
         let middle = rect.top() + theme::CARD_NAME / 2.0;
         let (_, cut) = widgets::paint_centred_within(
@@ -532,6 +565,8 @@ impl Page<'_> {
         );
         let (line, color, more) = if let Some(error) = one.error() {
             (CANNOT_READ.to_string(), theme::ERROR, Some(error))
+        } else if let Some(working) = working {
+            (working.to_string(), theme::OK, Some(full))
         } else {
             let place = one.place(|slug| profile_name(self.view, slug));
             let line = match one.maker() {
