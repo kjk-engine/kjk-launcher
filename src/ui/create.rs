@@ -13,6 +13,7 @@ use crate::service::view::{Access, Listing, ModRow, View};
 use crate::service::Query;
 use crate::widgets::Cell;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The feature of a mod service that lists the player's own mods.
@@ -114,11 +115,11 @@ impl Ready {
     /// they can have changed. `changed` is whether the service told of a
     /// change since the last frame.
     pub(super) fn keep_my_mods(&mut self, ctx: &egui::Context, changed: bool) {
-        // Mods needs the list to know which mods kjk Studio can open.
-        let mine = |listing: &Listing| listing.mods.iter().any(ModRow::mine);
+        // Mods says which mods are the player's own, and which of them kjk Studio
+        // can open. A mod from the library is none of them.
+        let maybe = |row: &ModRow| row.library.is_none() && !row.foundation();
         let for_mods = self.tab == Tab::Mods
-            && self.can_have_studio()
-            && self.mods.seen.as_deref().is_some_and(mine);
+            && (self.mods.seen.as_ref()).is_some_and(|listing| listing.mods.iter().any(maybe));
         let focused = ctx.input(|i| i.focused);
         let seen = Seen {
             open: self.tab == Tab::Create,
@@ -150,6 +151,27 @@ impl Ready {
         } else if let Some(age) = age.filter(|_| seen.open && focused) {
             ctx.request_repaint_after(ASK_EVERY - age);
         }
+    }
+
+    /// The mods of `listing` that are the player's own. The service's list of
+    /// My mods says so. For a kjk without that list, and until the list is
+    /// there, the names of the folders do.
+    pub(super) fn my_mods_in(&mut self, listing: &Arc<Listing>) -> Arc<BTreeSet<String>> {
+        let mods = (self.create.mods.clone()).filter(|_| self.service.has(MY_MODS));
+        let mut kept = std::mem::take(&mut self.mods.own);
+        let own = kept.get((listing.clone(), mods), |(listing, mods)| {
+            let own = |row: &&ModRow| match (mods, self.folder_path(row)) {
+                (Some(mods), Some(folder)) => {
+                    (mods.iter()).any(|one| my_mods::same_folder(&one.folder, &folder))
+                }
+                _ => row.in_my_mods(),
+            };
+            let own = listing.mods.iter().filter(own);
+            Arc::new(own.map(|row| row.name.clone()).collect())
+        });
+        let own = own.clone();
+        self.mods.own = kept;
+        own
     }
 
     /// The Create tab, which scrolls as a whole. Until the mod service

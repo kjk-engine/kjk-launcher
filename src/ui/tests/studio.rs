@@ -77,11 +77,12 @@ fn the_page_versions_installs_and_removes_kjk_studio() {
     window.click(BUTTON);
     window.wait_for(INSTALLED);
     let installed = ["0.27.0, Installed, 1 KB", "Remove", BUTTON];
+    window.wait_for(installed[0]);
     assert_eq!(window.studio_lines(), installed);
 
     window.click(BUTTON);
     window.wait_for("The kjk Studio of kjk 0.27.0 is deleted from this computer.");
-    assert!(window.shows("It frees 1 KB."), "{:#?}", window.words());
+    assert!(window.shows("This frees 1 KB."), "{:#?}", window.words());
     window.click("Cancel");
     assert_ne!(names(&dir), before);
     window.click(BUTTON);
@@ -194,22 +195,43 @@ fn a_build_of_the_player_uses_the_kjk_studio_in_its_folder() {
 fn each_version_shows_the_size_of_its_own_files() {
     let mut window = Window::versions("studio-sizes", vec![]);
     let old = window.install("v0.26.0");
-    let bare = window.ready().sizes[&old];
+    window.wait_until("the size", |window| window.ready().sizes_of(&old).is_some());
+    let bare = window.ready().sizes_of(&old).unwrap().all();
     studio_in(&old.join("studio"), &"x".repeat(5000));
     window.ready().refresh();
-    window.settle();
-    assert!(window.shows("0.26.0, Installed, 5 KB"));
+    window.wait_for("0.26.0, Installed, 5 KB");
     let own = format!("0.26.0, {}", size(bare));
     assert!(window.shows(&own), "{own}: {:#?}", window.words());
 
-    // The question counts everything that goes.
-    window.ready().confirm = Some(Confirm::Uninstall("v0.26.0".into()));
-    window.settle();
-    assert!(window.shows(&format!("frees {}", size(bare + 5000))));
-    assert!(window.shows("Its kjk Studio is deleted too. Your mods stay."));
-    window.ready().confirm = Some(Confirm::DeleteOlder);
-    window.settle();
-    assert!(window.shows("The kjk Studio of a deleted version is deleted too."));
+    // The questions count everything that goes. They say no number until the
+    // launcher knows it, and only the page Versions looks for it.
+    let frees = format!("This frees {}.", size(bare + 5000));
+    for known in [true, false] {
+        if !known {
+            window.ready().open_tab(Tab::Play);
+            window.ready().sizes = Default::default();
+        }
+        for (question, what, studio) in [
+            (
+                Confirm::Uninstall("v0.26.0".into()),
+                "kjk 0.26.0 is",
+                "Its kjk Studio is deleted too. Your mods stay.",
+            ),
+            (
+                Confirm::DeleteOlder,
+                "1 older version is",
+                "The kjk Studio of a deleted version is deleted too.",
+            ),
+        ] {
+            window.ready().confirm = Some(question);
+            window.settle();
+            assert!(window.shows(&format!("{what} deleted from this computer.")));
+            assert_eq!(window.shows(&frees), known, "{:#?}", window.words());
+            assert!(!window.shows("frees 0"));
+            assert!(window.shows(studio));
+        }
+        window.ready().confirm = None;
+    }
 }
 
 #[test]

@@ -370,7 +370,7 @@ list_other_k1() {
 needs_ja() {
   paused=
   if [ "$(ja_state)" != on ]; then paused=',"paused":"M103"'; fi
-  layer "$1" mod_folder true "$paused" "\"title\":\"$2\",\"path\":\"/kjk/mods/library/$1/1.0\""
+  layer "$1" mod_folder true "$paused,\"library\":\"$1@1.0\"" "\"title\":\"$2\",\"path\":\"/kjk/mods/library/$1/1.0\""
 }
 
 # The problem that pauses the mod $1 while Jedi Academy is off or missing.

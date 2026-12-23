@@ -28,8 +28,8 @@ pub(super) struct StudioView {
     /// What the launcher can do about it for the selected version. `None`
     /// without a version, and until the launcher looked for it.
     state: Option<State>,
-    /// Whether the job that runs installs it.
-    installing: bool,
+    /// The version whose kjk Studio the job that runs installs.
+    installing: Option<String>,
     /// The start of the last few seconds.
     opening: Option<Opening>,
     /// How the first seconds of each start went, with the time of the start.
@@ -45,7 +45,7 @@ impl Default for StudioView {
             installed: HashMap::new(),
             beside: Later::default(),
             state: None,
-            installing: false,
+            installing: None,
             opening: None,
             told: mpsc::channel(),
         }
@@ -79,10 +79,10 @@ impl StudioView {
             .collect();
     }
 
-    /// The bytes of the kjk Studio that the launcher installed in the folder
-    /// `dir` of a version.
-    pub(super) fn size_in(&self, dir: &Path) -> Option<u64> {
-        self.installed.get(dir)?.installed
+    /// Whether the version in the folder `dir` has a kjk Studio that the
+    /// launcher installed.
+    pub(super) fn is_in(&self, dir: &Path) -> bool {
+        self.installed.get(dir).is_some_and(|found| found.installed)
     }
 
     /// The words on the row of the mod in `folder` while kjk Studio opens it.
@@ -91,8 +91,7 @@ impl StudioView {
         (project == Some(folder)).then_some("Opening in kjk Studio")
     }
 
-    /// The words of a button that opens kjk Studio without a mod. It works
-    /// while kjk Studio opens, because a second press wants the same.
+    /// The words of a button that opens kjk Studio without a mod.
     pub(super) fn open_words(&self) -> &'static str {
         if self.opening.is_some() {
             "Opening Studio"
@@ -168,7 +167,7 @@ impl Ready {
     /// The folder of a mod of the list on Mods, when kjk Studio can open the
     /// mod.
     pub(super) fn studio_folder(&self, row: &ModRow) -> Option<PathBuf> {
-        if !row.mine() || !self.can_have_studio() {
+        if !self.can_have_studio() {
             return None;
         }
         let (mods, folder) = (self.create.mods.as_ref()?, self.folder_path(row)?);
@@ -177,17 +176,37 @@ impl Ready {
         Some(one.folder.clone())
     }
 
-    /// Why `Open Studio` does not work for a mod now.
+    /// Why `Open Studio` does not work now.
     pub(super) fn cannot_open_studio(&self) -> Option<String> {
         if self.studio.opening.is_some() {
             return Some("kjk Studio is opening.".into());
         }
-        if self.studio.installing {
-            return Some("The launcher is installing kjk Studio.".into());
-        }
         // A download changes no files of a kjk Studio that is there.
-        let waits = |job: &Job| !(self.has_studio() && job.kind == JobKind::Download);
-        (self.job.as_ref().is_some_and(waits)).then(|| mod_tools::WAIT.into())
+        let there = self.has_studio();
+        let waits = |job: &Job| !(there && job.kind == JobKind::Download);
+        let job = self.job.as_ref().filter(|job| waits(job));
+        job.and_then(|_| self.cannot_install_studio())
+    }
+
+    /// Why `Install Studio` does not work now. The launcher does one job at a
+    /// time, and that can be the kjk Studio of another version.
+    fn cannot_install_studio(&self) -> Option<String> {
+        self.job.as_ref()?;
+        Some(match &self.studio.installing {
+            Some(_) if self.installs_studio() => "The launcher is installing kjk Studio.".into(),
+            Some(tag) => {
+                let version = release_menu::title(tag);
+                format!("The launcher is installing the kjk Studio of {version}.")
+            }
+            None => mod_tools::WAIT.into(),
+        })
+    }
+
+    /// Whether the job that runs installs the kjk Studio of the selected
+    /// version.
+    fn installs_studio(&self) -> bool {
+        let tag = self.studio.installing.as_ref();
+        tag.is_some() && tag == self.config.current.as_ref()
     }
 
     /// Opens kjk Studio, with the mod in the folder and with the name in
@@ -242,7 +261,7 @@ impl Ready {
             return;
         }
         const WHAT: &str = "Edit areas, conversations and quests.";
-        let installing = self.job.as_ref().filter(|_| self.studio.installing);
+        let installing = self.job.as_ref().filter(|_| self.installs_studio());
         let stage = installing.map(Job::stage);
         let version = self.current().filter(|version| !version.is_own());
         let (words, button) = match (&stage, &self.studio.state) {
@@ -261,8 +280,10 @@ impl Ready {
             (None, Some(State::None(why))) => (why.clone(), None),
             (None, None) => (String::new(), None),
         };
-        // Another download can run, which the player sees on Play.
-        let waits = self.job.is_some() && button == Some(INSTALL_STUDIO);
+        let cannot = match button {
+            Some(INSTALL_STUDIO) => self.cannot_install_studio(),
+            _ => self.cannot_open_studio(),
+        };
         let mut pressed = false;
         let panel = ui.scope(|ui| {
             widgets::panel_with(ui, theme::TOOL_PAD, |ui| {
@@ -289,13 +310,8 @@ impl Ready {
                             job.cancel_button(ui);
                         }
                         let Some(words) = button else { return };
-                        let button =
-                            ui.add_enabled_ui(!waits, |ui| widgets::primary_button(ui, words));
-                        let mut button = button.inner;
+                        let button = unless(ui, cannot, |ui| widgets::primary_button(ui, words));
                         widgets::describe(ui, &button, studio::NAME);
-                        if waits {
-                            button = button.tip_disabled(mod_tools::WAIT);
-                        }
                         pressed = button.clicked();
                     });
                 });
@@ -325,11 +341,10 @@ impl Ready {
     fn look_for_studio(&mut self, ctx: &egui::Context) -> Option<State> {
         let version = self.current()?.clone();
         let found = if version.is_own() {
-            let key = (version.exe(), self.visit);
             let look = version.clone();
-            let known = (self.studio.beside).get(ctx, key.clone(), move |_| studio::find(&look));
-            // The last look can be about another build.
-            known.filter(|(of, _)| of.0 == key.0)?.1.clone()
+            let look = move |_: &PathBuf| studio::find(&look);
+            let beside = &mut self.studio.beside;
+            (beside.on_visit(ctx, version.exe(), self.visit, look)?).clone()
         } else {
             self.studio.installed.get(&version.dir).cloned()
         };
@@ -367,17 +382,15 @@ impl Ready {
             return;
         }
         let (release, downloads) = (release.clone(), self.paths.downloads.clone());
-        let title = format!(
-            "Installing kjk Studio for {}",
-            release_menu::title(&version.tag)
-        );
+        let tag = version.tag.clone();
+        let title = format!("Installing kjk Studio for {}", release_menu::title(&tag));
         self.start_job(ctx, title, JobKind::Download, move |progress| {
             Outcome::StudioInstalled {
                 result: studio::install(&version, &release, &downloads, progress),
                 tag: version.tag,
             }
         });
-        self.studio.installing = true;
+        self.studio.installing = Some(tag);
     }
 
     /// Deletes the kjk Studio that the launcher installed for `tag`.
@@ -397,7 +410,7 @@ impl Ready {
 
     /// Says how an install or a removal of kjk Studio ended.
     pub(super) fn studio_finished(&mut self, outcome: Outcome) {
-        self.studio.installing = false;
+        self.studio.installing = None;
         self.notice = Some(match outcome {
             Outcome::StudioInstalled {
                 tag,
@@ -452,7 +465,8 @@ impl Ready {
             lines.push((tag.clone(), line(tag, "Not installed", *bytes), INSTALL));
         }
         for version in &self.installed {
-            if let Some(bytes) = self.studio.size_in(&version.dir) {
+            if self.studio.is_in(&version.dir) {
+                let bytes = self.sizes_of(&version.dir).map_or(0, |sizes| sizes.studio);
                 let place = if Some(&version.tag) == selected.as_ref() {
                     0
                 } else {
@@ -491,7 +505,7 @@ impl Ready {
         match state {
             Some(State::None(why)) => widgets::muted(ui, why),
             Some(State::Installed(Found {
-                installed: None, ..
+                installed: false, ..
             })) => {
                 let title = release_menu::title(&selected.unwrap_or_default());
                 widgets::muted(
@@ -534,12 +548,14 @@ fn not_opened(first: First) -> Option<Said> {
     })
 }
 
-/// A compact button that opens a mod in kjk Studio, and `cannot` says why it
-/// does not work now.
-pub(super) fn open_button(ui: &mut egui::Ui, cannot: Option<String>) -> egui::Response {
-    let button = ui.add_enabled_ui(cannot.is_none(), |ui| {
-        widgets::compact_button(ui, OPEN_STUDIO)
-    });
+/// The button that `draw` draws. It does not work when `cannot` says why, and
+/// its hover text says that then.
+pub(super) fn unless(
+    ui: &mut egui::Ui,
+    cannot: Option<String>,
+    draw: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let button = ui.add_enabled_ui(cannot.is_none(), draw);
     match cannot {
         Some(why) => button.inner.tip_disabled(why),
         None => button.inner,

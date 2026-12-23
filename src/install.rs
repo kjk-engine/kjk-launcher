@@ -3,6 +3,7 @@
 //! `.partial` folder, then rename it into place.
 
 use crate::config::{file_safe, write_atomic, Config, Paths};
+use crate::folders::not_while_drawing;
 use crate::github::{self, compare, Asset, Release};
 use crate::launch::Programs;
 use crate::unpack;
@@ -150,15 +151,17 @@ pub fn installed(paths: &Paths) -> Vec<Installed> {
 
 /// Bytes in a folder and everything under it.
 pub fn dir_size(dir: &Path) -> u64 {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(t) if t.is_dir() => dir_size(&entry.path()),
-            _ => entry.metadata().map_or(0, |m| m.len()),
-        })
-        .sum()
+    not_while_drawing();
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.map(|entry| entry_size(&entry)).sum()
+}
+
+/// Bytes in a file, or in a folder and everything under it.
+pub fn entry_size(entry: &fs::DirEntry) -> u64 {
+    match entry.file_type() {
+        Ok(kind) if kind.is_dir() => dir_size(&entry.path()),
+        _ => entry.metadata().map_or(0, |about| about.len()),
+    }
 }
 
 /// Deletes what is left of earlier uninstalls that could not finish, of

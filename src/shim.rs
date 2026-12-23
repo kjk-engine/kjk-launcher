@@ -20,6 +20,7 @@
 //! with kjk's exit code. A switch rewrites only `kjk.target`.
 
 use crate::config::write_atomic;
+use crate::folders::not_while_drawing;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,7 @@ fn command(target: &Path, args: &[OsString]) -> Result<Command, String> {
 /// `skills/kjk-mods/SKILL.md` in that folder or one of the three above it,
 /// where a build of the player's own finds its repository's copy.
 pub fn skill(dir: &Path) -> Option<PathBuf> {
+    not_while_drawing();
     dir.ancestors()
         .take(4)
         .map(|folder| folder.join("skills").join("kjk-mods").join("SKILL.md"))

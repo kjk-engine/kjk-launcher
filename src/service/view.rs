@@ -260,7 +260,7 @@ impl GameLine {
 }
 
 /// A profile's health, as one line and as counts.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Health {
     /// `ready`, or `cant_start` when the game itself cannot load.
@@ -554,7 +554,7 @@ impl HistoryLine {
 
 /// The reply to `list`: the mods of one profile in load order, with its
 /// health and its issues.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Listing {
     /// The profile's slug.
@@ -601,7 +601,7 @@ impl Listing {
 
 /// The parts of the game that a profile uses (`setup` in the reply to
 /// `list`).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Setup {
     pub game: GameSetup,
@@ -611,7 +611,7 @@ pub struct Setup {
     pub workshop: WorkshopSetup,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct GameSetup {
     /// The profile's own combat mode: `ja`, `advanced` or the ID of a mod.
@@ -620,7 +620,7 @@ pub struct GameSetup {
 }
 
 /// Jedi Academy in a profile.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct AcademySetup {
     /// Whether the profile has Jedi Academy on. It can be on while kjk does
@@ -645,7 +645,7 @@ pub enum AcademyState {
 }
 
 /// The game's Override folder in a profile.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct OverrideSetup {
     pub on: bool,
@@ -653,7 +653,7 @@ pub struct OverrideSetup {
 }
 
 /// The Steam Workshop in a profile.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct WorkshopSetup {
     /// Whether the game reads Steam Workshop items. KOTOR does not.
@@ -666,7 +666,7 @@ pub struct WorkshopSetup {
 /// The titles of the Steam Workshop items that the launcher knows, by the
 /// item's number. Only the list of KOTOR II has items, but the history, an
 /// undo and an AI's plan also name them while Mods shows KOTOR.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemTitles(HashMap<String, String>);
 
 impl ItemTitles {
@@ -694,7 +694,7 @@ impl ItemTitles {
 }
 
 /// One installed Steam Workshop item.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct WorkshopItem {
     pub id: String,
@@ -724,7 +724,7 @@ impl WorkshopItem {
 }
 
 /// One layer of a profile in the reply to `list`.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ModRow {
     /// The layer's name, which the commands use, such as `k1cp`.
@@ -763,9 +763,10 @@ impl ModRow {
             .unwrap_or(&self.name)
     }
 
-    /// Whether the mod is one of the player's own mods in My mods
-    /// (`<kjk>/studio/projects/`).
-    pub fn mine(&self) -> bool {
+    /// Whether the folder of the mod is in kjk's own folder for My mods
+    /// (`<kjk>/studio/projects/`). The player can choose another folder, which
+    /// only the service knows.
+    pub fn in_my_mods(&self) -> bool {
         self.untrusted_metadata
             .get("path")
             .and_then(Value::as_str)
@@ -774,7 +775,7 @@ impl ModRow {
 }
 
 /// One issue of a profile in the reply to `list`.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Issue {
     /// The stable code, such as `M202`.
@@ -893,7 +894,7 @@ fn name_mods(
 
 /// A fix of an issue: a button's label and the text commands it runs as
 /// one revision.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Fix {
     pub label: String,
@@ -901,7 +902,7 @@ pub struct Fix {
 }
 
 /// A named group of mods (`[[manager.groups]]` in the profile).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Group {
     pub name: String,

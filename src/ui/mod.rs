@@ -50,6 +50,7 @@ use crate::service::view::{self as mod_view, HistoryLine};
 use crate::service::{self as mod_link, Client};
 use crate::shot::{self, Shot};
 use crate::size::size;
+use crate::studio::Sizes;
 use crate::theme::{self, Text};
 use crate::versions as release_menu;
 use crate::widgets::{self, Status, Tip as _};
@@ -400,7 +401,11 @@ struct Ready {
     installed: Vec<Installed>,
     /// The builds the player added by hand.
     own: Vec<Installed>,
-    sizes: HashMap<PathBuf, u64>,
+    /// The sizes of the installed versions, by their folders. The key has the
+    /// folders and `refreshed`.
+    sizes: Later<(Vec<PathBuf>, u64), HashMap<PathBuf, Sizes>>,
+    /// How often the launcher looked at the installed versions.
+    refreshed: u64,
     releases: Vec<Release>,
     backups: Vec<Backup>,
     /// The check in progress: kjk's releases and the launcher's own.
@@ -601,7 +606,8 @@ impl App {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
                     own: Vec::new(),
-                    sizes: HashMap::new(),
+                    sizes: Later::default(),
+                    refreshed: 0,
                     backups: Vec::new(),
                     paths,
                     config,
@@ -801,11 +807,7 @@ impl Ready {
             }
         }
         self.studio.refresh(&self.installed);
-        self.sizes = self
-            .installed
-            .iter()
-            .map(|i| (i.dir.clone(), install::dir_size(&i.dir)))
-            .collect();
+        self.refreshed += 1;
         self.backups = backup::list(&self.paths);
         let known = self
             .config

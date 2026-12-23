@@ -235,8 +235,9 @@ impl Ready {
             widgets::section_label(ui, "Setup");
             if self.has_studio() && !self.gamescope {
                 widgets::at_end(ui, egui::Align::Center, |ui| {
-                    let link = widgets::text_button(ui, self.studio.open_words());
-                    if link.clicked() {
+                    let words = self.studio.open_words();
+                    let link = |ui: &mut egui::Ui| widgets::text_button(ui, words);
+                    if studio::unless(ui, self.cannot_open_studio(), link).clicked() {
                         self.open_studio(&ui.ctx().clone(), None);
                     }
                 });

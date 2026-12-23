@@ -12,7 +12,9 @@ use super::mods::NameDialog;
 use super::setup_rows::{item_menu_items, ItemAction};
 use super::*;
 use crate::game_setup::{self, Part, Unfolded};
+use crate::kept::Kept;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
+use crate::my_mods::MyMod;
 use crate::service::names::{plain, quoted};
 use crate::service::view::{actor_name, count, Change, Issue, Listing, ModRow};
 use crate::service::{Edit, Query};
@@ -36,10 +38,15 @@ const DROP_LINE: f32 = 2.0;
 /// service has not answered an edit.
 pub(super) type Local = Box<dyn FnOnce(&mut Listing)>;
 
+/// A list, and the player's own mods when the service names them.
+type OwnKey = (Arc<Listing>, Option<Arc<Vec<MyMod>>>);
+
 /// The Mods tab's own state.
 #[derive(Default)]
 pub(super) struct ModsView {
     pub(super) filter: list::Filter,
+    /// The player's own mods in a list, by the list and by My mods.
+    pub(super) own: Kept<OwnKey, Arc<BTreeSet<String>>>,
     pub(super) selection: list::Selection,
     /// Whether Game setup shows each part of the game.
     setup_open: bool,
@@ -503,6 +510,7 @@ impl Ready {
     /// The layout of `listing`, which stays the same until the list, the
     /// filter or the folds change, and the mods that Review is about.
     fn keep_layout(&mut self, listing: &Arc<Listing>) -> Arc<list::Layout> {
+        self.mods.filter.mine = self.my_mods_in(listing);
         let missed = self.catch_up_in(&listing.profile);
         let none = BTreeSet::new();
         let folded = (self.config.mods_folded.get(&listing.profile)).unwrap_or(&none);

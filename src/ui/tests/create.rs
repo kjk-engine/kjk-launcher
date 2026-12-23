@@ -6,6 +6,7 @@ use super::turned_text::painted;
 use super::*;
 use crate::launch::tests::OPENED;
 use crate::service::Query;
+use crate::ui::create::MY_MODS;
 use serde_json::{json, Value};
 
 /// How the launcher asks for the player's own mods.
@@ -94,6 +95,18 @@ impl Window {
         self.wait_until("the rows", |window| {
             let ready = window.ready();
             ready.create.mods().is_some() && !ready.service.view().profiles.is_empty()
+        });
+        self.settle();
+    }
+
+    /// Waits until Mods knows the last list of the player's own mods.
+    pub(super) fn shows_own_mods(&mut self) {
+        self.wait_for("Game setup");
+        self.ready().create.due = true;
+        self.wait_until("the list of My mods", |window| {
+            let ready = window.ready();
+            let has = ready.service.has(MY_MODS);
+            !has || !ready.create.due && !ready.service.asking(Query::MyMods)
         });
         self.settle();
     }
@@ -260,6 +273,34 @@ fn without_kjk_create_offers_to_install_it() {
     window.settle();
     assert!(window.shows("kjk is not installed yet"));
     assert!(window.shows("Install kjk"), "{:#?}", window.words());
+}
+
+/// The player can keep their own mods in another folder than the one in kjk's
+/// folder. In the mode `ok` the mod is not in that one.
+#[test]
+fn mods_knows_the_own_mods_of_the_player_from_the_list_of_my_mods() {
+    let name = "Bigger Blasters";
+    for (mode, listed, own) in [
+        ("ok", true, true),
+        ("ok", false, false),
+        ("mine", false, false),
+        // This kjk has no list of My mods.
+        ("m4", false, true),
+    ] {
+        let mut window = Window::mods(&format!("own-{mode}-{listed}"), mode, K1);
+        let mut one = mine("bigger-blasters", name, "You", K1, &["restored"]);
+        one["folder"] = json!(window.dir.join("bigger-blasters"));
+        window.list_mods(if listed { vec![one] } else { Vec::new() });
+        window.shows_own_mods();
+        window.click(name);
+        assert_eq!(window.shows("My mod"), own, "{mode}, {listed}");
+        let says = window.shows("This is one of your mods in My mods.");
+        assert_eq!(says, own, "{mode}, {listed}");
+        window.ready().set_inspector(false);
+        window.ready().mods.filter.only = Some(crate::mod_list::Only::Mine);
+        window.settle();
+        assert_eq!(window.shows(name), own, "{mode}, {listed}");
+    }
 }
 
 #[test]
@@ -666,8 +707,8 @@ fn every_open_folder_opens_the_right_folder() {
 
 #[test]
 fn the_launcher_asks_for_the_mods_when_they_can_have_changed() {
-    let mut window = Window::open("asks", "ok", |_| {});
-    window.wait_for("Game setup");
+    // Each mod of KOTOR II is from the library.
+    let mut window = Window::mods("asks", "ok", TSL);
     window.never_sent(ASK);
     window.list_mods(every_kind());
     window.ready().open_tab(Tab::Create);

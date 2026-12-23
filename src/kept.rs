@@ -81,10 +81,32 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Later<K, T> {
         self.found.as_ref()
     }
 
+    /// The value found last, without a new look.
+    pub fn last(&self) -> Option<&T> {
+        self.found.as_ref().map(|(_, value)| value)
+    }
+
     /// Whether a value was found or asked for already, for a test.
     #[cfg(test)]
     pub fn looked(&self) -> bool {
         self.found.is_some() || self.asked.is_some()
+    }
+}
+
+impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Later<(K, u64), T> {
+    /// The value for `key`, which another thread finds again for each `visit`
+    /// of the player. The value of the last visit shows until then. It is
+    /// `None` until there is one for this `key`.
+    pub fn on_visit(
+        &mut self,
+        ctx: &egui::Context,
+        key: K,
+        visit: u64,
+        find: impl FnOnce(&K) -> T + Send + 'static,
+    ) -> Option<&T> {
+        let found = self.get(ctx, (key.clone(), visit), move |(key, _)| find(key));
+        let same = found.filter(|((of, _), _)| *of == key);
+        same.map(|(_, value)| value)
     }
 }
 
@@ -134,6 +156,24 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(get(&mut later), last);
+        }
+    }
+
+    #[test]
+    fn a_new_visit_shows_the_last_value_and_a_new_key_shows_none() {
+        let ctx = egui::Context::default();
+        let mut later = Later::default();
+        let mut look = |key: i32, visit| later.on_visit(&ctx, key, visit, |key| key * 10).copied();
+        for key in [1, 2] {
+            assert_eq!(look(key, 1), None);
+            for _ in 0..1000 {
+                if look(key, 1).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(look(key, 1), Some(key * 10));
+            assert_eq!(look(key, 2), Some(key * 10));
         }
     }
 }

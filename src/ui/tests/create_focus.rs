@@ -305,10 +305,21 @@ fn the_hint_bar_fits_the_control_with_the_focus() {
     }
 }
 
-/// Mods with the inspector of Bigger Blasters, which is one of the player's
-/// own mods in the modes `mine` and `m4`.
-fn blasters(name: &str, mode: &str) -> Window {
-    let mut window = Window::mods(name, mode, K1);
+/// Bigger Blasters in the list of My mods, with the folder that it has in the
+/// mode `mine`.
+fn blasters() -> Value {
+    let used_by = ["restored"];
+    let mut own = mine("bigger-blasters", "Bigger Blasters", "You", K1, &used_by);
+    own["folder"] = json!("/kjk/studio/projects/bigger-blasters");
+    own
+}
+
+/// Mods with the inspector of Bigger Blasters. It is one of the player's own
+/// mods in the modes `mine` and `m4`.
+fn inspected(name: &str, mode: &str) -> Window {
+    let mut window = Window::open(name, mode, |_| {});
+    window.list_mods(vec![blasters()]);
+    window.shows_own_mods();
     window.click("Bigger Blasters");
     window.wait_for("Needs");
     window
@@ -321,7 +332,7 @@ fn only_a_mod_that_create_lists_has_the_link_to_it() {
         ("mine", true, true),
         ("m4", true, false),
     ] {
-        let mut window = blasters(&format!("link-{mode}"), mode);
+        let mut window = inspected(&format!("link-{mode}"), mode);
         assert_eq!(
             window.shows("This is one of your mods in My mods."),
             own,
@@ -338,22 +349,14 @@ fn show_in_create_puts_the_focus_on_the_row_of_the_mod() {
     // The row is below the end of the window.
     let mut mods = numbered(24);
     let old = mods.clone();
-    let mut own = mine(
-        "bigger-blasters",
-        "Bigger Blasters",
-        "You",
-        K1,
-        &["restored"],
-    );
-    own["folder"] = json!("/kjk/studio/projects/bigger-blasters");
-    mods.push(own);
+    mods.push(blasters());
     for (name, couch, seen, filter) in [
         ("first", false, None, "All"),
         ("first-pad", true, None, "All"),
         ("filter", true, Some(&mods), "KOTOR II"),
         ("new-mod", false, Some(&old), "All"),
     ] {
-        let mut window = blasters(&format!("row-{name}"), "mine");
+        let mut window = inspected(&format!("row-{name}"), "mine");
         window.ready().couch = couch;
         if let Some(seen) = seen {
             window.list_mods(seen.clone());
@@ -364,6 +367,7 @@ fn show_in_create_puts_the_focus_on_the_row_of_the_mod() {
             window.settle();
         }
         window.list_mods(mods.clone());
+        window.shows_own_mods();
         window.click("Show in Create");
         window.wait_until("the row", |window| {
             let focus = window.focus();

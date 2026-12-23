@@ -29,7 +29,7 @@ const YOU: &str = "You";
 const AN_AI: &str = "An AI";
 
 /// One folder of My mods.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct MyMod {
     /// The mod's ID, or the name of a folder that kjk cannot read. Two
@@ -47,7 +47,7 @@ pub struct MyMod {
 }
 
 /// What the mod's author wrote, and why kjk cannot read the mod.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 struct Written {
     name: Option<String>,

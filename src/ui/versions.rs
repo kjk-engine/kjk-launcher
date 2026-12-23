@@ -2,8 +2,26 @@
 //! player added, and the releases on GitHub, one line each.
 
 use super::*;
+use std::path::Path;
 
 impl Ready {
+    /// Finds the sizes of the installed versions on another thread, once after
+    /// each change of them. That walks through all of their files.
+    fn measure(&mut self, ctx: &egui::Context) {
+        let folders = self.installed.iter().map(|one| one.dir.clone()).collect();
+        let key: (Vec<PathBuf>, u64) = (folders, self.refreshed);
+        self.sizes.get(ctx, key, |(folders, _)| {
+            let sizes = |dir: &PathBuf| (dir.clone(), crate::studio::sizes(dir));
+            folders.iter().map(sizes).collect()
+        });
+    }
+
+    /// The sizes of the version in `dir`, or `None` until the launcher knows
+    /// them.
+    pub(super) fn sizes_of(&self, dir: &Path) -> Option<Sizes> {
+        self.sizes.last()?.get(dir).copied()
+    }
+
     pub(super) fn versions_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(widgets::text("Versions", Text::Heading, theme::INK_BRIGHT));
@@ -19,6 +37,7 @@ impl Ready {
         });
         ui.add_space(theme::SPACE_3);
 
+        self.measure(ctx);
         let installed = self.installed.clone();
         let releases: Vec<Release> = github::installable(&self.releases, self.config.prereleases)
             .into_iter()
@@ -30,12 +49,11 @@ impl Ready {
             .iter()
             .map(|i| {
                 // kjk Studio has a line of its own.
-                let studio = self.studio.size_in(&i.dir).unwrap_or(0);
-                let all = self.sizes.get(&i.dir).copied().unwrap_or(0);
+                let bytes = self.sizes_of(&i.dir).map(|sizes| sizes.kjk);
                 vec![
                     release_menu::shown_tag(&i.tag).to_string(),
                     github::long_date(i.published_at.as_deref()),
-                    size(all.saturating_sub(studio)),
+                    bytes.map(size).unwrap_or_default(),
                 ]
             })
             .chain(releases.iter().map(|r| {

@@ -51,13 +51,6 @@ impl Only {
             Only::Off => "Off",
         }
     }
-
-    fn keeps(self, row: &ModRow) -> bool {
-        match self {
-            Only::Mine => row.mine(),
-            Only::Off => !row.enabled,
-        }
-    }
 }
 
 /// What the filter strip keeps.
@@ -70,6 +63,8 @@ pub struct Filter {
     /// The mod slugs whose shipped file names match `search`, from the
     /// service's `files` query.
     pub file_matches: BTreeSet<String>,
+    /// The mods of the list that are the player's own mods in My mods.
+    pub mine: Arc<BTreeSet<String>>,
 }
 
 impl Filter {
@@ -79,13 +74,20 @@ impl Filter {
         self.tab != Tab::All || self.only.is_some() || !self.search.trim().is_empty()
     }
 
+    fn keeps(&self, only: Only, row: &ModRow) -> bool {
+        match only {
+            Only::Mine => self.mine.contains(&row.name),
+            Only::Off => !row.enabled,
+        }
+    }
+
     /// The test that says whether the list shows a mod, from its row and
     /// its marks.
     fn test(&self) -> impl Fn(&ModRow, Option<&Marks>) -> bool + '_ {
         let search = self.search.trim().to_lowercase();
         move |row, marks| {
             (self.tab == Tab::All || flagged(row, marks))
-                && self.only.is_none_or(|only| only.keeps(row))
+                && self.only.is_none_or(|only| self.keeps(only, row))
                 && (search.is_empty()
                     || row.name.to_lowercase().contains(&search)
                     || row.title().to_lowercase().contains(&search)
@@ -395,6 +397,11 @@ impl Layout {
             marks,
             listing,
         }
+    }
+
+    /// Whether the mod of `row` is one of the player's own mods.
+    pub fn is_mine(&self, row: &ModRow) -> bool {
+        self.filter.mine.contains(&row.name)
     }
 
     /// Whether this layout still shows `listing` with the same filter and

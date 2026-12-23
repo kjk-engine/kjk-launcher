@@ -232,10 +232,10 @@ impl Ready {
             .and_then(|folders| folders.library_exists)
             .or_else(|| self.service.has("library_missing").then_some(false));
         let there = exists.unwrap_or_else(|| {
-            let key = (library.clone(), self.visit);
-            let look = |(library, _): &(PathBuf, u64)| folders::is_there(library);
-            let known = self.looked.library.get(ui.ctx(), key, look);
-            known.is_some_and(|((known, _), there)| *known == library && *there)
+            let look = |library: &PathBuf| folders::is_there(library);
+            let known = &mut self.looked.library;
+            let there = known.on_visit(ui.ctx(), library.clone(), self.visit, look);
+            there.is_some_and(|there| *there)
         });
         let missing = (folders.as_ref()).and_then(|folders| {
             let profiles = &self.service.view().profiles;
@@ -381,9 +381,14 @@ impl Ready {
     fn saves_page(&mut self, ui: &mut egui::Ui) {
         widgets::section_label(ui, "Save editor");
         let dir = self.current().map(|current| current.dir.clone());
-        let editor = dir.is_some_and(|dir| {
-            let look = |(dir, _): &(PathBuf, u64)| install::editor_exe(dir).is_some();
-            *self.looked.editor.get((dir, self.visit), look)
+        // Nothing shows until the launcher looked for it.
+        let editor = dir.and_then(|dir| {
+            let look = |dir: &PathBuf| {
+                folders::not_while_drawing();
+                install::editor_exe(dir).is_some()
+            };
+            let known = &mut self.looked.editor;
+            known.on_visit(ui.ctx(), dir, self.visit, look).copied()
         });
         let mut open = false;
         let gamescope = self.gamescope;
@@ -392,14 +397,15 @@ impl Ready {
             ui,
             |ui| {
                 let words = match editor {
-                    true if gamescope => "The save editor has a window of its own, which Steam Deck Game Mode does not show. Open the editor in Desktop Mode.",
-                    true => "Edit party, items and story flags in your saves.",
-                    false => "The selected version of kjk has no save editor.",
+                    Some(true) if gamescope => "The save editor has a window of its own, which Steam Deck Game Mode does not show. Open the editor in Desktop Mode.",
+                    Some(true) => "Edit party, items and story flags in your saves.",
+                    Some(false) => "The selected version of kjk has no save editor.",
+                    None => "",
                 };
                 widgets::muted(ui, words);
             },
             |ui| {
-                if editor && !gamescope {
+                if editor == Some(true) && !gamescope {
                     open = widgets::compact_button(ui, "Open editor").clicked();
                 }
             },
@@ -542,9 +548,13 @@ impl Ready {
             let idle = self.job.is_none();
             // KJK_HOME is the player's own choice of folder.
             let movable = idle && std::env::var_os("KJK_HOME").is_none();
-            let look =
-                |_: &u64| config::default_kjk_folder().filter(|_| config::kjk_folder_moved());
-            let default = self.looked.default_folder.get(self.visit, look).clone();
+            let look = |_: &()| {
+                folders::not_while_drawing();
+                config::default_kjk_folder().filter(|_| config::kjk_folder_moved())
+            };
+            let known = &mut self.looked.default_folder;
+            let default = known.on_visit(ui.ctx(), (), self.visit, look);
+            let default = default.cloned().flatten();
             let (mut back, mut asked) = (false, None);
             let (typed, gamescope) = (self.types_paths(), self.gamescope);
             widgets::hairline(ui);
@@ -629,11 +639,11 @@ pub(super) struct Looked {
     /// Whether the library folder exists.
     pub(super) library: Later<(PathBuf, u64), bool>,
     /// Whether the selected version has a save editor.
-    editor: Kept<(PathBuf, u64), bool>,
+    editor: Later<(PathBuf, u64), bool>,
     /// The instructions for AIs of the selected version.
-    pub(super) skill: Kept<(PathBuf, u64), Option<PathBuf>>,
+    pub(super) skill: Later<(PathBuf, u64), Option<PathBuf>>,
     /// The default kjk folder, when the player moved kjk's folder.
-    default_folder: Kept<u64, Option<PathBuf>>,
+    default_folder: Later<((), u64), Option<PathBuf>>,
     /// The line for Steam's launch options. It names the launcher's own
     /// program, which stays the same while the launcher runs.
     pub(super) steam_line: Kept<(), String>,

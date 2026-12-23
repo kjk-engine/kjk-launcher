@@ -19,6 +19,16 @@ fn say(words: impl Into<String>) -> Line {
     Line::Say(words.into())
 }
 
+/// The line about what goes from the disk. It says how much space that frees
+/// once the launcher knows it.
+fn deleted(what: &str, bytes: Option<u64>) -> Line {
+    let frees = bytes.map(|bytes| format!(" This frees {}.", size(bytes)));
+    say(format!(
+        "{what} deleted from this computer.{}",
+        frees.unwrap_or_default()
+    ))
+}
+
 fn path(at: &std::path::Path) -> Line {
     Line::Path(at.display().to_string())
 }
@@ -44,16 +54,12 @@ impl Ready {
                     .find(|i| &i.tag == tag)
                     .map(|i| i.dir.clone())
                     .unwrap_or_default();
-                let freed = self.sizes.get(&dir).copied().unwrap_or(0);
+                let what = format!("{} is", release_menu::title(tag));
                 let mut text = vec![
-                    say(format!(
-                        "{} is deleted from this computer. It frees {}.",
-                        release_menu::title(tag),
-                        size(freed)
-                    )),
+                    deleted(&what, self.sizes_of(&dir).map(Sizes::all)),
                     say("Your saves are not touched."),
                 ];
-                if self.studio.size_in(&dir).is_some() {
+                if self.studio.is_in(&dir) {
                     text.insert(1, say("Its kjk Studio is deleted too. Your mods stay."));
                 }
                 if self.config.current.as_deref() == Some(tag.as_str()) {
@@ -65,16 +71,11 @@ impl Ready {
                 ("Uninstall a version", text, "Uninstall", None)
             }
             Confirm::RemoveStudio(tag) => {
-                let freed = (self.installed.iter())
-                    .find(|i| &i.tag == tag)
-                    .and_then(|i| self.studio.size_in(&i.dir))
-                    .unwrap_or(0);
+                let version = self.installed.iter().find(|i| &i.tag == tag);
+                let sizes = version.and_then(|i| self.sizes_of(&i.dir));
+                let what = format!("The kjk Studio of {} is", release_menu::title(tag));
                 let text = vec![
-                    say(format!(
-                        "The kjk Studio of {} is deleted from this computer. It frees {}.",
-                        release_menu::title(tag),
-                        size(freed)
-                    )),
+                    deleted(&what, sizes.map(|one| one.studio)),
                     say("Your mods stay."),
                 ];
                 ("Remove kjk Studio", text, "Remove", None)
@@ -88,17 +89,16 @@ impl Ready {
             }
             Confirm::DeleteOlder => {
                 let older = install::older(&self.installed, &self.config);
-                let freed: u64 = older.iter().filter_map(|i| self.sizes.get(&i.dir)).sum();
-                let mut text = vec![say(format!(
-                    "{} older {} deleted from this computer. This frees {}.",
-                    older.len(),
-                    if older.len() == 1 { "version is" } else { "versions are" },
-                    size(freed)
-                ))];
+                let sizes = older.iter().map(|i| self.sizes_of(&i.dir));
+                let what = match older.len() {
+                    1 => "1 older version is".to_string(),
+                    count => format!("{count} older versions are"),
+                };
+                let mut text = vec![deleted(&what, sizes.map(|one| one.map(Sizes::all)).sum())];
                 if let Some(current) = &self.config.current {
                     text.push(say(format!("{} stays installed.", release_menu::title(current))));
                 }
-                if older.iter().any(|i| self.studio.size_in(&i.dir).is_some()) {
+                if older.iter().any(|i| self.studio.is_in(&i.dir)) {
                     text.push(say("The kjk Studio of a deleted version is deleted too."));
                 }
                 text.push(say("Your saves are not touched."));

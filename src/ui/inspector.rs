@@ -85,8 +85,8 @@ enum Act {
 }
 
 /// The kind of a mod as the inspector's header names it.
-pub(super) fn kind_words(row: &ModRow) -> &'static str {
-    if row.mine() {
+pub(super) fn kind_words(row: &ModRow, mine: bool) -> &'static str {
+    if mine {
         return "My mod";
     }
     match row.kind.as_str() {
@@ -216,7 +216,7 @@ impl Ready {
         let entry = (row.library.as_deref()).and_then(|key| library.entry(key));
         let mut meta: Vec<String> = Vec::new();
         meta.extend(entry.and_then(|e| e.version().map(str::to_string)));
-        meta.push(kind_words(&row).into());
+        meta.push(kind_words(&row, layout.is_mine(&row)).into());
         if !row.enabled {
             meta.push("Off".into());
         }
@@ -236,8 +236,8 @@ impl Ready {
             studio: self.studio_folder(&row),
             cannot_studio: self.cannot_open_studio(),
             // Without the player's own mods in the service, Create has no
-            // cards.
-            create: row.mine() && self.service.has(create::MY_MODS),
+            // rows.
+            create: layout.is_mine(&row) && self.service.has(create::MY_MODS),
         };
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
@@ -430,7 +430,7 @@ fn overview(
     let unknown = "kjk does not know where this mod came from.";
     let source = match entry.map(LibraryEntry::source) {
         Some(Some(source)) => quoted(source),
-        None if row.mine() => "This is one of your mods in My mods.".into(),
+        None if layout.is_mine(row) => "This is one of your mods in My mods.".into(),
         _ => unknown.into(),
     };
     fact_with(ui, "Source", &[source], |ui| {
@@ -454,7 +454,8 @@ fn overview(
             acts.push(Act::Remove);
         }
         if let Some(folder) = places.studio {
-            if studio::open_button(ui, places.cannot_studio).clicked() {
+            let open = |ui: &mut egui::Ui| widgets::compact_button(ui, studio::OPEN_STUDIO);
+            if studio::unless(ui, places.cannot_studio, open).clicked() {
                 acts.push(Act::OpenStudio(folder));
             }
         }

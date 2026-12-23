@@ -43,9 +43,38 @@ pub struct Found {
     /// The program that can be run with arguments. On macOS it is inside
     /// `kjk Studio.app`.
     pub program: PathBuf,
-    /// The bytes of the kjk Studio that the launcher installed, which it can
-    /// remove. A Studio that the player put beside a kjk has `None`.
-    pub installed: Option<u64>,
+    /// Whether it is the one that the launcher installed, which it can remove.
+    /// A Studio that the player put beside a kjk is not.
+    pub installed: bool,
+}
+
+/// How many bytes the files of a version have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizes {
+    /// The kjk Studio that the launcher installed.
+    pub studio: u64,
+    /// All other files.
+    pub kjk: u64,
+}
+
+impl Sizes {
+    pub fn all(self) -> u64 {
+        self.kjk + self.studio
+    }
+}
+
+/// The sizes of the version in `dir`, from one walk through its files.
+pub fn sizes(dir: &Path) -> Sizes {
+    let mut sizes = Sizes::default();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let part = if entry.file_name() == FOLDER {
+            &mut sizes.studio
+        } else {
+            &mut sizes.kjk
+        };
+        *part += install::entry_size(&entry);
+    }
+    sizes
 }
 
 /// The program of kjk Studio in `dir`. A developer's own build has no app on
@@ -66,18 +95,11 @@ fn program_in(dir: &Path) -> Option<PathBuf> {
 pub fn find(version: &Installed) -> Option<Found> {
     let beside = || program_in(&version.dir);
     let in_folder = || program_in(&folder(version));
-    let not_ours = |program| Found {
-        program,
-        installed: None,
-    };
+    let found = |installed| move |program| Found { program, installed };
     if version.is_own() {
-        return beside().or_else(in_folder).map(not_ours);
+        return beside().or_else(in_folder).map(found(false));
     }
-    let ours = in_folder().map(|program| Found {
-        program,
-        installed: Some(install::dir_size(&folder(version))),
-    });
-    ours.or_else(|| beside().map(not_ours))
+    (in_folder().map(found(true))).or_else(|| beside().map(found(false)))
 }
 
 /// What the launcher knows of the releases on GitHub.
@@ -534,7 +556,10 @@ pub(crate) mod tests {
                 let found = find(&version).unwrap();
                 assert!(found.program.starts_with(version.dir.join("studio")));
                 assert_eq!(fs::read(&found.program).unwrap(), b"new");
-                assert_eq!(found.installed, Some(3));
+                assert!(found.installed);
+                let sizes = sizes(&version.dir);
+                assert_eq!(sizes.studio, 3);
+                assert_eq!(sizes.all(), install::dir_size(&version.dir));
                 assert_eq!(names(&version.dir).len(), before.len() + 1);
                 assert_eq!(names(&paths.downloads), [""; 0], "the download is deleted");
                 #[cfg(unix)]
@@ -690,13 +715,13 @@ pub(crate) mod tests {
         for dir in [folder(&version), version.dir.clone()] {
             let program = studio_in(&dir, "own");
             let found = find(&own).unwrap();
-            assert_eq!((found.program, found.installed), (program, None));
+            assert_eq!((found.program, found.installed), (program, false));
             assert!(remove(&own).is_err(), "it is the player's own");
         }
         // The one that the launcher installed comes first for a version.
-        assert!(find(&version).unwrap().installed.is_some());
+        assert!(find(&version).unwrap().installed);
         fs::remove_dir_all(folder(&version)).unwrap();
-        assert_eq!(find(&version).unwrap().installed, None);
+        assert!(!find(&version).unwrap().installed);
         let release = served(Wrong::Nothing, false);
         let refused = install(&own, &release, &paths.downloads, &Progress::default());
         assert!(refused.is_err(), "a build of the player stays as it is");

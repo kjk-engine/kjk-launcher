@@ -295,10 +295,7 @@ fn the_filter_keeps_issues_off_mods_my_mods_and_search_matches() {
     list.issues = vec![issue("M202", "ab")];
     list.mods[4].paused = Some("M109".into()); // c
     list.mods[5].enabled = false; // d
-    list.mods[6].untrusted_metadata = json!({
-        "path": "C:\\kjk\\studio\\projects\\e",
-        "title": "Jedi Robes",
-    });
+    list.mods[6].untrusted_metadata = json!({ "title": "Jedi Robes" });
     let cases = [
         (Tab::All, None, "", "abcde"),
         (Tab::Issues, None, "", "abc"),
@@ -312,6 +309,7 @@ fn the_filter_keeps_issues_off_mods_my_mods_and_search_matches() {
             tab,
             only,
             search: search.into(),
+            mine: Arc::new(BTreeSet::from(["e".to_string()])),
             ..Filter::default()
         };
         let lines = filtered(&list, &filter);

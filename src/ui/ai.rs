@@ -87,8 +87,9 @@ impl Ready {
         );
         let dir = self.current().map(|current| current.dir.clone());
         let skill = dir.and_then(|dir| {
-            let look = |(dir, _): &(PathBuf, u64)| crate::shim::skill(dir);
-            self.looked.skill.get((dir, self.visit), look).clone()
+            let look = |dir: &PathBuf| crate::shim::skill(dir);
+            let known = &mut self.looked.skill;
+            known.on_visit(ui.ctx(), dir, self.visit, look).cloned()
         });
         let mut copied = None;
         copy_row(ui, &shim.display().to_string(), &mut copied);
@@ -112,9 +113,12 @@ impl Ready {
             "Tell the tool to run the kjk command above, and to read these instructions first.",
         );
         match &skill {
-            Some(skill) => copy_row(ui, &skill.display().to_string(), &mut copied),
-            None => widgets::muted(ui, "This version of kjk has no instructions for AIs."),
+            Some(Some(skill)) => copy_row(ui, &skill.display().to_string(), &mut copied),
+            Some(None) => widgets::muted(ui, "This version of kjk has no instructions for AIs."),
+            // The launcher still looks for them.
+            None => {}
         }
+        let skill = skill.flatten();
         ui.add_space(theme::SPACE_4);
 
         tool(

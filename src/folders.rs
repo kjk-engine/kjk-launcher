@@ -56,7 +56,7 @@ thread_local! {
 
 /// Fails a test in which the thread that draws the window looks for something
 /// on the disk. A slow or disconnected drive can take seconds to answer.
-fn not_while_drawing() {
+pub fn not_while_drawing() {
     #[cfg(test)]
     assert!(!DRAWS.get(), "the window waits for the disk");
 }

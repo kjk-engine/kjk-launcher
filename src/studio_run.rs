@@ -54,10 +54,11 @@ pub fn command(
     env: Vec<(&'static str, PathBuf)>,
 ) -> Command {
     let mut command = Command::new(program);
-    command
-        .args(project.map(whole))
-        .envs(env)
-        .current_dir(&version.dir);
+    if let Some(project) = project {
+        // What comes after `--` is no option of kjk Studio.
+        command.arg("--").arg(whole(project));
+    }
+    command.envs(env).current_dir(&version.dir);
     command
 }
 
@@ -138,6 +139,7 @@ pub(crate) mod tests {
         let starts = dir.join("starts");
         let lines = [
             format!("exec 3>> '{}'", starts.display()),
+            "if [ \"$1\" = -- ]; then shift; fi".to_string(),
             "echo \"open $# $1\" >&3".to_string(),
             "echo \"in $PWD\" >&3".to_string(),
             "env | grep '^KJK_' | sort >&3".to_string(),
@@ -229,11 +231,12 @@ pub(crate) mod tests {
         }
         let program = stand_in(&version.dir, "exit 0");
         let command = command(&version, &program, Some(Path::new("-odd mod")), env);
+        // kjk Studio reads what comes after `--` as no option of its own.
+        assert_eq!(command.get_args().next(), Some("--".as_ref()));
         run(command, &log_in(&paths.root), |first| {
             assert_eq!(first, First::Well);
         });
         let starts = fs::read_to_string(version.dir.join("starts")).unwrap();
-        // A whole path starts with no dash, so it reads as no option.
         let project = std::env::current_dir().unwrap().join("-odd mod");
         let first = format!("open 1 {}\nin ", project.display());
         assert!(starts.starts_with(&first), "{starts}");

@@ -8,6 +8,7 @@ use super::*;
 use crate::launch::tests::OPENED;
 use crate::studio::tests::{served, Wrong};
 use crate::studio_run::tests::{script_at, stand_in};
+use egui_kittest::kittest::{self, AccessKitNode};
 use serde_json::{json, Value};
 
 const TAG: &str = "v0.27.0";
@@ -57,13 +58,20 @@ impl Window {
         let mut window = Window::create_with(name, "ok", mods);
         window.ready().releases = releases;
         window.ready().online = Some(true);
-        let program = install::game_binary(&window.install(TAG));
-        // The stand-in finds its files beside the program that starts it.
-        let stub = window.dir.join("kjk-stub");
-        script_at(&program, &format!("exec '{}' \"$@\"", stub.display()));
+        window.install_stub(TAG);
         window.choose(TAG);
         window.wait_for_my_mods();
         window
+    }
+
+    /// Installs a kjk `tag` that is the stand-in, and returns its folder.
+    fn install_stub(&mut self, tag: &str) -> PathBuf {
+        let dir = self.install(tag);
+        // The stand-in finds its files beside the program that starts it.
+        let stub = self.dir.join("kjk-stub");
+        let line = format!("exec '{}' \"$@\"", stub.display());
+        script_at(&install::game_binary(&dir), &line);
+        dir
     }
 
     /// The mods that kjk Studio in the folder `at` was started with, one for
@@ -97,6 +105,20 @@ impl Window {
             egui::PointerButton::Primary,
         );
         self.settle();
+    }
+
+    /// Presses the first control `words`, which does not work. Its hover text
+    /// says `why`.
+    #[track_caller]
+    fn says_why(&mut self, words: &str, why: &str) {
+        let node = |node: &AccessKitNode<'_>| node.label().as_deref() == Some(words);
+        let all = || kittest::by().recursive(true);
+        let found = (self.harness.query_all(all())).find(|one| node(&one.accesskit_node()));
+        let found = found.unwrap_or_else(|| panic!("no {words}: {:#?}", self.words()));
+        assert!(found.accesskit_node().is_disabled(), "{words}");
+        self.click(words);
+        self.harness.hover_at(find(&self.harness, words));
+        self.wait_for(why);
     }
 
     /// The buttons of the row `name` that work, from the left.
@@ -225,7 +247,7 @@ fn a_second_press_opens_no_second_window() {
     assert!(!window.about("Lost Droid").contains(OPENING));
     // Every other way to open it waits, and nothing starts by it.
     assert!(!window.works("Old Cantina", OPEN) && !window.works("Lost Droid", OPEN));
-    window.click("Opening Studio");
+    window.says_why("Opening Studio", "kjk Studio is opening.");
     window.started("", 1);
     assert!(!window.shows("closed right after"), "{:#?}", window.words());
 
@@ -287,6 +309,36 @@ fn the_panel_shows_the_download_and_cancels_it() {
 }
 
 #[test]
+fn a_download_for_one_version_leaves_the_other_versions_alone() {
+    const OTHER: &str = "v0.28.0";
+    let mut releases = vec![served(Wrong::Stops, false); 2];
+    releases[1].tag_name = OTHER.into();
+    let mut window = Window::with_version("row-other", three(), releases);
+    let other = window.install_stub(OTHER);
+    window.click(INSTALL);
+    window.wait_for("Downloading");
+
+    // The other version has no kjk Studio yet, and only one download runs.
+    window.choose(OTHER);
+    window.wait_for(INSTALL);
+    let why = "The launcher is installing the kjk Studio of kjk 0.27.0.";
+    window.says_why(INSTALL, why);
+    assert!(!window.shows("Downloading") && !window.works("Old Cantina", OPEN));
+    // Its own kjk Studio opens during the download.
+    stand_in(&other.join("studio"), "exit 0");
+    window.ready().refresh();
+    window.wait_for(&format!("Version 0.28.0. {WHAT}"));
+    assert!(window.works("Old Cantina", OPEN));
+    window.press_on("kjk Studio", OPEN);
+    window.wait_until("kjk Studio", |_| other.join("studio/starts").exists());
+
+    window.ready().config.current = Some(TAG.into());
+    window.wait_for("Downloading");
+    window.click("Cancel");
+    window.wait_for("The download of kjk Studio was cancelled. Nothing was installed.");
+}
+
+#[test]
 fn a_job_that_changes_files_keeps_kjk_studio_from_starting() {
     let releases = vec![served(Wrong::Nothing, false)];
     let mut offered = Window::with_version("job-offered", three(), releases);
@@ -300,9 +352,16 @@ fn a_job_that_changes_files_keeps_kjk_studio_from_starting() {
     for (kind, works) in [(JobKind::Download, true), (JobKind::Files, false)] {
         window.ready().job.as_mut().unwrap().kind = kind;
         window.settle();
-        assert_eq!(window.works("Old Cantina", OPEN), works);
+        for name in ["kjk Studio", "Old Cantina"] {
+            assert_eq!(window.works(name, OPEN), works, "{name}");
+        }
     }
-    window.click(OPEN);
+    let wait = "Wait until the launcher finished its work.";
+    for (tab, words) in [(Tab::Create, "My mods"), (Tab::Play, "Setup")] {
+        window.ready().open_tab(tab);
+        window.wait_for(words);
+        window.says_why(OPEN, wait);
+    }
     run_for(&mut window.harness, QUIET);
     assert_eq!(window.opened_with(""), [""; 0]);
 }
@@ -390,12 +449,12 @@ fn mods_opens_a_mod_of_my_mods_in_kjk_studio() {
         let folder = window.folder(id);
         window.wait_until("the mods", |window| {
             let ready = window.ready();
-            let listed = ready.mods.seen.as_ref().is_some_and(|listing| {
+            ready.mods.seen.as_ref().is_some_and(|listing| {
                 let mut folders = listing.mods.iter().map(|row| ready.folder_path(row));
                 folders.any(|path| path.as_ref() == Some(&folder))
-            });
-            listed && ready.create.mods().is_some()
+            })
         });
+        window.shows_own_mods();
         let folder = folder.display().to_string();
         let ways: [(&str, Opens); 2] = [
             ("details", |window| window.click("Bigger Blasters")),
