@@ -175,7 +175,7 @@ impl Ready {
             }
             if checking {
                 ui.label(widgets::text("Checking", Text::Label, theme::INK_FAINT))
-                    .on_hover_text("kjk checks the mods against the game's own files.");
+                    .tip("kjk checks the mods against the game's own files.");
             }
             // These buttons keep their ids when the words before them come
             // or go. Otherwise an open menu closes and a click is lost.
@@ -406,8 +406,8 @@ impl Ready {
         };
         ui.add_enabled_ui(enabled, |ui| widgets::compact_button(ui, &label))
             .inner
-            .on_hover_text(&hover)
-            .on_disabled_hover_text(&hover)
+            .tip(&hover)
+            .tip_disabled(&hover)
             .clicked()
     }
 
@@ -917,7 +917,7 @@ fn profile_menu(
     for (words, action, why_not) in items {
         let mut item = menu_item(ui, words, "", false, why_not.is_none());
         if let Some(why) = why_not {
-            item = item.on_hover_text(why);
+            item = item.tip(why);
         }
         if item.clicked() {
             picked = Some(action);
@@ -930,11 +930,7 @@ fn profile_menu(
 /// heading style in `INK_BRIGHT`, a lock sign when it is locked, and a
 /// chevron. It is `PILL` high, with `SURFACE` under the pointer.
 fn profile_button(ui: &mut egui::Ui, name: &str, locked: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(
-        name.to_string(),
-        theme::font(Text::Heading),
-        theme::INK_BRIGHT,
-    );
+    let galley = widgets::galley(ui, name, Text::Heading, theme::INK_BRIGHT);
     let lock = if locked {
         theme::SIGN + theme::SPACE_2
     } else {
@@ -972,7 +968,7 @@ fn profile_button(ui: &mut egui::Ui, name: &str, locked: bool) -> egui::Response
     widgets::paint_menu_chevron(painter, chevron, theme::INK_FAINT);
     widgets::name(&response, name);
     let response = if locked {
-        response.on_hover_text("This profile is locked for a playthrough.")
+        response.tip("This profile is locked for a playthrough.")
     } else {
         response
     };

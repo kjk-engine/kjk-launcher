@@ -79,7 +79,7 @@ impl Ready {
                     }
                 });
                 if version.adopted {
-                    line.on_hover_text(
+                    line.tip(
                         "This version was unzipped by hand. The launcher never removes it by itself.",
                     );
                 }

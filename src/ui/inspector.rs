@@ -7,7 +7,7 @@ use super::mods_list::{fix_button, narrow, row_id, underline_tab};
 use super::*;
 use crate::adding::game_name;
 use crate::mod_list::Layout;
-use crate::service::names::quoted;
+use crate::service::names::{plain, quoted};
 use crate::service::view::{count, HistoryLine, Issue, LibraryEntry, Listing, ModRow};
 use serde_json::json;
 
@@ -578,7 +578,7 @@ fn file_line(ui: &mut egui::Ui, file: &str, can_prefer: bool) -> bool {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if can_prefer {
                 pressed = widgets::text_button(ui, "Use mine")
-                    .on_hover_text("kjk uses this mod's copy of the file.")
+                    .tip("kjk uses this mod's copy of the file.")
                     .clicked();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -612,9 +612,7 @@ pub(super) fn side_header(ui: &mut egui::Ui, title: &str, meta: &str, back: bool
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if !back {
-                        closed |= widgets::ghost_button(ui, "×", None)
-                            .on_hover_text("Close")
-                            .clicked();
+                        closed |= widgets::ghost_button(ui, "×", None).tip("Close").clicked();
                     }
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -743,7 +741,7 @@ pub(super) fn radio(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut job = egui::text::LayoutJob::default();
                 let format = |style, color| egui::TextFormat::simple(theme::font(style), color);
-                job.append(name, 0.0, format(Text::Body, theme::INK));
+                job.append(&plain(name), 0.0, format(Text::Body, theme::INK));
                 if recommended {
                     let muted = format(Text::Label, theme::INK_MUTED);
                     job.append("Recommended", theme::SPACE_2, muted);

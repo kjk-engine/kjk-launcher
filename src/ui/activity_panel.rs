@@ -7,6 +7,7 @@ use super::inspector::{pad, section_label, side_header};
 use super::mods_list::{bar_line, bordered, card_body, narrow, slot};
 use super::*;
 use crate::activity;
+use crate::service::names::plain;
 use crate::service::view::{actor_name, count, HistoryLine, Listing, Mode, Plan};
 use crate::service::Query;
 use serde_json::json;
@@ -68,7 +69,7 @@ impl Ready {
         };
         let dot = active.then_some(theme::AI);
         if widgets::ghost_button(ui, "Activity", dot)
-            .on_hover_text(hover)
+            .tip(hover)
             .clicked()
         {
             let shown = self.side_on_screen(narrow(ui.ctx()));
@@ -130,7 +131,7 @@ impl Ready {
                             .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, &words))
                             .inner;
                         undo_session = button
-                            .on_hover_text(format!(
+                            .tip(format!(
                                 "Takes back what {} changed in this profile in its newest session.",
                                 actor_name(&newest.actor)
                             ))
@@ -425,7 +426,7 @@ fn log_row(
                 pressed = ui
                     .add_enabled_ui(enabled, |ui| widgets::text_button(ui, "Undo"))
                     .inner
-                    .on_hover_text(format!(
+                    .tip(format!(
                         "Takes back this change. {UNDO_KEYS} does the same."
                     ))
                     .clicked();
@@ -450,7 +451,7 @@ fn who_and_what(line: &HistoryLine) -> egui::text::LayoutJob {
     let who = format!("{} ", actor_name(&line.actor));
     for (words, color) in [(who.as_str(), color), (what(line).as_str(), theme::INK)] {
         let format = egui::TextFormat::simple(theme::font(Text::Label), color);
-        job.append(words, 0.0, format);
+        job.append(&plain(words), 0.0, format);
     }
     job
 }

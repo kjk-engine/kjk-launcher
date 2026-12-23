@@ -384,7 +384,7 @@ impl Ready {
                         let button = ui
                             .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, "Restore"))
                             .inner
-                            .on_hover_text(format!(
+                            .tip(format!(
                                 "Puts the profiles of both games back as they were at revision {}. Undo takes the restore back.",
                                 line.rev
                             ));

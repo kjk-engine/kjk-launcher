@@ -399,7 +399,7 @@ impl Ready {
                 picked = Some(act);
             }
             if let Some(why) = cannot {
-                item.on_hover_text(why);
+                item.tip(why);
             }
         };
         if let Some(error) = one.error() {
@@ -581,7 +581,7 @@ impl Page<'_> {
             .map(CardEvent::Menu);
         if !hover.is_empty() {
             ui.interact(text, id.with("text"), egui::Sense::hover())
-                .on_hover_text(hover);
+                .tip(hover);
         }
 
         let mut line = inner;
@@ -611,7 +611,7 @@ impl Page<'_> {
             let mut button = button.inner;
             widgets::describe(ui, &button, one.name());
             if let Some(why) = cannot {
-                button = button.on_disabled_hover_text(why);
+                button = button.tip_disabled(why);
             }
             if button.clicked() {
                 if button.has_focus() && act.stops_its_control() {

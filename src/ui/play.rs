@@ -73,9 +73,7 @@ impl Ready {
                 }
                 // A click on the pill of problems and warnings opens Mods.
                 let issues = issues.is_some_and(|(parts, health)| {
-                    widgets::health_pill(ui, &parts)
-                        .on_hover_text(health)
-                        .clicked()
+                    widgets::health_pill(ui, &parts).tip(health).clicked()
                 });
                 if let Some(game) = blocked {
                     ui.label(widgets::text(

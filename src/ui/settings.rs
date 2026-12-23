@@ -255,7 +255,7 @@ impl Ready {
                         "kjk is changing the folders now."
                     };
                     let shown = folder_buttons(ui, "Change", !changing && !running, typed);
-                    shown.response.on_disabled_hover_text(why);
+                    shown.response.tip_disabled(why);
                     asked = shown.inner;
                 }
                 if !gamescope {

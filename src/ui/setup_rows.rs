@@ -10,6 +10,7 @@ use super::mods_list::{Mark, RowEvent, Shown};
 use super::*;
 use crate::game_setup::{self, Part, State};
 use crate::mod_list as list;
+use crate::service::names::plain;
 use crate::service::view::Listing;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -148,7 +149,7 @@ impl Ready {
         let painter = ui.painter();
         if part.key().is_none() {
             widgets::paint_lock(painter, at.check.center(), theme::INK_FAINT);
-            row = row.on_hover_text("The game is always on.");
+            row = row.tip("The game is always on.");
         } else if missing {
             let mut dimmed = painter.clone();
             dimmed.set_opacity(theme::DIMMED);
@@ -206,17 +207,17 @@ impl Ready {
                 room,
             );
             if cut {
-                row = row.on_hover_text(line);
+                row = row.tip(line);
             }
         }
 
         if missing {
             row.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::CheckBox, false, false, title)
+                egui::WidgetInfo::selected(egui::Role::CheckBox, false, false, plain(title))
             });
             widgets::describe(ui, &row, &words);
         } else if part.key().is_none() {
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, plain(title)));
             widgets::describe(ui, &row, &words);
         } else {
             let switch = check.as_ref().unwrap_or(&row);
@@ -337,17 +338,17 @@ impl Ready {
         widgets::focus_outline(ui, &row);
         widgets::focus_outline(ui, &grip);
         let row = if left_out {
-            row.on_hover_text(format!(
+            row.tip(format!(
                 "{} loads the first {} items that are on. Turn off an item above this one to load it.",
                 frame.game,
                 game_setup::MAX_ITEMS,
             ))
         } else if cut {
-            row.on_hover_text(&title)
+            row.tip(&title)
         } else {
             row
         };
-        let grip = grip.on_hover_text("Drag to move this item. Click to open its menu.");
+        let grip = grip.tip("Drag to move this item. Click to open its menu.");
 
         let primary = egui::PointerButton::Primary;
         let [on_row, on_grip] = [&row, &grip].map(|control| frame.opens_menu(ui, control));

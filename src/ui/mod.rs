@@ -49,7 +49,7 @@ use crate::shot::{self, Shot};
 use crate::size::size;
 use crate::theme::{self, Text};
 use crate::versions as release_menu;
-use crate::widgets::{self, Status};
+use crate::widgets::{self, Status, Tip as _};
 use eframe::egui;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};

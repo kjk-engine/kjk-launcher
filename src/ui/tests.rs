@@ -350,5 +350,6 @@ mod override_card;
 mod pictures;
 mod settings_general;
 mod setup;
+mod turned_text;
 mod unsupported;
 mod waiting;

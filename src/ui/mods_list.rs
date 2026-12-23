@@ -12,7 +12,7 @@ use super::*;
 use crate::game_setup::{self, Part, Unfolded};
 use crate::kept::Kept;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
-use crate::service::names::quoted;
+use crate::service::names::{plain, quoted};
 use crate::service::view::{actor_name, count, Change, Issue, Listing, ModRow};
 use crate::service::{Edit, Query};
 use serde_json::{json, Value};
@@ -630,7 +630,7 @@ impl Ready {
             }
             if let Some(only) = self.mods.filter.only {
                 let pill = widgets::compact_button(ui, &format!("{} ×", only.label()))
-                    .on_hover_text("Show every mod again.");
+                    .tip("Show every mod again.");
                 if pill.clicked() {
                     self.mods.filter.only = None;
                 }
@@ -887,7 +887,7 @@ impl Ready {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_3;
                 ui.add_enabled_ui(false, |ui| widgets::text_button(ui, "Sort"))
                     .response
-                    .on_disabled_hover_text(
+                    .tip_disabled(
                         "Sort waits for kjk's load order rules, which come in a later version.",
                     );
                 if frame.filtering {
@@ -1183,11 +1183,11 @@ impl Ready {
         );
         let mut response = response;
         if frame.filtering && pointer.is_some_and(|at| handle.expand(theme::SPACE_1).contains(at)) {
-            response = response.on_hover_text("Clear the filter to drag mods.");
+            response = response.tip("Clear the filter to drag mods.");
         } else if on_pin {
-            response = response.on_hover_text(pin_words(row.pinned));
+            response = response.tip(pin_words(row.pinned));
         } else if cut {
-            response = response.on_hover_text(row.title());
+            response = response.tip(row.title());
         }
 
         if pad {
@@ -1243,7 +1243,7 @@ impl Ready {
             (middle - 8.0)..=(middle + 8.0),
         );
         ui.interact(rect, id.with("counters"), egui::Sense::hover())
-            .on_hover_text(counter_words(mark));
+            .tip(counter_words(mark));
         x - theme::SPACE_1
     }
 
@@ -1944,9 +1944,7 @@ fn group_line(
     if hovered {
         let on = frame.layout.turns_group_on(line);
         let words = if on { "Turn on" } else { "Turn off" };
-        let galley =
-            ui.painter()
-                .layout_no_wrap(words.into(), theme::font(Text::Label), theme::INK);
+        let galley = widgets::galley(ui, words, Text::Label, theme::INK);
         let pill = egui::Rect::from_min_max(
             egui::pos2(
                 rect.right() - theme::SPACE_2 - galley.size().x - 2.0 * theme::SPACE_2,
@@ -2126,7 +2124,7 @@ pub(super) fn fix_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     if shown == label {
         button
     } else {
-        button.on_hover_text(label)
+        button.tip(label)
     }
 }
 
@@ -2313,9 +2311,7 @@ pub(super) fn underline_tab(
 
 /// Words with a painted chevron after them, which opens a menu.
 pub(super) fn menu_button(ui: &mut egui::Ui, words: &str, color: egui::Color32) -> egui::Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(words.into(), theme::font(Text::Label), color);
+    let galley = widgets::galley(ui, words, Text::Label, color);
     let size = egui::vec2(
         galley.size().x + theme::SPACE_1 + theme::SIGN,
         theme::COMPACT,
@@ -2344,9 +2340,7 @@ pub(super) fn menu_button(ui: &mut egui::Ui, words: &str, color: egui::Color32) 
 /// as `Show` and `Hide`. `id` is the id of the control, when it has one of
 /// its own.
 fn chevron_after(ui: &mut egui::Ui, words: &str, up: bool, id: Option<egui::Id>) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(words.into(), theme::font(Text::Label), theme::INK_MUTED);
+    let galley = widgets::galley(ui, words, Text::Label, theme::INK_MUTED);
     let size = egui::vec2(
         galley.size().x + theme::SPACE_1 + theme::SIGN,
         theme::COMPACT,
@@ -2417,7 +2411,7 @@ pub(super) fn menu_item(
     let right_rect = painter.text(
         inset.right_center(),
         egui::Align2::RIGHT_CENTER,
-        right,
+        plain(right),
         theme::font(Text::Mono),
         theme::INK_MUTED,
     );
@@ -2449,7 +2443,7 @@ pub(super) fn menu_item(
     if enabled {
         widgets::focus_outline(ui, &response);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, left));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, plain(left)));
     response
 }
 

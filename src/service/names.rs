@@ -24,9 +24,30 @@ fn inside_quotes(text: &str) -> String {
     one_line(&text.replace('"', "'"), QUOTED)
 }
 
+/// Whether `c` cannot be seen and changes the direction of the text around it,
+/// such as U+202E, which turns it around. A space of no width and the mark at
+/// the start of a file cannot be seen either. The joiners U+200C and U+200D
+/// are not among them, because words in Persian and many emoji need them.
+fn turns(c: char) -> bool {
+    matches!(c,
+        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}'
+        | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `text` without the characters that change the direction of the text around
+/// them. A name in Arabic or Hebrew stays as it is, because its letters have
+/// their direction by themselves. Every text on screen goes through this
+/// function, because each one can have words of a mod's author in it.
+pub fn plain(text: impl Into<String>) -> String {
+    let mut text = text.into();
+    text.retain(|c| !turns(c));
+    text
+}
+
 /// `text`, which a mod's author wrote, on one line and cut with "…" to
 /// `most` characters.
 pub fn one_line(text: &str, most: usize) -> String {
+    let text = plain(text);
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
@@ -353,6 +374,25 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(quoted(text), expected);
+        }
+    }
+
+    #[test]
+    fn no_text_of_a_mod_turns_the_text_around_it() {
+        let turning = "\u{61c}\u{200b}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\
+                       \u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+        for c in turning.chars() {
+            let name = format!("Red{c} Saber{c}");
+            assert_eq!(plain(name.as_str()), "Red Saber", "{c:?}");
+            assert_eq!(one_line(&name, QUOTED), "Red Saber", "{c:?}");
+            assert_eq!(quoted(&name), "\"Red Saber\"", "{c:?}");
+        }
+        assert_eq!(one_line(turning, QUOTED), "");
+        // Names in Arabic, Hebrew and Persian, and an emoji of two signs.
+        for name in ["سيف أحمر", "חרב אור", "می\u{200c}خواهم", "🏴\u{200d}☠"]
+        {
+            assert_eq!(plain(name), name);
+            assert_eq!(one_line(name, QUOTED), name);
         }
     }
 

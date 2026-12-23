@@ -8,7 +8,7 @@ use super::ask::{Held, SWITCHED};
 use super::inspector::{body, radio, section_label};
 use super::*;
 use crate::adding::{self, Failure, Outcome, Remedy};
-use crate::service::names::quoted;
+use crate::service::names::{plain, quoted};
 use crate::service::view::{and_list, count, Inspection};
 use crate::service::{Answer, Progress, Query};
 use serde_json::{json, Value};
@@ -774,14 +774,14 @@ impl Ready {
         painter.text(
             box_rect.center() - egui::vec2(0.0, 12.0),
             egui::Align2::CENTER_CENTER,
-            title,
+            plain(title),
             theme::font(Text::Heading),
             theme::INK,
         );
         painter.text(
             box_rect.center() + egui::vec2(0.0, 14.0),
             egui::Align2::CENTER_CENTER,
-            line,
+            plain(line),
             theme::font(Text::Label),
             theme::INK_MUTED,
         );

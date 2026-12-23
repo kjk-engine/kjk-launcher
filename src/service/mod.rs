@@ -1430,7 +1430,7 @@ fn read<T: for<'de> Deserialize<'de> + Default>(value: Option<&Value>) -> T {
 
 fn push_log(log: &Mutex<VecDeque<String>>, line: &str) {
     if let Ok(mut log) = log.lock() {
-        log.push_back(line.to_string());
+        log.push_back(names::plain(line));
         while log.len() > LOG_LINES {
             log.pop_front();
         }

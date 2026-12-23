@@ -1,6 +1,7 @@
 //! The design system's controls, drawn with the `theme` tokens: buttons,
 //! status words, hairlines and section labels.
 
+use crate::service::names::plain;
 use crate::service::view::{joined, Meaning, Part};
 use crate::theme::{self, Text};
 use eframe::egui::{self, CornerRadius, RichText, Stroke};
@@ -26,7 +27,37 @@ impl Status {
 
 /// Text in one of the design system's styles and colors.
 pub fn text(words: impl Into<String>, style: Text, color: egui::Color32) -> RichText {
-    RichText::new(words).font(theme::font(style)).color(color)
+    RichText::new(plain(words))
+        .font(theme::font(style))
+        .color(color)
+}
+
+/// `words` on one line in `style`, for a control that is drawn by hand.
+pub fn galley(
+    ui: &egui::Ui,
+    words: &str,
+    style: Text,
+    color: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
+    (ui.painter()).layout_no_wrap(plain(words), theme::font(style), color)
+}
+
+/// The words that show while the pointer is on a control.
+pub trait Tip {
+    fn tip(self, words: impl Into<String>) -> Self;
+
+    /// As `tip`, for a control that does not work now.
+    fn tip_disabled(self, words: impl Into<String>) -> Self;
+}
+
+impl Tip for egui::Response {
+    fn tip(self, words: impl Into<String>) -> Self {
+        self.on_hover_text(plain(words))
+    }
+
+    fn tip_disabled(self, words: impl Into<String>) -> Self {
+        self.on_disabled_hover_text(plain(words))
+    }
 }
 
 /// The menu under a button that the player opens and closes with a click.
@@ -166,9 +197,7 @@ pub fn compact_primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// A compact primary button that opens a menu: `compact_primary` with a
 /// painted chevron after its words.
 pub fn compact_primary_menu(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::font(Text::Label), theme::ON_INK);
+    let galley = galley(ui, label, Text::Label, theme::ON_INK);
     let gap = theme::SPACE_1 + theme::SIGN;
     let size = egui::vec2(galley.size().x + gap + 2.0 * theme::SPACE_3, theme::COMPACT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -216,9 +245,7 @@ pub fn edge_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 
 /// A ghost button whose words start `inset` from its left end.
 fn ghost(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>, inset: f32) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::font(Text::Label), theme::INK);
+    let galley = galley(ui, label, Text::Label, theme::INK);
     let lead = if dot.is_some() {
         theme::DOT + theme::SPACE_2
     } else {
@@ -260,12 +287,12 @@ fn label_top(ui: &egui::Ui, galley: &egui::Galley, style: Text, middle: f32) -> 
         let row = galley.rows.first();
         row.and_then(|row| row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
     };
-    let plain = (ui.painter()).layout_no_wrap("x".into(), theme::font(style), theme::INK);
-    let shift = match (baseline(&plain), baseline(galley)) {
-        (Some(plain), Some(other)) => plain - other,
+    let letter = self::galley(ui, "x", style, theme::INK);
+    let shift = match (baseline(&letter), baseline(galley)) {
+        (Some(letter), Some(other)) => letter - other,
         _ => 0.0,
     };
-    middle - plain.size().y / 2.0 + shift
+    middle - letter.size().y / 2.0 + shift
 }
 
 /// A compact button in the AI color: an `AI` outline, `AI` words and a
@@ -304,9 +331,7 @@ pub fn line<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// lower-case letters is. Text whose top is put this far above a line has
 /// its x-height centred on that line.
 pub fn x_middle(ui: &egui::Ui, style: Text) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap("x".into(), theme::font(style), theme::INK);
+    let galley = galley(ui, "x", style, theme::INK);
     let Some(row) = galley.rows.first() else {
         return galley.size().y / 2.0;
     };
@@ -318,10 +343,7 @@ pub fn x_middle(ui: &egui::Ui, style: Text) -> f32 {
 
 /// How wide `words` are in `style`.
 pub fn width(ui: &egui::Ui, words: &str, style: Text) -> f32 {
-    ui.painter()
-        .layout_no_wrap(words.to_string(), theme::font(style), theme::INK)
-        .size()
-        .x
+    galley(ui, words, style, theme::INK).size().x
 }
 
 /// Paints `words` with the middle of their x-height on `middle_y`, from
@@ -389,7 +411,7 @@ pub fn fitted(
     color: egui::Color32,
     room: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(words.to_string(), font, color);
+    let mut job = egui::text::LayoutJob::simple_singleline(plain(words), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
     ui.painter().layout_job(job)
 }
@@ -423,12 +445,7 @@ pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
         let widest = rows
             .iter()
             .filter_map(|row| row.get(column))
-            .map(|cell| {
-                ui.painter()
-                    .layout_no_wrap(cell.words.to_string(), theme::font(cell.style), cell.color)
-                    .size()
-                    .x
-            })
+            .map(|cell| width(ui, cell.words, cell.style))
             .fold(0.0, f32::max)
             .min(theme::COLUMN_MAX);
         starts.push(starts[column] + widest + theme::SPACE_8);
@@ -478,7 +495,7 @@ pub fn list_line(
     if cut.is_empty() {
         response
     } else {
-        response.on_hover_text(cut.join("\n"))
+        response.tip(cut.join("\n"))
     }
 }
 
@@ -515,19 +532,20 @@ pub fn add_role(
 /// Names a control drawn by hand, for screen readers and for the scripts of
 /// `ui/offscreen.rs`. egui names only its own controls.
 pub fn name(response: &egui::Response, words: &str) {
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, plain(words)));
 }
 
 /// Names a row drawn by hand that is `on` or off, such as a mod.
 pub fn name_check(response: &egui::Response, on: bool, words: &str) {
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words));
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, plain(words)));
 }
 
 /// Adds the other words of a row drawn by hand to its name, such as its tag,
 /// for screen readers and for the scripts of `ui/offscreen.rs`. The row must
 /// have a name.
 pub fn describe(ui: &egui::Ui, response: &egui::Response, words: &str) {
-    (ui.ctx()).accesskit_node_builder(response.id, |node| node.set_description(words));
+    (ui.ctx()).accesskit_node_builder(response.id, |node| node.set_description(plain(words)));
 }
 
 /// The focus outline of `add`, for a control drawn by hand. A control that
@@ -623,7 +641,7 @@ fn paint_focus_outline(ui: &egui::Ui, response: &egui::Response, radius: u8) {
 
 /// A check box with the focus outline.
 pub fn checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
-    add(ui, egui::Checkbox::new(value, label))
+    add(ui, egui::Checkbox::new(value, plain(label)))
 }
 
 /// A link to the web page `url`, with the focus outline. The words get a line
@@ -646,9 +664,9 @@ pub fn command_line(ui: &mut egui::Ui, command: &str, width: f32) {
     );
     let (ink, middle) = (theme::INK_MUTED, rect.center().y);
     let (_, cut) = paint_centred_within(ui, command, Text::Mono, ink, left, middle, room);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, command));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, plain(command)));
     if cut {
-        response.on_hover_text(command);
+        response.tip(command);
     }
 }
 
@@ -821,11 +839,7 @@ pub fn version_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
     let gap = theme::SPACE_3;
     let room = ui.available_width() - gap - theme::CHEVRON;
     let display = theme::font(Text::Display);
-    let full = ui
-        .painter()
-        .layout_no_wrap(title.to_string(), display.clone(), theme::INK)
-        .size()
-        .x;
+    let full = width(ui, title, Text::Display);
     let smallest = theme::font(Text::Title).size;
     let fits = (display.size * room / full.max(1.0)).floor();
     let font = egui::FontId::new(fits.clamp(smallest, display.size), display.family);
@@ -843,7 +857,7 @@ pub fn version_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
     );
     let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if cut {
-        response = response.on_hover_text(title);
+        response = response.tip(title);
     }
     let painter = ui.painter();
     let top = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
@@ -950,7 +964,7 @@ pub fn pill(
     menu: bool,
 ) -> egui::Response {
     let format = egui::TextFormat::simple(theme::font(Text::Body), theme::INK_BRIGHT);
-    let job = egui::text::LayoutJob::single_section(words.to_string(), format);
+    let job = egui::text::LayoutJob::single_section(plain(words), format);
     pill_of(ui, job, words, dot, menu)
 }
 
@@ -1015,7 +1029,7 @@ fn health_words(parts: &[Part], style: Text) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut add = |words: &str, color: egui::Color32| {
         let format = egui::TextFormat::simple(theme::font(style), color);
-        job.append(words, 0.0, format);
+        job.append(&plain(words), 0.0, format);
     };
     for (n, (meaning, words)) in parts.iter().enumerate() {
         if n > 0 {
@@ -1078,7 +1092,7 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
     let state = painter.text(
         inset.right_center(),
         egui::Align2::RIGHT_CENTER,
-        state,
+        plain(state),
         theme::font(Text::Label),
         theme::INK_MUTED,
     );
@@ -1090,7 +1104,7 @@ pub fn menu_row(ui: &mut egui::Ui, left: &str, style: Text, state: &str) -> egui
     focus_outline(ui, &response);
     name(&response, left);
     if cut {
-        response.on_hover_text(left)
+        response.tip(left)
     } else {
         response
     }
@@ -1134,9 +1148,7 @@ pub fn row(ui: &mut egui::Ui, left: impl FnOnce(&mut egui::Ui), right: impl FnOn
 /// `GROUND` knob sits at the right. A click on the switch or on its words
 /// turns it over, and so does Space while it has the focus.
 pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::font(Text::Body), theme::INK);
+    let galley = galley(ui, label, Text::Body, theme::INK);
     let size = egui::vec2(
         theme::SWITCH.x + theme::SWITCH_GAP + galley.size().x,
         theme::SWITCH.y.max(galley.size().y),
@@ -1147,7 +1159,8 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
         response.mark_changed();
     }
     let state = *on;
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, state, label));
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, state, plain(label)));
     let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
     let track = egui::Rect::from_min_size(
         egui::pos2(rect.left(), rect.center().y - theme::SWITCH.y / 2.0),
@@ -1212,9 +1225,7 @@ pub fn paint_chip(
     left: f32,
     middle: f32,
 ) -> egui::Rect {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(words.to_string(), theme::font(Text::Label), color);
+    let galley = galley(ui, words, Text::Label, color);
     let pad = egui::vec2(6.0, 1.0);
     let size = galley.size() + 2.0 * pad;
     let rect = egui::Rect::from_min_size(egui::pos2(left, middle - size.y / 2.0), size);

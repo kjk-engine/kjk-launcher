@@ -161,11 +161,10 @@ fn three_restarts_within_a_minute_stop_the_client_until_the_player_restarts() {
     client.want(Some(stub("crash", "crash", "0.27.0")));
     wait_until(&mut client, "the stop", |c| c.state() == &State::Stopped);
     assert_eq!(client.starts(), 1 + RESTARTS);
-    assert!(
-        client.report().contains("exited with code 1"),
-        "{}",
-        client.report()
-    );
+    // The last line of the service names a mod with U+202E in its name.
+    for words in ["exited with code 1", "The mod Red Saber is damaged."] {
+        assert!(client.report().contains(words), "{}", client.report());
+    }
     // Restart service tries again, with three more restarts.
     client.restart();
     wait_until(&mut client, "the second stop", |c| {
