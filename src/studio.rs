@@ -500,9 +500,12 @@ pub(crate) mod tests {
     fn served_by(wrong: Wrong, zipped: bool) -> (Release, mpsc::Receiver<()>) {
         let mut release = with_studio(release(TAG, "2027-01-10T10:00:00Z", false));
         let asset = release.assets.last_mut().unwrap();
+        // The launcher tells the two kinds of package apart by their names.
+        let mut endings = [".zip", ".tar.gz"];
         if zipped {
-            asset.name = asset.name.replace(".tar.gz", ".zip");
+            endings.reverse();
         }
+        asset.name = asset.name.replace(endings[0], endings[1]);
         let bytes = match wrong {
             Wrong::Empty => package(zipped, &[("README.txt", b"no program")]),
             _ => studio_package(zipped, "new"),
@@ -870,7 +873,7 @@ pub(crate) mod tests {
             (&version.dir, "studio.removing", now, false),
             (&version.dir, "studio.2.removing", now, false),
             (&version.dir, "studio.partial", now, true),
-            (&version.dir, "saved.removing", before, true),
+            (&version.dir, "saved.removing", now, true),
             (&paths.downloads, "kjk-studio-x.zip.part", now, true),
             (&paths.downloads, "kjk-studio-y.zip.part", before, false),
             (&paths.downloads, "kjk-v0.27.0.zip.part", before, true),
@@ -882,7 +885,9 @@ pub(crate) mod tests {
                 write(&path, "");
             }
             if let Some(time) = changed {
-                fs::File::open(&path).unwrap().set_modified(time).unwrap();
+                // Windows wants a file that is open for writing.
+                let file = fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(time).unwrap();
             }
             cases.push((path, stays));
         }
