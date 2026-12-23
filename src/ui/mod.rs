@@ -8,7 +8,6 @@ mod ask;
 mod create;
 mod create_help;
 mod dialogs;
-mod drawings;
 mod frame;
 mod games;
 pub mod glyphs;
@@ -25,7 +24,6 @@ pub mod nav;
 mod offscreen;
 mod panes;
 mod paths;
-mod pictures;
 mod play;
 mod settings;
 mod setup_rows;
@@ -1715,8 +1713,8 @@ impl Ready {
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
             } else {
                 let focused = self.nav.focused(ui.ctx());
-                let card = focused.is_some_and(|entry| self.is_card(entry.id));
-                let press = if card { "Menu" } else { "Select" };
+                let my_mod = focused.is_some_and(|entry| self.is_my_mod(entry.id));
+                let press = if my_mod { "Menu" } else { "Select" };
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, press);
                 if let Some((names, on)) = self.pad_switch(ui.ctx()) {
                     let words = mods_list::switch_words(names.len(), on);
@@ -1726,7 +1724,7 @@ impl Ready {
                     Some(entry) if entry.is_text_edit => {
                         glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
                     }
-                    Some(entry) if entry.has_menu && !card => {
+                    Some(entry) if entry.has_menu && !my_mod => {
                         glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Menu");
                     }
                     _ => {}

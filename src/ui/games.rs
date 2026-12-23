@@ -2,7 +2,7 @@
 //! whether a game runs or starts now. Play, Play KOTOR and Try ask it.
 
 use super::*;
-use crate::helper::{self, Signal};
+use crate::helper;
 use std::process::Child;
 
 /// How often the launcher looks at the programs of this computer while a
@@ -12,9 +12,6 @@ const WATCH: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 
 /// How long the command of a trial may run without its game. kjk checks the
 /// mod before it opens the game, and reads the log after the game.
 const LOST: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 3 * 60 });
-
-/// How long a game waits for the helpers that make way for it.
-const PATIENCE: Duration = Duration::from_secs(3);
 
 /// What the window does once its game started.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,20 +109,14 @@ impl Ready {
         self.starting = Some(Starting { then, started });
     }
 
-    /// Lets everything end that must not run beside a game: the thread that
-    /// reads the controllers, so that kjk is the only program that uses them,
-    /// and the kjk that makes a picture. What this returns waits until both
-    /// are gone, so it runs on the thread that starts the game.
+    /// Lets the thread end that reads the controllers, so that kjk is the only
+    /// program that uses them. What this returns waits until it is gone, so it
+    /// runs on the thread that starts the game.
     pub(super) fn make_way_for_a_game(&mut self) -> impl FnOnce() + Send + 'static {
         self.scroll_velocity = 0.0;
         self.pending_pad_actions.clear();
         let controllers = self.pad_poller.take();
-        self.create.pictures.stop();
-        let picture: Vec<Signal> = self.create.pictures.gone().into_iter().collect();
-        move || {
-            drop(controllers);
-            helper::wait_for_all(&picture, PATIENCE);
-        }
+        move || drop(controllers)
     }
 
     /// Runs on every frame. Notices that a game started or ended, and looks

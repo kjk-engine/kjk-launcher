@@ -152,19 +152,8 @@ pub const SIGN: f32 = 8.0;
 /// The width of the left bar of a row that conflicts with the selected mod
 /// or that changed a moment ago.
 pub const ROW_BAR: f32 = 2.0;
-/// A card of a mod on the Create page: the least width, the height of its
-/// picture, the room around its text, and the height of the whole card.
-pub const CARD_MIN: f32 = 220.0;
-pub const CARD_PICTURE: f32 = 112.0;
-pub const CARD_PAD: egui::Vec2 = egui::vec2(SPACE_3, 10.0);
-pub const CARD: f32 = CARD_PICTURE + CARD_NAME + CARD_LINE + SPACE_2 + COMPACT + 2.0 * CARD_PAD.y;
-/// The height of a card's name and of the line below it.
-pub const CARD_NAME: f32 = 20.0;
-pub const CARD_LINE: f32 = 16.0;
-/// The background of a card's picture.
-pub const PICTURE: Color32 = Color32::from_rgb(0x16, 0x17, 0x16);
-/// The room between the buttons of a card.
-pub const CARD_BUTTONS: f32 = 6.0;
+/// How big each dot of the button for the menu of a row is.
+pub const MORE_DOT: f32 = 1.25;
 /// The row of kjk Studio on the Create page: the room around its words, and
 /// the height and the side of its drawing.
 pub const TOOL_PAD: egui::Margin = egui::Margin::symmetric(16, 10);

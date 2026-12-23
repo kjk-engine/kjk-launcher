@@ -1,16 +1,21 @@
 //! Create with the keyboard and with a controller, and the way from a mod in
-//! Mods to its card.
+//! Mods to its row on Create.
 
 use super::controller::{focus_on, DOWN};
-use super::create::{broken, every_kind, mine, one_row};
+use super::create::{broken, every_kind, mine, some_kinds};
 use super::leaving::hints;
-use super::mod_tools::rules;
 use super::*;
 use crate::pad::NavDir;
 use serde_json::{json, Value};
 
 pub(super) const LEFT: PadAction = PadAction::Move(NavDir::Left);
 pub(super) const RIGHT: PadAction = PadAction::Move(NavDir::Right);
+
+/// `count` mods of KOTOR with the names `Mod 1`, `Mod 2` and so on.
+fn numbered(count: usize) -> Vec<Value> {
+    let one = |n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "Claude", K1, &[]);
+    (1..=count).map(one).collect()
+}
 
 /// A control: its name, and the other words that a screen reader says.
 pub(super) type Named = (String, String);
@@ -35,8 +40,6 @@ impl Window {
             .map(|node| {
                 let inner = node.accesskit_node();
                 let about = inner.description().unwrap_or_default();
-                // kjk can start or end a picture during a test.
-                let about = about.trim_end_matches(" · Making a picture").to_string();
                 ((inner.label().unwrap_or_default(), about), node.rect())
             })
             .collect()
@@ -117,19 +120,17 @@ fn height((name, _): &Named, rect: &egui::Rect) -> f32 {
 
 #[test]
 fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
-    // The page of nine mods is higher than the window.
-    let nine: Vec<Value> = (1..=9)
-        .map(|n| rules(&format!("mod-{n}"), &format!("Mod {n}")))
-        .collect();
-    let four: Vec<Value> = nine[..3].iter().cloned().chain([broken()]).collect();
-    for (name, mods, gamescope, card) in [
+    // The page of twelve mods is higher than the window.
+    let twelve = numbered(12);
+    let four: Vec<Value> = twelve[..3].iter().cloned().chain([broken()]).collect();
+    for (name, mods, gamescope, row) in [
         ("kinds", every_kind(), false, "broken-one"),
-        ("nine", nine, false, "Mod 5"),
+        ("twelve", twelve, false, "Mod 5"),
         // Steam Deck Game Mode has no guides below the mods, and the fourth
-        // mod has no button that works.
+        // mod has no `Try` that works.
         ("four", four, true, "broken-one"),
     ] {
-        let mut window = Window::cards(&format!("reach-{name}"), mods);
+        let mut window = Window::my_mods(&format!("reach-{name}"), mods);
         window.ready().couch = true;
         window.ready().gamescope = gamescope;
         window.ready().notice = Some(Notice::Info("Copied.".into()));
@@ -152,9 +153,9 @@ fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
             .map(|(name, _)| name.as_str())
             .collect();
         assert_eq!(end, ["Exit", "Dismiss", "Other tools", "Copy"], "{name}");
-        // The page did not scroll yet when the player presses Down on the last
-        // card that shows. No press goes back up or leaves out a row.
-        focus_on(&mut window, card);
+        // Down goes to the next row each time, also while the page scrolls. No
+        // press goes back up or leaves out a row.
+        focus_on(&mut window, row);
         let place = |control: &Named| all.iter().position(|other| other == control).unwrap();
         let down: Vec<usize> = window.hold(DOWN).iter().map(place).collect();
         assert!(down.is_sorted(), "{name}: {down:?} of {all:#?}");
@@ -163,13 +164,13 @@ fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
     }
 }
 
-/// The launcher draws only the cards near the screen.
+/// The launcher draws only the rows near the screen.
 #[test]
-fn a_controller_and_the_tab_key_reach_each_of_many_cards() {
-    let names: Vec<String> = (1..=40).map(|n| format!("Mod {n}")).collect();
-    let mods: Vec<Value> = names.iter().map(|name| rules(name, name)).collect();
+fn a_controller_and_the_tab_key_reach_each_of_many_mods() {
+    let mods = numbered(60);
+    let names: Vec<String> = (1..=60).map(|n| format!("Mod {n}")).collect();
     at_once(&["pad", "tab"], |way| {
-        let mut window = Window::cards(&format!("reach-many-{way}"), mods.clone());
+        let mut window = Window::my_mods(&format!("reach-many-{way}"), mods.clone());
         window.ready().couch = *way == "pad";
         window.ready().open_tab(Tab::Create);
         window.settle();
@@ -177,20 +178,19 @@ fn a_controller_and_the_tab_key_reach_each_of_many_cards() {
             "pad" => by_d_pad(&mut window),
             _ => by_tab(&mut window),
         };
-        let cards = reached.iter().map(|(name, _)| name);
-        let cards: Vec<&String> = cards.filter(|name| names.contains(name)).collect();
-        assert_eq!(cards, names.iter().collect::<Vec<_>>(), "{way}");
-        // Each card has three buttons.
-        for button in ["Try", "Open folder", "Pack"] {
+        let rows = reached.iter().map(|(name, _)| name);
+        let rows: Vec<&String> = rows.filter(|name| names.contains(name)).collect();
+        assert_eq!(rows, names.iter().collect::<Vec<_>>(), "{way}");
+        for button in ["Try", "More"] {
             let of = reached.iter().filter(|(name, _)| name == button);
-            assert!(of.count() >= names.len(), "{way}: {button}");
+            assert_eq!(of.count(), names.len(), "{way}: {button}");
         }
     });
 }
 
 #[test]
 fn the_tab_key_reaches_every_control_and_reads_each_line_from_the_left() {
-    let mut window = Window::cards("reach-tab", every_kind());
+    let mut window = Window::my_mods("reach-tab", every_kind());
     let mut reached = by_tab(&mut window);
     let all = window.placed(|_| true);
     let place = |control: &Named| {
@@ -200,9 +200,11 @@ fn the_tab_key_reaches_every_control_and_reads_each_line_from_the_left() {
     for pair in reached.windows(2) {
         let (one, next) = (place(&pair[0]), place(&pair[1]));
         let one_line = (one.center().y - next.center().y).abs() < 1.0;
-        assert!(!one_line || one.right() <= next.left(), "{pair:?}");
+        // The row of a mod has its buttons in it.
+        let after = one.right() <= next.left() || one.contains_rect(next);
+        assert!(!one_line || after, "{pair:?}");
     }
-    // The page has a card and up to three buttons for each mod.
+    // The page has a row and up to two buttons for each mod.
     for wanted in ["Red Saber", "broken-one", "Packing", "Copy", "Other tools"] {
         let there = reached.iter().any(|(name, _)| name == wanted);
         assert!(there, "{wanted}: {reached:#?}");
@@ -227,7 +229,7 @@ fn a_page_that_still_loads_does_not_get_the_focus_of_exit() {
         // The next service starts only after this one ended.
         let mut window = Window::create_with("landing-exit", "slow_end", every_kind());
         window.ready().couch = true;
-        window.wait_for_cards();
+        window.wait_for_my_mods();
         window.ready().open_tab(Tab::Settings);
         window.settle();
         focus_on(&mut window, "Exit");
@@ -244,7 +246,7 @@ fn a_page_that_still_loads_does_not_get_the_focus_of_exit() {
 }
 
 #[test]
-fn create_opens_with_the_focus_on_the_first_card() {
+fn create_opens_with_the_focus_on_the_first_mod() {
     let mut window = Window::create_with("landing", "slow_mods", every_kind());
     window.ready().couch = true;
     window.wait_for("Loading your mods");
@@ -258,14 +260,14 @@ fn create_opens_with_the_focus_on_the_first_card() {
             window.settle();
             window.ready().open_tab(Tab::Create);
         }
-        window.wait_for_cards();
+        window.wait_for_my_mods();
         assert_eq!(window.focused().0, "Red Saber", "again: {again}");
     }
 }
 
 #[test]
 fn the_shoulder_buttons_go_through_create_in_couch_mode() {
-    let mut window = Window::cards("shoulders", one_row());
+    let mut window = Window::my_mods("shoulders", some_kinds());
     window.ready().couch = true;
     window.ready().open_tab(Tab::Mods);
     let presses = [
@@ -283,7 +285,7 @@ fn the_shoulder_buttons_go_through_create_in_couch_mode() {
 
 #[test]
 fn the_hint_bar_fits_the_control_with_the_focus() {
-    let mut window = Window::cards("pad-hints", one_row());
+    let mut window = Window::my_mods("pad-hints", some_kinds());
     window.ready().couch = true;
     window.settle();
     for (control, press, menu) in [
@@ -313,7 +315,7 @@ fn blasters(name: &str, mode: &str) -> Window {
 }
 
 #[test]
-fn only_a_mod_with_a_card_has_the_link_to_create() {
+fn only_a_mod_that_create_lists_has_the_link_to_it() {
     for (mode, own, link) in [
         ("ok", false, false),
         ("mine", true, true),
@@ -332,11 +334,9 @@ fn only_a_mod_with_a_card_has_the_link_to_create() {
 }
 
 #[test]
-fn show_in_create_puts_the_focus_on_the_card_of_the_mod() {
-    // The card is below the end of the window.
-    let mut mods: Vec<Value> = (1..9)
-        .map(|n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "You", K1, &[]))
-        .collect();
+fn show_in_create_puts_the_focus_on_the_row_of_the_mod() {
+    // The row is below the end of the window.
+    let mut mods = numbered(24);
     let old = mods.clone();
     let mut own = mine(
         "bigger-blasters",
@@ -353,28 +353,28 @@ fn show_in_create_puts_the_focus_on_the_card_of_the_mod() {
         ("filter", true, Some(&mods), "KOTOR II"),
         ("new-mod", false, Some(&old), "All"),
     ] {
-        let mut window = blasters(&format!("card-{name}"), "mine");
+        let mut window = blasters(&format!("row-{name}"), "mine");
         window.ready().couch = couch;
         if let Some(seen) = seen {
             window.list_mods(seen.clone());
             window.ready().open_tab(Tab::Create);
-            window.wait_for_cards();
+            window.wait_for_my_mods();
             window.click(filter);
             window.ready().open_tab(Tab::Mods);
             window.settle();
         }
         window.list_mods(mods.clone());
         window.click("Show in Create");
-        window.wait_until("the card", |window| {
+        window.wait_until("the row", |window| {
             let focus = window.focus();
             focus.is_some_and(|(name, about)| name == "Bigger Blasters" && !about.is_empty())
         });
         run_for(&mut window.harness, QUIET);
-        let card = window.rect_of("Bigger Blasters");
-        assert!(card.top() > theme::TOP_BAR, "{name}: {card}");
+        let row = window.rect_of("Bigger Blasters");
+        assert!(row.top() > theme::TOP_BAR, "{name}: {row}");
         assert!(
-            card.bottom() < theme::WINDOW[1] - 2.0 * theme::FOOTER_ROW,
-            "{name}: {card}"
+            row.bottom() < theme::WINDOW[1] - 2.0 * theme::FOOTER_ROW,
+            "{name}: {row}"
         );
         assert_eq!(window.focused().0, "Bigger Blasters", "{name}");
     }

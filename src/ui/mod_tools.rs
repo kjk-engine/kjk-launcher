@@ -40,7 +40,7 @@ impl Tools {
         self.pack.is_some()
     }
 
-    /// The word on the card of the mod in `folder` while kjk works on it.
+    /// The word on the row of the mod in `folder` while kjk works on it.
     pub(super) fn word(&self, folder: &Path) -> Option<&'static str> {
         let on = |work: &Option<Work>| work.as_ref().is_some_and(|work| work.folder == folder);
         if on(&self.trial) {
@@ -103,12 +103,8 @@ impl Ready {
         if trial.is_some() {
             self.game_ended(ctx);
         }
-        for said in [trial, pack].into_iter().flatten() {
-            // Both can change what the cards show.
-            self.create.due = true;
-            if let Some(said) = said {
-                self.notice = Some(Notice::Tool(said));
-            }
+        for said in [trial, pack].into_iter().flatten().flatten() {
+            self.notice = Some(Notice::Tool(said));
         }
     }
 

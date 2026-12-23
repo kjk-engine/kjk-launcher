@@ -104,7 +104,7 @@ fn no_control_opens_the_window_of_another_program() {
                 window.list_mods(every_kind());
                 window.ready().open_tab(Tab::Create);
                 window.wait_for("Red Saber");
-                window.click("Pack");
+                window.pick("Red Saber", "Pack");
                 window.wait_for("Packed \"Red Saber\".");
             },
             &["Show file", "Guides", "First mod"],
@@ -134,7 +134,7 @@ fn no_control_opens_the_window_of_another_program() {
 fn a_menu_without_an_item_that_works_keeps_the_focus() {
     // Game Mode has no file manager, and kjk cannot try or pack this mod.
     for couch in [true, false] {
-        let mut window = Window::cards(&format!("scope-menu-{couch}"), every_kind());
+        let mut window = Window::my_mods(&format!("scope-menu-{couch}"), every_kind());
         window.ready().gamescope = true;
         window.ready().couch = couch;
         window.settle();

@@ -8,21 +8,31 @@ use super::*;
 
 const TURN: char = '\u{202e}';
 
-/// Adds the words of `shape`, and of the shapes inside it, to `all`.
-fn drawn(shape: &egui::Shape, all: &mut Vec<String>) {
+/// Adds the words of `shape`, and of the shapes inside it, to `all`, with
+/// their places.
+fn drawn(shape: &egui::Shape, all: &mut Vec<(String, egui::Rect)>) {
     match shape {
-        egui::Shape::Text(text) => all.push(text.galley.job.text.clone()),
+        egui::Shape::Text(text) => {
+            all.push((text.galley.job.text.clone(), text.visual_bounding_rect()));
+        }
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| drawn(shape, all)),
         _ => {}
     }
 }
 
-/// Each text that a window draws, and each one that a screen reader reads.
-fn every_text<State>(harness: &Harness<'_, State>) -> Vec<String> {
+/// Each text that a window draws, and its place.
+pub(super) fn painted<State>(harness: &Harness<'_, State>) -> Vec<(String, egui::Rect)> {
     let mut all = Vec::new();
     for clipped in &harness.output().shapes {
         drawn(&clipped.shape, &mut all);
     }
+    all
+}
+
+/// Each text that a window draws, and each one that a screen reader reads.
+fn every_text<State>(harness: &Harness<'_, State>) -> Vec<String> {
+    let painted = painted(harness).into_iter();
+    let mut all: Vec<String> = painted.map(|(words, _)| words).collect();
     for node in harness.query_all(egui_kittest::kittest::by().recursive(true)) {
         let node = node.accesskit_node();
         all.extend(
@@ -122,10 +132,10 @@ fn create_shows_no_characters_of_a_mod_that_turn_text_around() {
     let maker = format!("Cla{TURN}ude");
     let mods = vec![mine("saber-one", &name, &maker, K1, &["restored"])];
     let mut window = Window::create_with("turned-create", "turned", mods);
-    window.wait_for_cards();
-    window.view_turns_nothing("the card", "By Claude");
-    let card = window.rect_of(&name.replace(TURN, ""));
-    window.harness.hover_at(card.center());
+    window.wait_for_my_mods();
+    window.view_turns_nothing("the row", "By Claude");
+    let row = window.rect_of(&name.replace(TURN, ""));
+    window.harness.hover_at(row.center());
     window.view_turns_nothing("the pointer", "In Restored and fixed");
     window.right_click(&name.replace(TURN, ""));
     window.view_turns_nothing("the menu", "Show in Mods");

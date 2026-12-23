@@ -1,7 +1,8 @@
-//! The Create tab: the states of the mod service, the cards of the player's
+//! The Create tab: the states of the mod service, the rows of the player's
 //! own mods, and what their buttons and menus do.
 
 use super::controller::{focus_on, Opens};
+use super::turned_text::painted;
 use super::*;
 use crate::launch::tests::OPENED;
 use crate::service::Query;
@@ -17,10 +18,8 @@ pub(super) fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&st
         "id": id,
         "game": game,
         "version": "0.1.0",
-        "template": "saber",
         "studio": false,
         "used_by": used_by,
-        "picture": null,
         "untrusted_metadata": {
             "untrusted": true,
             "name": name,
@@ -37,18 +36,16 @@ pub(super) fn broken() -> Value {
         "id": "broken-one",
         "game": null,
         "version": null,
-        "template": null,
         "studio": false,
         "used_by": [],
-        "picture": null,
         "untrusted_metadata": { "untrusted": true, "error": error },
     })
 }
 
 const REASON: &str = "Line 1 of mod.toml has a mistake (invalid basic string, expected `\"`).";
 
-/// Mods that fill one row of cards.
-pub(super) fn one_row() -> Vec<Value> {
+/// The first three mods of `every_kind`.
+pub(super) fn some_kinds() -> Vec<Value> {
     every_kind().into_iter().take(3).collect()
 }
 
@@ -84,17 +81,17 @@ impl Window {
         window
     }
 
-    /// As `create_with`, once the cards are there.
-    pub(super) fn cards(name: &str, mods: Vec<Value>) -> Window {
+    /// As `create_with`, once the rows are there.
+    pub(super) fn my_mods(name: &str, mods: Vec<Value>) -> Window {
         let mut window = Window::create_with(name, "ok", mods);
-        window.wait_for_cards();
+        window.wait_for_my_mods();
         window
     }
 
     /// Waits for the first answer about the mods and for the names of the
-    /// profiles, which are on the cards.
-    pub(super) fn wait_for_cards(&mut self) {
-        self.wait_until("the cards", |window| {
+    /// profiles, which are on the rows.
+    pub(super) fn wait_for_my_mods(&mut self) {
+        self.wait_until("the rows", |window| {
             let ready = window.ready();
             ready.create.mods().is_some() && !ready.service.view().profiles.is_empty()
         });
@@ -142,7 +139,7 @@ impl Window {
         found
     }
 
-    /// The names of the cards, from the top left.
+    /// The names of the rows, from the top.
     fn names(&mut self) -> Vec<String> {
         let mods = self.ready().create.mods().unwrap_or_default();
         (self.controls().into_iter())
@@ -151,29 +148,56 @@ impl Window {
             .collect()
     }
 
-    /// The items of the open menu, which has the focus ring for itself.
-    pub(super) fn menu_items(&mut self) -> Vec<String> {
+    /// The items of the open menu that work, and their places. The menu has
+    /// the focus ring for itself.
+    fn menu(&mut self) -> Vec<(String, egui::Rect)> {
         assert!(self.ready().create.menu.is_some(), "{:#?}", self.words());
         let ring: Vec<egui::Rect> = (self.ready().nav.prev.iter())
             .map(|entry| entry.rect)
             .collect();
         (self.controls().into_iter())
             .filter(|(_, rect)| ring.contains(rect))
-            .map(|(words, _)| words)
             .collect()
     }
 
-    /// What a screen reader says about the card `name` after its name.
+    /// The items of the open menu that work.
+    pub(super) fn menu_items(&mut self) -> Vec<String> {
+        self.menu().into_iter().map(|(words, _)| words).collect()
+    }
+
+    /// Whether `item` works in the menu of the row `name`.
+    pub(super) fn offers(&mut self, name: &str, item: &str) -> bool {
+        self.right_click(name);
+        let there = self.menu_items().iter().any(|words| words == item);
+        self.key(egui::Key::Escape);
+        there
+    }
+
+    /// Picks `item` in the menu of the row `name`.
+    pub(super) fn pick(&mut self, name: &str, item: &str) {
+        self.right_click(name);
+        let menu = self.menu();
+        let found = menu.iter().find(|(words, _)| words == item);
+        let (_, rect) = found.unwrap_or_else(|| panic!("no {item} for {name}: {menu:?}"));
+        click(
+            &mut self.harness,
+            rect.center(),
+            egui::PointerButton::Primary,
+        );
+        self.settle();
+    }
+
+    /// What a screen reader says about the row `name` after its name.
     pub(super) fn about(&self, name: &str) -> String {
         let nodes = (self.harness).query_all(egui_kittest::kittest::by().recursive(true));
         nodes
             .map(|node| node.accesskit_node())
             .filter(|node| node.label().as_deref() == Some(name))
             .find_map(|node| node.description())
-            .unwrap_or_else(|| panic!("no card {name}: {:#?}", self.words()))
+            .unwrap_or_else(|| panic!("no row {name}: {:#?}", self.words()))
     }
 
-    /// Whether the button `words` on the card `name` works.
+    /// Whether the button `words` on the row `name` works.
     pub(super) fn works(&self, name: &str, words: &str) -> bool {
         let nodes = (self.harness).query_all(egui_kittest::kittest::by().recursive(true));
         nodes
@@ -258,10 +282,10 @@ fn a_kjk_that_cannot_list_my_mods_has_mods_but_not_create() {
 }
 
 #[test]
-fn a_card_says_who_made_the_mod_and_which_profiles_have_it() {
+fn a_row_says_who_made_the_mod_and_which_profiles_have_it() {
     let mut mods = every_kind();
     mods[0]["used_by"] = json!(["restored", "default-k1"]);
-    let window = Window::cards("card-words", mods);
+    let window = Window::my_mods("row-words", mods);
     let cannot = format!("kjk cannot read this mod. {REASON}");
     for (name, about) in [
         (
@@ -281,24 +305,21 @@ fn a_card_says_who_made_the_mod_and_which_profiles_have_it() {
 fn the_pointer_shows_every_profile_and_why_kjk_cannot_read_a_mod() {
     let mut mods = every_kind();
     mods[0]["used_by"] = json!(["restored", "default-k1"]);
-    let mut window = Window::cards("card-hover", mods);
+    let mut window = Window::my_mods("row-hover", mods);
     for (name, more) in [
         ("Red Saber", "By Claude · In Restored and fixed and Default"),
         ("broken-one", REASON),
     ] {
         let there = |window: &Window| window.words().iter().any(|words| words == more);
         assert!(!there(&window), "{name}");
-        // The words are between the picture and the buttons.
-        let card = window.rect_of(name);
-        let words = card.top() + theme::CARD_PICTURE + theme::CARD_PAD.y + theme::CARD_NAME;
-        window.harness.hover_at(egui::pos2(card.center().x, words));
+        window.harness.hover_at(window.rect_of(name).center());
         window.wait_until(name, |window| there(window));
     }
 }
 
 #[test]
-fn the_filter_shows_the_cards_of_one_game() {
-    let mut window = Window::cards("filter", every_kind());
+fn the_filter_shows_the_mods_of_one_game() {
+    let mut window = Window::my_mods("filter", every_kind());
     let all = [
         "Red Saber",
         "Old Cantina",
@@ -318,14 +339,14 @@ fn the_filter_shows_the_cards_of_one_game() {
 
 #[test]
 fn an_empty_page_says_how_to_get_a_mod() {
-    let mut window = Window::cards("empty", Vec::new());
+    let mut window = Window::my_mods("empty", Vec::new());
     for words in [
         "You have no mods here yet.",
         "Ask your AI to make one, such as a new lightsaber.",
     ] {
         assert!(window.shows(words), "{words}: {:#?}", window.words());
     }
-    // A filter without cards does not say that the player has no mods.
+    // A filter without mods does not say that the player has no mods.
     window.list_mods(vec![mine("saber-one", "Red Saber", "You", K1, &[])]);
     window.wait_for("Red Saber");
     window.click("KOTOR II");
@@ -340,7 +361,7 @@ fn a_service_that_cannot_list_the_mods_says_why() {
 }
 
 #[test]
-fn the_menu_of_a_card_fits_the_place_of_the_mod() {
+fn the_menu_of_a_row_fits_the_place_of_the_mod() {
     // The items of a menu follow the reason why kjk cannot read a mod.
     for (name, items) in [
         (
@@ -356,7 +377,7 @@ fn the_menu_of_a_card_fits_the_place_of_the_mod() {
         ("Duel Hall", &["Open folder", "Pack"]),
         ("broken-one", &["Open folder"]),
     ] {
-        let mut window = Window::cards(&format!("menu-{name}"), every_kind());
+        let mut window = Window::my_mods(&format!("menu-{name}"), every_kind());
         window.right_click(name);
         assert_eq!(window.menu_items(), items, "{name}");
         let reason = window.words().iter().any(|words| words == REASON);
@@ -367,32 +388,58 @@ fn the_menu_of_a_card_fits_the_place_of_the_mod() {
 }
 
 #[test]
-fn enter_a_and_x_open_the_menu_of_the_card_with_the_focus() {
+fn enter_a_and_x_open_the_menu_of_the_row_with_the_focus() {
     let opens: [(&str, Opens); 3] = [
         ("enter", |window| window.key(egui::Key::Enter)),
         ("a", |window| window.pad(PadAction::Confirm)),
         ("x", |window| window.pad(PadAction::Keyboard)),
     ];
     for (name, open) in opens {
-        let mut window = Window::cards(&format!("menu-{name}"), every_kind());
+        let mut window = Window::my_mods(&format!("menu-{name}"), every_kind());
         focus_on(&mut window, "Red Saber");
-        let card = window.harness.ctx.memory(|m| m.focused());
-        assert!(card.is_some(), "{name}");
+        let row = window.harness.ctx.memory(|m| m.focused());
+        assert!(row.is_some(), "{name}");
         open(&mut window);
         let items = window.menu_items();
         let all = ["Try", "Open folder", "Pack", "Show in Mods"];
         assert_eq!(items, all, "{name}");
         window.key(egui::Key::Escape);
         let focus = window.harness.ctx.memory(|m| m.focused());
-        assert_eq!(focus, card, "{name}: the card has the focus again");
+        assert_eq!(focus, row, "{name}: the row has the focus again");
     }
 }
 
 #[test]
-fn a_click_on_a_card_opens_no_menu() {
-    let mut window = Window::cards("card-click", every_kind());
+fn a_click_on_a_row_opens_no_menu() {
+    let mut window = Window::my_mods("row-click", every_kind());
     window.click("Red Saber");
     assert!(window.ready().create.menu.is_none());
+}
+
+#[test]
+fn the_last_button_of_a_row_opens_and_closes_its_menu() {
+    let mut window = Window::my_mods("row-more", every_kind());
+    let saber = ["Try", "Open folder", "Pack", "Show in Mods"];
+    for (button, items) in [
+        ("More @4", &["Open folder", "Pack"][..]),
+        // The button of another row closes the first menu and opens its own.
+        ("More", &saber),
+    ] {
+        window.click(button);
+        assert_eq!(window.menu_items(), items, "{button}");
+    }
+    window.click("More");
+    assert!(window.ready().create.menu.is_none());
+
+    // The focus comes back to the button.
+    let more = ("More".to_string(), "Red Saber".to_string());
+    for press in [PadAction::Confirm, PadAction::Keyboard] {
+        focus_on(&mut window, "More");
+        window.pad(press);
+        assert_eq!(window.menu_items(), saber, "{press:?}");
+        window.key(egui::Key::Escape);
+        assert_eq!(window.focused(), more, "{press:?}");
+    }
 }
 
 #[test]
@@ -408,8 +455,7 @@ fn show_in_mods_selects_the_mod_behind_a_filter_and_a_fold() {
         (ready.config.mods_folded).insert("restored".into(), ["Fixes".to_string()].into());
         ready.open_tab(Tab::Create);
         window.wait_for("My Patch");
-        window.right_click("My Patch");
-        window.click("Show in Mods");
+        window.pick("My Patch", "Show in Mods");
         window.wait_until("the row", |window| {
             window.shows("Game setup") && !window.ready().mods.selection.is_empty()
         });
@@ -427,9 +473,8 @@ fn a_link_in_the_name_of_a_folder_hides_no_mod() {
     // The list names the folder by a link to the mod in My mods.
     let link = window.dir.join("bigger-blasters");
     symlink(window.folder("one"), &link).unwrap();
-    window.wait_for_cards();
-    window.right_click("Bigger Blasters");
-    window.click("Show in Mods");
+    window.wait_for_my_mods();
+    window.pick("Bigger Blasters", "Show in Mods");
     window.wait_until("the row", |window| {
         window.ready().mods.seen.is_some() && !window.ready().mods.selection.is_empty()
     });
@@ -445,7 +490,7 @@ fn a_link_in_the_name_of_a_folder_hides_no_mod() {
         window.settle();
         window.ready().show_in_create(link);
         window.ready().create.due = false;
-        window.wait_until("the card", |window| {
+        window.wait_until("the row", |window| {
             let focus = window.focus();
             focus.is_some_and(|(name, about)| name == "Bigger Blasters" && !about.is_empty())
         });
@@ -485,8 +530,7 @@ fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
         cover(&mut window);
         window.ready().open_tab(Tab::Create);
         window.wait_for("My Patch");
-        window.right_click("My Patch");
-        window.click("Show in Mods");
+        window.pick("My Patch", "Show in Mods");
         window.wait_until("the row", |window| {
             !window.ready().mods.selection.is_empty()
         });
@@ -504,10 +548,9 @@ fn show_in_mods_shows_the_whole_row_and_nothing_covers_it() {
 
 #[test]
 fn add_to_adds_the_folder_and_offers_undo() {
-    let mut window = Window::cards("add-to", every_kind());
+    let mut window = Window::my_mods("add-to", every_kind());
     let folder = window.folder("rules-one").display().to_string();
-    window.right_click("Faster Force");
-    window.click("Add to Default");
+    window.pick("Faster Force", "Add to Default");
     window.wait_for("Added \"Faster Force\" to \"Default\".");
     let log = window.log();
     let line = log.lines().find(|line| line.contains(r#""cmd":"add""#));
@@ -528,8 +571,7 @@ fn add_to_adds_the_folder_and_offers_undo() {
 fn undo_waits_for_the_history_and_asks_about_a_locked_profile() {
     let mut window = Window::create_with("undo-early", "locked", every_kind());
     window.wait_for("Old Cantina");
-    window.right_click("Old Cantina");
-    window.click("Add to Restored and fixed");
+    window.pick("Old Cantina", "Add to Restored and fixed");
     window.wait_for("Change it");
     // The history with the change comes later than the answer to the add.
     window.hold_back(Some(ADD));
@@ -559,10 +601,9 @@ fn undo_waits_for_the_history_and_asks_about_a_locked_profile() {
 
 #[test]
 fn a_second_mod_waits_until_kjk_added_the_first_one() {
-    let mut window = Window::cards("add-two", every_kind());
+    let mut window = Window::my_mods("add-two", every_kind());
     window.hold_back(Some(ADD));
-    window.right_click("Old Cantina");
-    window.click("Add to Restored and fixed");
+    window.pick("Old Cantina", "Add to Restored and fixed");
     window.right_click("Faster Force");
     assert_eq!(window.menu_items(), ["Open folder", "Pack"]);
     window.key(egui::Key::Escape);
@@ -577,8 +618,7 @@ fn a_second_mod_waits_until_kjk_added_the_first_one() {
     window.hold_back(None);
     window.wait_for("Added \"Old Cantina\" to \"Restored and fixed\".");
     assert_eq!(window.log().matches(ADD).count(), 1);
-    window.right_click("Faster Force");
-    window.click("Add to Default");
+    window.pick("Faster Force", "Add to Default");
     window.wait_for("Added \"Faster Force\" to \"Default\".");
 }
 
@@ -586,8 +626,7 @@ fn a_second_mod_waits_until_kjk_added_the_first_one() {
 fn add_to_a_locked_profile_asks_first() {
     let mut window = Window::create_with("add-locked", "locked", every_kind());
     window.wait_for("Old Cantina");
-    window.right_click("Old Cantina");
-    window.click("Add to Restored and fixed");
+    window.pick("Old Cantina", "Add to Restored and fixed");
     window.wait_for("Change it");
     window.never_sent(r#""cmd":"add""#);
     window.click("Change it");
@@ -598,8 +637,7 @@ fn add_to_a_locked_profile_asks_first() {
 fn a_refused_add_says_why() {
     let mut window = Window::create_with("add-refused", "conflict", every_kind());
     window.wait_for("Old Cantina");
-    window.right_click("Old Cantina");
-    window.click("Add to Restored and fixed");
+    window.pick("Old Cantina", "Add to Restored and fixed");
     window.wait_for("Another program changed the mods first");
     assert!(!window.shows("Undo"), "{:#?}", window.words());
 }
@@ -612,21 +650,18 @@ pub(super) fn opened(path: &Path) -> usize {
 
 #[test]
 fn every_open_folder_opens_the_right_folder() {
-    let mut window = Window::cards("open-folder", vec![broken()]);
+    let mut window = Window::my_mods("open-folder", vec![broken()]);
     let folder = window.folder("broken-one");
     let home = folder.parent().unwrap().to_path_buf();
     window.click("Open folder");
     assert_eq!((opened(&home), opened(&folder)), (1, 0), "the header");
-    window.click("Open folder @2");
-    window.wait_until("the card", |_| (opened(&home), opened(&folder)) == (1, 1));
-    window.right_click("broken-one");
-    window.click("Open folder @3");
-    window.wait_until("the menu", |_| (opened(&home), opened(&folder)) == (1, 2));
+    window.pick("broken-one", "Open folder");
+    window.wait_until("the menu", |_| (opened(&home), opened(&folder)) == (1, 1));
     // The launcher does not make the folder of a deleted mod again.
     fs::remove_dir(&folder).unwrap();
-    window.click("Open folder @2");
+    window.pick("broken-one", "Open folder");
     window.wait_for("The folder of \"broken-one\" is not there any more.");
-    assert_eq!(opened(&folder), 2);
+    assert_eq!(opened(&folder), 1);
 }
 
 #[test]
@@ -655,8 +690,7 @@ fn the_launcher_asks_for_the_mods_when_they_can_have_changed() {
         }),
         ("a change of the profile", |window| {
             let before = window.ready().service.view().rev;
-            window.right_click("Faster Force");
-            window.click("Add to Default");
+            window.pick("Faster Force", "Add to Default");
             window.wait_until("the change", |window| {
                 window.ready().service.view().rev > before
             });
@@ -681,7 +715,7 @@ fn the_launcher_asks_for_the_mods_when_they_can_have_changed() {
 #[test]
 fn the_launcher_asks_every_five_seconds_only_with_the_focus() {
     let six = Duration::from_secs(6);
-    let mut window = Window::cards("asks-again", every_kind());
+    let mut window = Window::my_mods("asks-again", every_kind());
     let before = window.asks();
     // An AI changed a file, of which the service says nothing.
     let mut mods = every_kind();
@@ -720,33 +754,44 @@ fn the_launcher_waits_for_an_answer_before_it_asks_again() {
 }
 
 #[test]
-fn seven_cards_are_equal_in_three_two_or_one_columns() {
+fn the_rows_line_up_and_long_words_cover_nothing() {
     let mut mods: Vec<Value> = (1..7)
         .map(|n| mine(&format!("mod-{n}"), &format!("Mod {n}"), "You", K1, &[]))
         .collect();
     let long = "An extremely long name \u{1f5e1} کائنات ".repeat(40);
-    mods.push(mine("mod-7", &long, &long, K1, &["restored"]));
+    mods.push(mine("mod-7", &long, &long, "ja", &["restored"]));
     let mut window = Window::create_with("columns", "ok", mods);
     offscreen::draw_every_script(&window.harness.ctx);
     window.wait_for("Mod 6");
-    let last = window.ready().create.mods().unwrap()[6].name().to_string();
-    let widths = [(1600.0, 3), (960.0, 3), (800.0, 3), (640.0, 2), (420.0, 1)];
-    for (width, columns) in widths {
+    for width in [1600.0, theme::WINDOW[0], theme::WINDOW_MIN[0], 640.0] {
         window.harness.set_size(egui::vec2(width, 1600.0));
         window.settle();
-        let mut cards: Vec<egui::Rect> = (1..7)
-            .map(|n| window.rect_of(&format!("Mod {n}")))
-            .collect();
-        cards.push(window.rect_of(&last));
-        let first = cards[0];
-        let beside = cards.iter().filter(|card| card.top() == first.top());
-        assert_eq!(beside.count(), columns, "{width}");
-        for card in &cards {
-            assert!((card.width() - first.width()).abs() < 0.1, "{width}");
-            assert_eq!(card.height(), first.height(), "{width}");
-            assert!(card.left() >= 0.0 && card.right() <= width, "{width}");
-            let near = |other: &&egui::Rect| other.expand(theme::SPACE_3 - 0.5).intersects(*card);
-            assert_eq!(cards.iter().filter(near).count(), 1, "{width}: {cards:?}");
+        let mods = window.ready().create.mods().unwrap();
+        let rows: Vec<egui::Rect> = mods.iter().map(|one| window.rect_of(one.name())).collect();
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0].height(), theme::LIST_ROW, "{width}");
+            assert_eq!(pair[0].left_bottom(), pair[1].left_top(), "{width}");
+            assert_eq!(pair[0].right(), pair[1].right(), "{width}");
         }
+        assert!(rows[0].left() >= 0.0 && rows[0].right() <= width, "{width}");
+        // The painted words of each row, from the left.
+        let painted = painted(&window.harness);
+        let tries: Vec<f32> = (rows.iter())
+            .map(|row| {
+                let mut words: Vec<_> = (painted.iter())
+                    .filter(|(_, rect)| row.contains(rect.center()))
+                    .collect();
+                words.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+                for pair in words.windows(2) {
+                    assert!(pair[0].1.right() < pair[1].1.left(), "{width}: {pair:?}");
+                }
+                let found = words.iter().find(|(words, _)| words == "Try");
+                found
+                    .unwrap_or_else(|| panic!("{width}: {words:?}"))
+                    .1
+                    .left()
+            })
+            .collect();
+        assert!(tries.iter().all(|left| *left == tries[0]), "{tries:?}");
     }
 }

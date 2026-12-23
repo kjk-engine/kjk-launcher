@@ -1,18 +1,17 @@
-//! The Create tab: the mods that the player and their AIs made, with a card
-//! for each one. `crate::my_mods` writes the words of the cards.
+//! The Create tab: the mods that the player and their AIs made, with a row
+//! for each one. `crate::my_mods` writes the words of the rows.
 
 use super::ask::Elsewhere;
-use super::drawings::Drawing;
 use super::menu::{self, MenuPlace};
 use super::mod_tools::Tools;
-use super::mods_list::{menu_choice, menu_line};
-use super::pictures::{Loaded, Needs, Pictures, Shown};
+use super::mods_list::{menu_choice, menu_line, paint_row_back, Mark};
 use super::*;
 use crate::adding::has_profiles;
 use crate::kept::Later;
 use crate::my_mods::{self, MyMod};
 use crate::service::view::{Access, Listing, ModRow, View};
 use crate::service::Query;
+use crate::widgets::Cell;
 use serde_json::json;
 use std::path::Path;
 
@@ -39,13 +38,12 @@ pub(super) struct CreateView {
     seen: Seen,
     /// The open right-click menu, and the folder of its mod.
     pub(super) menu: Option<(MenuPlace, PathBuf)>,
-    /// The folder of the mod that the player asked for on Mods. Its card gets
+    /// The folder of the mod that the player asked for on Mods. Its row gets
     /// the focus.
     find: Option<PathBuf>,
-    /// The folder of the mod whose card had the focus last. The launcher
-    /// draws this card also when it is not on the screen.
+    /// The folder of the mod whose row had the focus last. The launcher draws
+    /// this row also when it is not on the screen.
     focus: Option<PathBuf>,
-    pub(super) pictures: Pictures,
     pub(super) tools: Tools,
 }
 
@@ -62,7 +60,7 @@ struct Seen {
     rev: u64,
 }
 
-/// What the player can do with a mod, from its card or its menu.
+/// What the player can do with a mod, from its row or its menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Try,
@@ -73,8 +71,8 @@ enum Act {
     AddToProfile,
 }
 
-/// What the player did on a card.
-enum CardEvent {
+/// What the player did on a row.
+enum RowEvent {
     Menu(MenuPlace),
     Act(Act),
 }
@@ -93,27 +91,22 @@ impl CreateView {
 }
 
 impl Ready {
-    /// Takes the service's answer with the player's own mods. Returns whether
-    /// there was one.
-    pub(super) fn take_my_mods(&mut self) -> bool {
+    /// Takes the service's answer with the player's own mods.
+    pub(super) fn take_my_mods(&mut self) {
         match self.service.take_answer(Query::MyMods) {
             Some(Ok(answer)) => {
                 let mods = my_mods::read(&answer);
                 self.create.refused = None;
                 if self.create.mods.is_none() && self.create.find.is_none() {
-                    // The page opened without its cards.
+                    // The page opened without its rows.
                     self.nav.want_landing |= self.tab == Tab::Create;
                 }
                 if self.create.mods.as_deref() != Some(&mods) {
                     self.create.mods = Some(Arc::new(mods));
                 }
-                true
             }
-            Some(Err(refusal)) => {
-                self.create.refused = Some(refusal.sentence());
-                false
-            }
-            None => false,
+            Some(Err(refusal)) => self.create.refused = Some(refusal.sentence()),
+            None => {}
         }
     }
 
@@ -181,7 +174,7 @@ impl Ready {
                         Some(why) => self.service_panel(ui, ctx, why),
                         None if self.service.has(MY_MODS) => {
                             self.create_page(ui, ctx);
-                            self.card_menu(ctx, menu);
+                            self.my_mod_menu(ctx, menu);
                         }
                         None => self.create_needs_newer_kjk(ui, ctx),
                     }
@@ -204,21 +197,19 @@ impl Ready {
     fn create_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
         self.studio_row(ui, ctx);
-        let needs = self.my_mods_section(ui, ctx);
-        self.create.pictures.need(ctx, needs);
+        self.my_mods_section(ui, ctx);
         self.create_help(ui, ctx);
     }
 
-    /// The player's own mods, under one header row. Returns what the cards on
-    /// the screen need from the disk.
-    fn my_mods_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Needs {
+    /// The player's own mods, under one header row.
+    fn my_mods_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.my_mods_header(ui);
         ui.add_space(theme::SPACE_2);
         let Some(mods) = self.create.mods.clone() else {
             let words =
                 (self.create.refused.clone()).unwrap_or_else(|| "Loading your mods…".into());
             widgets::muted(ui, words);
-            return Needs::default();
+            return;
         };
         if mods.is_empty() {
             widgets::panel(ui, |ui| {
@@ -229,9 +220,9 @@ impl Ready {
                 let stopped = access.and_then(Access::only_reads);
                 widgets::muted(ui, how_to_make(self.can_have_studio(), stopped));
             });
-            return Needs::default();
+            return;
         }
-        self.find_card(ctx, &mods);
+        self.find_row(ctx, &mods);
         let filter = self.create.filter;
         let shown: Vec<&MyMod> = mods.iter().filter(|one| one.shows_for(filter)).collect();
         if let Some(game) = filter.filter(|_| shown.is_empty()) {
@@ -239,27 +230,25 @@ impl Ready {
                 ui,
                 format!("You have no mods for {} here yet.", game.name()),
             );
-            return Needs::default();
+            return;
         }
-        let (events, needs) = self.cards(ui, &shown);
-        for (one, event) in events {
+        for (one, event) in self.rows(ui, &shown) {
             match event {
-                CardEvent::Menu(place) => self.create.menu = Some((place, one.folder.clone())),
-                CardEvent::Act(act) => self.card_act(ctx, one, act),
+                RowEvent::Menu(place) => self.create.menu = Some((place, one.folder.clone())),
+                RowEvent::Act(act) => self.my_mod_act(ctx, one, act),
             }
         }
-        needs
     }
 
-    /// Opens Create with the focus on the card of the mod in `folder`.
+    /// Opens Create with the focus on the row of the mod in `folder`.
     pub(super) fn show_in_create(&mut self, folder: PathBuf) {
         self.open_tab(Tab::Create);
         self.create.find = Some(folder);
     }
 
-    /// Puts the focus on the card that the player asked for on Mods, with no
-    /// filter that hides it. The page scrolls to the card.
-    fn find_card(&mut self, ctx: &egui::Context, mods: &[MyMod]) {
+    /// Puts the focus on the row that the player asked for on Mods, with no
+    /// filter that hides it. The page scrolls to the row.
+    fn find_row(&mut self, ctx: &egui::Context, mods: &[MyMod]) {
         let Some(folder) = self.create.find.take() else {
             return;
         };
@@ -277,7 +266,7 @@ impl Ready {
         if !one.shows_for(self.create.filter) {
             self.create.filter = None;
         }
-        ctx.memory_mut(|m| m.request_focus(card_id(one)));
+        ctx.memory_mut(|m| m.request_focus(mod_id(one)));
         self.create.focus = Some(one.folder.clone());
     }
 
@@ -305,11 +294,11 @@ impl Ready {
         }
     }
 
-    /// Whether the control `id` is a card, whose menu opens with every button
-    /// that presses a control.
-    pub(super) fn is_card(&self, id: egui::Id) -> bool {
+    /// Whether the control `id` is the row of a mod, whose menu opens with
+    /// every button that presses a control.
+    pub(super) fn is_my_mod(&self, id: egui::Id) -> bool {
         let mods = self.create.mods.iter().flat_map(|mods| mods.iter());
-        self.tab == Tab::Create && mods.into_iter().any(|one| card_id(one) == id)
+        self.tab == Tab::Create && mods.into_iter().any(|one| mod_id(one) == id)
     }
 
     /// The row with the section's name, the filter by game and `Open folder`.
@@ -341,87 +330,104 @@ impl Ready {
         }
     }
 
-    /// The cards of `mods` in rows of equal cards, what the player did on
-    /// them, and what they need from the disk. The launcher draws only the
-    /// rows that the player can see or go to with a key or a controller.
-    fn cards<'a>(
-        &mut self,
-        ui: &mut egui::Ui,
-        mods: &[&'a MyMod],
-    ) -> (Vec<(&'a MyMod, CardEvent)>, Needs) {
-        let gap = theme::SPACE_3;
-        let width = ui.available_width();
-        let columns = columns(width);
-        let card = (width - gap * (columns - 1) as f32) / columns as f32;
-        let rows: Vec<&[&MyMod]> = mods.chunks(columns).collect();
-        let step = theme::CARD + gap;
-        let size = egui::vec2(width, step * rows.len() as f32 - gap);
+    /// The rows of `mods`, and what the player did on them. The launcher draws
+    /// only the rows that the player can see or go to with a key or a
+    /// controller.
+    fn rows<'a>(&mut self, ui: &mut egui::Ui, mods: &[&'a MyMod]) -> Vec<(&'a MyMod, RowEvent)> {
+        let step = theme::LIST_ROW;
+        let size = egui::vec2(ui.available_width(), step * mods.len() as f32);
         let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        // The controls below keep their ids when other cards show, because the
-        // cards are in a `Ui` of their own.
-        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("cards").max_rect(space));
-        let near = near_rows(ui.clip_rect().y_range(), space.top(), step, rows.len());
+        // The controls below keep their ids when other rows show, because the
+        // rows are in a `Ui` of their own.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("rows").max_rect(space));
+        let near = near_rows(ui.clip_rect().y_range(), space.top(), step);
 
         let focus = (self.create.focus.as_ref())
             .and_then(|folder| mods.iter().position(|one| one.folder == *folder));
-        let row_of_focus = focus.map(|at| at / columns);
         let mut focused = None;
         let mut events = Vec::new();
         let ctx = ui.ctx().clone();
         let page = Page {
             ready: self,
             view: self.service.view(),
+            columns: self.columns(ui, mods, space),
         };
-        for (at, row) in rows.iter().enumerate() {
-            let next_to_focus = row_of_focus.is_some_and(|focus| focus.abs_diff(at) <= 1);
-            let an_end = at == 0 || at + 1 == rows.len();
+        for (at, one) in mods.iter().enumerate() {
+            let next_to_focus = focus.is_some_and(|focus| focus.abs_diff(at) <= 1);
+            let an_end = at == 0 || at + 1 == mods.len();
             if !(near.contains(&at) || next_to_focus || an_end) {
                 continue;
             }
-            for (column, one) in row.iter().enumerate() {
-                let corner = egui::vec2((card + gap) * column as f32, step * at as f32);
-                let rect =
-                    egui::Rect::from_min_size(space.min + corner, egui::vec2(card, theme::CARD));
-                let first = at == 0 && column == 0;
-                let has_focus = nav::has_focus_in(&ctx, || {
-                    let event = page.card(ui, rect, one, first);
-                    events.extend(event.map(|event| (*one, event)));
-                });
-                if has_focus {
-                    focused = Some(one.folder.clone());
-                }
+            let top = space.top() + step * at as f32;
+            let rect = egui::Rect::from_x_y_ranges(space.x_range(), top..=top + step);
+            let has_focus = nav::has_focus_in(&ctx, || {
+                let event = page.row(ui, rect, one, at == 0);
+                events.extend(event.map(|event| (*one, event)));
+            });
+            if has_focus {
+                focused = Some(one.folder.clone());
             }
         }
-        let needs = self.needs_of(near.iter().flat_map(|at| rows[*at].iter().copied()));
         self.create.focus = focused.or(self.create.focus.take());
-        (events, needs)
+        events
     }
 
-    /// The open right-click menu of a card.
-    fn card_menu(&mut self, ctx: &egui::Context, menu: Option<(MenuPlace, PathBuf)>) {
+    /// Where the parts of the rows of `mods` are, which have the width of
+    /// `space`.
+    fn columns(&self, ui: &egui::Ui, mods: &[&MyMod], space: egui::Rect) -> Columns {
+        let cell = |words, style| Cell::new(words, style, theme::INK);
+        let cells: Vec<Vec<Cell>> = (mods.iter())
+            .map(|one| {
+                let game = one.game_tag().unwrap_or_default();
+                let (name, game) = (cell(one.name(), Text::Body), cell(game, Text::Label));
+                vec![name, game, cell("", Text::Label)]
+            })
+            .collect();
+        let starts = widgets::columns(ui, &cells);
+        let try_it = space.right() - theme::COMPACT - widgets::ghost_width(ui, TRY);
+        let studio = if self.can_have_studio() && mods.iter().any(|one| one.studio) {
+            try_it - widgets::ghost_width(ui, studio::OPEN_STUDIO)
+        } else {
+            try_it
+        };
+        Columns {
+            game: space.left() + starts[1],
+            about: space.left() + starts[2],
+            studio,
+            try_it,
+        }
+    }
+
+    /// The menu of a mod that was open on the last frame, if there was one.
+    fn my_mod_menu(&mut self, ctx: &egui::Context, menu: Option<(MenuPlace, PathBuf)>) {
         let Some((place, folder)) = menu else {
             return;
         };
+        let again = |(new, of): &(MenuPlace, PathBuf)| *of == folder && place.same_button(new);
+        if self.create.menu.as_ref().is_some_and(again) {
+            // A second click on the button closes its menu.
+            self.create.menu = None;
+            return;
+        }
         // The folder can go away while its menu is open.
         let mods = self.create.mods.clone().unwrap_or_default();
         let Some(one) = mods.iter().find(|one| one.folder == folder) else {
             return;
         };
-        let (picked, open) =
-            place.show(ctx, "create card menu", |ui| self.card_menu_items(ui, one));
+        let (picked, open) = place.show(ctx, "create menu", |ui| self.my_mod_menu_items(ui, one));
         if let Some(act) = picked {
             if place.by_key() && self.stops_its_control(act) {
                 // The menu can be of the button that stops working.
-                ctx.memory_mut(|m| m.request_focus(card_id(one)));
+                ctx.memory_mut(|m| m.request_focus(mod_id(one)));
             }
-            self.card_act(ctx, one, act);
+            self.my_mod_act(ctx, one, act);
         }
         if open {
             self.create.menu = Some((place, folder));
         }
     }
 
-    fn card_menu_items(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<Act> {
+    fn my_mod_menu_items(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<Act> {
         let mut picked = None;
         let mut item = |ui: &mut egui::Ui, words: &str, act: Act, cannot: Option<String>| {
             if menu_choice(ui, words, cannot) {
@@ -435,12 +441,7 @@ impl Ready {
             });
             menu_line(ui);
         }
-        let mut tools = self.tools_of(one);
-        if tools.iter().any(|(act, ..)| *act == Act::OpenStudio) {
-            // The card has no room for this one.
-            tools.push((Act::OpenFolder, "Open folder", None));
-        }
-        for (act, words, cannot) in tools {
+        for (act, words, cannot) in self.tools_of(one) {
             item(ui, words, act, cannot);
         }
         match self.place_in_mods(one) {
@@ -458,35 +459,29 @@ impl Ready {
         picked
     }
 
-    /// The buttons of a mod, on its card and in its menu, and why a button
-    /// does not work now. The second one opens the mod in kjk Studio, or its
-    /// folder when kjk Studio cannot show it. Neither has a place for its
-    /// window in Steam Deck Game Mode.
+    /// What the player can do with a mod and its files, and why something does
+    /// not work now. The menu has all of it, and the row has a button for
+    /// `Open Studio` and for `Try`. A mod has `Open Studio` when kjk Studio can
+    /// show it. Steam Deck Game Mode has no place for the windows of kjk Studio
+    /// and of a folder.
     fn tools_of(&self, one: &MyMod) -> Vec<(Act, &'static str, Option<String>)> {
-        let open = if one.studio && self.can_have_studio() {
-            Some((
-                Act::OpenStudio,
-                studio::OPEN_STUDIO,
-                self.cannot_open_studio(),
-            ))
-        } else if !self.gamescope {
-            Some((Act::OpenFolder, "Open folder", None))
-        } else {
-            None
-        };
-        let try_it = (Act::Try, "Try", self.cannot_try(one));
-        let pack = (Act::Pack, "Pack", self.cannot_pack(one));
-        [Some(try_it), open, Some(pack)]
-            .into_iter()
-            .flatten()
-            .collect()
+        let mut tools = vec![(Act::Try, TRY, self.cannot_try(one))];
+        if one.studio && self.can_have_studio() {
+            let cannot = self.cannot_open_studio();
+            tools.push((Act::OpenStudio, studio::OPEN_STUDIO, cannot));
+        }
+        if !self.gamescope {
+            tools.push((Act::OpenFolder, "Open folder", None));
+        }
+        tools.push((Act::Pack, "Pack", self.cannot_pack(one)));
+        tools
     }
 
-    /// Whether the control that does `act` stops working for some time. The
-    /// focus goes to the card of the mod then.
+    /// Whether the button that does `act` stops working for some time. The focus
+    /// goes to the row of the mod then.
     fn stops_its_control(&self, act: Act) -> bool {
         match act {
-            Act::Try | Act::Pack => true,
+            Act::Try => true,
             // Without kjk Studio a question opens, and the button still works.
             Act::OpenStudio => self.has_studio(),
             _ => false,
@@ -507,7 +502,7 @@ impl Ready {
         })
     }
 
-    fn card_act(&mut self, ctx: &egui::Context, one: &MyMod, act: Act) {
+    fn my_mod_act(&mut self, ctx: &egui::Context, one: &MyMod, act: Act) {
         match act {
             Act::Try => self.try_mod(ctx, one),
             Act::Pack => self.pack_mod(ctx, one),
@@ -590,29 +585,16 @@ fn how_to_make(studio: bool, stopped: Option<&str>) -> String {
     }
 }
 
-fn card_id(one: &MyMod) -> egui::Id {
-    egui::Id::unique("create card").with(&one.folder)
+fn mod_id(one: &MyMod) -> egui::Id {
+    egui::Id::unique("my mod").with(&one.folder)
 }
 
-/// How many cards of the least width go beside each other in `width`.
-fn columns(width: f32) -> usize {
-    let gap = theme::SPACE_3;
-    let fit = (width + gap) / (theme::CARD_MIN + gap);
-    (fit as usize).clamp(1, 3)
-}
-
-/// The rows of cards that are on the screen from the top, and then the row
-/// below and the row above them. `seen` is the part of the page on the
-/// screen, `top` is where the first row starts, and `step` is how far the next
-/// row is below a row.
-fn near_rows(seen: egui::Rangef, top: f32, step: f32, rows: usize) -> Vec<usize> {
+/// The rows that are on the screen, with one more above and one more below.
+/// `seen` is the part of the page on the screen, `top` is where the first row
+/// starts, and a row is `step` high.
+fn near_rows(seen: egui::Rangef, top: f32, step: f32) -> std::ops::RangeInclusive<usize> {
     let row = |y: f32| ((y - top) / step).floor().max(0.0) as usize;
-    let (first, last) = (row(seen.min), row(seen.max));
-    let around = [Some(last + 1), first.checked_sub(1)];
-    (first..=last)
-        .chain(around.into_iter().flatten())
-        .filter(|at| *at < rows)
-        .collect()
+    row(seen.min).saturating_sub(1)..=row(seen.max) + 1
 }
 
 /// The name of the profile `slug`.
@@ -620,144 +602,122 @@ fn profile_name(view: &View, slug: &str) -> String {
     view.profile_name(slug).unwrap_or(slug).to_string()
 }
 
-/// What every card of the page needs.
+/// Where the parts of the rows start, so that they line up from row to row.
+struct Columns {
+    game: f32,
+    about: f32,
+    /// `Open Studio`, or the same place as `try_it` when no row has it.
+    studio: f32,
+    try_it: f32,
+}
+
+/// What every row of the page needs.
 struct Page<'a> {
     ready: &'a Ready,
     view: &'a View,
+    columns: Columns,
 }
 
 impl Page<'_> {
-    /// The card of `one` in `rect`: its picture with the tag of the game, its
-    /// name, one line about it, and its buttons. `first` is whether it is the
-    /// first card of the page.
-    fn card(
+    /// The row of `one` in `rect`: its name, its game, one line about it, and
+    /// its buttons. `first` is whether it is the first row of the page.
+    fn row(
         &self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
         one: &MyMod,
         first: bool,
-    ) -> Option<CardEvent> {
-        let id = card_id(one);
-        let card = ui.interact(rect, id, egui::Sense::click());
-        let radius = theme::RADIUS_LG;
-        (ui.painter()).rect_filled(rect, egui::CornerRadius::same(radius), theme::SURFACE);
-        let mut picture = rect;
-        picture.max.y = rect.top() + theme::CARD_PICTURE;
-        let shown = self.ready.create.pictures.of(one);
+    ) -> Option<RowEvent> {
+        let id = mod_id(one);
+        // The words stand below the words of the header, so the fill of the row
+        // reaches further than the page on both sides.
+        let whole = rect.expand2(egui::vec2(theme::SPACE_3, 0.0));
+        let row = ui.interact(whole, id, egui::Sense::click());
+        paint_row_back(
+            ui.painter(),
+            whole,
+            false,
+            row.contains_pointer(),
+            Mark::None,
+        );
         let working = (self.ready.create.tools.word(&one.folder))
             .or_else(|| self.ready.studio.word(&one.folder));
-        self.picture(ui, picture, one, &shown);
-
-        let inner = rect.shrink2(theme::CARD_PAD);
-        let text = egui::Rect::from_x_y_ranges(
-            inner.x_range(),
-            (picture.bottom() + theme::CARD_PAD.y)..=(inner.bottom() - theme::COMPACT),
-        );
+        let words = rect.with_max_x(self.columns.studio - theme::SPACE_4);
         let full = one.in_full(|slug| profile_name(self.view, slug));
-        let hover = self.words(ui, text, one, &full, working);
+        let hover = self.words(ui, words, one, &full, working);
         let mut about = match (one.error(), one.game_tag()) {
             (Some(error), _) => format!("{CANNOT_READ}. {error}"),
             (None, Some(game)) => format!("{game} · {full}"),
             (None, None) => full,
         };
-        let making = matches!(shown, Shown::Making).then_some(MAKING);
-        for word in working.into_iter().chain(making) {
-            about = format!("{about} · {word}");
+        if let Some(working) = working {
+            about = format!("{about} · {working}");
         }
-        widgets::name(&card, one.name());
-        widgets::describe(ui, &card, &about);
-        let mut above = rect;
-        above.max.y = text.bottom();
-        widgets::focus_outline_card(ui, &card, above, first);
-        // The keyboard and a controller open the menu of a card with the
-        // button that presses a control. A click of the mouse does nothing.
-        let pressed = card.clicked() && card.interact_pointer_pos().is_none();
+        widgets::name(&row, one.name());
+        widgets::describe(ui, &row, &about);
+        widgets::focus_outline_row(ui, &row, words, first);
+        // The keyboard and a controller open the menu of a row with the button
+        // that presses a control. A click of the mouse does nothing.
+        let pressed = row.clicked() && row.interact_pointer_pos().is_none();
         // X on a controller asks for the menu of a control.
         let menu_of = self.ready.mods.menu_of;
-        let mut event = menu::opens(ui, &card, menu_of)
-            .or_else(|| pressed.then(|| MenuPlace::of(&card)))
-            .map(CardEvent::Menu);
+        let event = menu::opens(ui, &row, menu_of)
+            .or_else(|| pressed.then(|| MenuPlace::of(&row)))
+            .map(RowEvent::Menu);
         if !hover.is_empty() {
-            ui.interact(text, id.with("text"), egui::Sense::hover())
+            ui.interact(words, id.with("text"), egui::Sense::hover())
                 .tip(hover);
         }
-
-        let mut line = inner;
-        line.min.y = line.max.y - theme::COMPACT;
-        // A child has no say in where the page goes on below the cards.
+        // A child has no say in where the page goes on below the rows.
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
                 .scope_id(id.with("buttons"))
-                .max_rect(line)
+                .max_rect(rect.with_min_x(self.columns.studio))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        ui.spacing_mut().item_spacing.x = theme::CARD_BUTTONS;
-        if let Some(from_button) = self.buttons(&mut ui, one) {
-            event = Some(from_button);
-        }
-        event
+        ui.spacing_mut().item_spacing.x = 0.0;
+        self.buttons(&mut ui, one).or(event)
     }
 
-    /// The buttons of a card, which say the mod's name to a screen reader.
-    fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<CardEvent> {
+    /// The buttons at the end of a row, which say the mod's name to a screen
+    /// reader.
+    fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<RowEvent> {
         let mut event = None;
-        for (act, words, cannot) in self.ready.tools_of(one) {
-            let button = ui.add_enabled_ui(cannot.is_none(), |ui| match act {
-                Act::Pack => widgets::ghost_button(ui, words, None),
-                _ => widgets::compact_button(ui, words),
-            });
+        // `Try` is in one column, also when a row has no `Open Studio`.
+        let tools = self.ready.tools_of(one);
+        for wanted in [Act::OpenStudio, Act::Try] {
+            let Some((act, words, cannot)) = tools.iter().find(|(act, ..)| *act == wanted) else {
+                ui.add_space(self.columns.try_it - self.columns.studio);
+                continue;
+            };
+            let button = ui.add_enabled_ui(cannot.is_none(), |ui| widgets::quiet_button(ui, words));
             let mut button = button.inner;
             widgets::describe(ui, &button, one.name());
             if let Some(why) = cannot {
-                button = button.tip_disabled(why);
+                button = button.tip_disabled(why.as_str());
             }
             if button.clicked() {
-                if button.has_focus() && self.ready.stops_its_control(act) {
-                    ui.memory_mut(|m| m.request_focus(card_id(one)));
+                if button.has_focus() && self.ready.stops_its_control(*act) {
+                    ui.memory_mut(|m| m.request_focus(mod_id(one)));
                 }
-                event = Some(CardEvent::Act(act));
+                event = Some(RowEvent::Act(*act));
             } else if let Some(place) = menu::opens(ui, &button, self.ready.mods.menu_of) {
-                event = Some(CardEvent::Menu(place));
+                event = Some(RowEvent::Menu(place));
             }
+        }
+        let more = widgets::more_button(ui);
+        widgets::describe(ui, &more, one.name());
+        let asked = menu::opens(ui, &more, self.ready.mods.menu_of);
+        if more.clicked() || asked.is_some() {
+            event = Some(RowEvent::Menu(MenuPlace::under(&more)));
         }
         event
     }
 
-    /// The top of a card: the picture of the mod or a plain drawing, with the
-    /// tag of the mod's game on it.
-    fn picture(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod, shown: &Shown) {
-        let painter = ui.painter();
-        painter.rect_filled(rect, TOP, theme::PICTURE);
-        match shown {
-            Shown::Picture(picture) => paint_picture(painter, rect, picture),
-            Shown::None => {
-                let drawing = Drawing::of(one.template.as_deref());
-                drawing.paint(painter, rect.shrink2(egui::vec2(0.0, theme::SPACE_4)));
-            }
-            Shown::Making => {
-                let (middle, words) = (rect.center(), MAKING);
-                let left = middle.x - widgets::width(ui, words, Text::Label) / 2.0;
-                widgets::paint_centred(ui, words, Text::Label, theme::INK_FAINT, left, middle.y);
-            }
-            Shown::Waiting => {}
-        }
-        painter.hline(
-            rect.x_range(),
-            rect.bottom() - theme::HAIRLINE / 2.0,
-            egui::Stroke::new(theme::HAIRLINE, theme::LINE),
-        );
-        if let Some(game) = one.game_tag() {
-            let left = rect.left() + theme::SPACE_2;
-            let middle = rect.top() + theme::SPACE_2 + CHIP_MIDDLE;
-            let (fill, ink) = (theme::SURFACE_RAISED, theme::INK_MUTED);
-            widgets::paint_chip(ui, game, fill, ink, left, middle);
-        }
-    }
-
-    /// Paints the name of the mod and the line about it in `rect`. Returns
-    /// what the pointer shows on them, which is all that did not fit. `full`
-    /// has every maker and every profile. `working` says what kjk does with
-    /// the mod now.
+    /// Paints the name of the mod, its game and the line about it in `rect`.
+    /// Returns what the pointer shows on them, which is all that did not fit.
+    /// `full` has every maker and every profile. `working` says what kjk does
+    /// with the mod now.
     fn words(
         &self,
         ui: &egui::Ui,
@@ -766,17 +726,16 @@ impl Page<'_> {
         full: &str,
         working: Option<&str>,
     ) -> String {
-        let (left, room) = (rect.left(), rect.width());
-        let middle = rect.top() + theme::CARD_NAME / 2.0;
-        let (_, cut) = widgets::paint_centred_within(
-            ui,
-            one.name(),
-            Text::Body,
-            theme::INK_BRIGHT,
-            left,
-            middle,
-            room,
-        );
+        let middle = rect.center().y;
+        let paint = |words: &str, style, color, left: f32, end: f32| {
+            widgets::paint_centred_within(ui, words, style, color, left, middle, end - left).1
+        };
+        let Columns { game, about, .. } = self.columns;
+        let end = game - theme::SPACE_4;
+        let cut = paint(one.name(), Text::Body, theme::INK_BRIGHT, rect.left(), end);
+        let tag = one.game_tag().unwrap_or_default();
+        paint(tag, Text::Label, theme::INK_FAINT, game, about);
+        let room = rect.right() - about;
         let (line, color, more) = if let Some(error) = one.error() {
             (CANNOT_READ.to_string(), theme::ERROR, Some(error))
         } else if let Some(working) = working {
@@ -790,55 +749,20 @@ impl Page<'_> {
             let more = (line != full).then_some(full);
             (line, theme::INK_FAINT, more)
         };
-        let middle = rect.top() + theme::CARD_NAME + theme::CARD_LINE / 2.0;
-        widgets::paint_centred(ui, &line, Text::Label, color, left, middle);
+        paint(&line, Text::Label, color, about, rect.right());
         let name = cut.then_some(one.name());
         let lines: Vec<&str> = name.into_iter().chain(more).collect();
         lines.join("\n")
     }
 }
 
-/// The corners of the top of a card.
-const TOP: egui::CornerRadius = egui::CornerRadius {
-    nw: theme::RADIUS_LG,
-    ne: theme::RADIUS_LG,
-    sw: 0,
-    se: 0,
-};
+const TRY: &str = "Try";
 
-/// Paints all of `picture` in the middle of `rect`. The colours of its left
-/// and its right edge fill the rest.
-fn paint_picture(painter: &egui::Painter, rect: egui::Rect, picture: &Loaded) {
-    let whole = picture.texture.size_vec2();
-    let fit = (rect.size() / whole).min_elem().min(1.0);
-    let place = egui::Rect::from_center_size(rect.center(), whole * fit);
-    let (left, right) = rect.split_left_right_at_fraction(0.5);
-    let [left_edge, right_edge] = picture.edges;
-    painter.rect_filled(left, egui::CornerRadius { ne: 0, ..TOP }, left_edge);
-    painter.rect_filled(right, egui::CornerRadius { nw: 0, ..TOP }, right_edge);
-    // Only a wide picture reaches the round corners of the card.
-    let reaches = place.width() > rect.width() - 2.0 * f32::from(theme::RADIUS_LG);
-    let corners = if reaches {
-        TOP
-    } else {
-        egui::CornerRadius::ZERO
-    };
-    let all = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    let shape = egui::epaint::RectShape::filled(place, corners, egui::Color32::WHITE);
-    painter.add(shape.with_texture(picture.texture.id(), all));
-}
-
-/// The words on a card while kjk makes the mod's picture.
-const MAKING: &str = "Making a picture";
-
-/// The line on the card of a folder that kjk cannot read.
+/// The line on the row of a folder that kjk cannot read.
 const CANNOT_READ: &str = "kjk cannot read this mod";
 
-/// How far the middle of a chip is below its top.
-const CHIP_MIDDLE: f32 = 9.0;
-
-/// `first` and `second` with a dot between them, on a line of a card that is
-/// `room` wide. When both do not fit, each one keeps at least half of the
+/// `first` and `second` with a dot between them, on a line that is `room`
+/// wide. When both do not fit, each one keeps at least half of the
 /// room that it needs, so that a long name of a maker does not hide the
 /// profile.
 fn in_two_parts(ui: &egui::Ui, first: &str, second: &str, room: f32) -> String {

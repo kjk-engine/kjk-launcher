@@ -1,5 +1,5 @@
-//! kjk Studio outside of Settings: its row on Create, `Open Studio` on a
-//! card, on Mods and on Play, and what the launcher says when kjk Studio does
+//! kjk Studio outside of Settings: its panel on Create, `Open Studio` on
+//! a mod, on Mods and on Play, and what the launcher says when kjk Studio does
 //! not open. The kjk Studio of these tests is a script without a window.
 
 use super::controller::Opens;
@@ -39,19 +39,19 @@ fn stays(dir: &Path) -> String {
 }
 
 impl Window {
-    /// Create with the cards of `mods`, for a player whose own build has a
+    /// Create with the rows of `mods`, for a player whose own build has a
     /// kjk Studio beside it that does `then`.
     fn with_studio(name: &str, mods: Vec<Value>, then: &str) -> Window {
         let mut window = Window::create_with(name, "ok", mods);
         stand_in(&window.dir, then);
         window.ready().refresh();
-        window.wait_for_cards();
+        window.wait_for_my_mods();
         window.wait_until("kjk Studio", |window| window.ready().has_studio());
         window.settle();
         window
     }
 
-    /// Create with the cards of `mods` and kjk 0.27.0, which has no kjk
+    /// Create with the rows of `mods` and kjk 0.27.0, which has no kjk
     /// Studio. GitHub lists `releases`.
     fn with_version(name: &str, mods: Vec<Value>, releases: Vec<Release>) -> Window {
         let mut window = Window::create_with(name, "ok", mods);
@@ -62,7 +62,7 @@ impl Window {
         let stub = window.dir.join("kjk-stub");
         script_at(&program, &format!("exec '{}' \"$@\"", stub.display()));
         window.choose(TAG);
-        window.wait_for_cards();
+        window.wait_for_my_mods();
         window
     }
 
@@ -83,7 +83,7 @@ impl Window {
         self.opened_with(at)
     }
 
-    /// Presses the button `words` of the card `name`.
+    /// Presses the button `words` of the row `name`.
     fn press_on(&mut self, name: &str, words: &str) {
         let button = self.placed(|node| {
             node.label().as_deref() == Some(words) && node.description().as_deref() == Some(name)
@@ -99,7 +99,7 @@ impl Window {
         self.settle();
     }
 
-    /// The buttons of the card `name` that work, from the left.
+    /// The buttons of the row `name` that work, from the left.
     fn buttons_of(&self, name: &str) -> Vec<String> {
         let mut found = self.placed(|node| node.description().as_deref() == Some(name));
         found.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
@@ -108,7 +108,7 @@ impl Window {
 }
 
 #[test]
-fn the_row_offers_what_the_launcher_can_do_about_kjk_studio() {
+fn the_panel_offers_what_the_launcher_can_do_about_kjk_studio() {
     let release = served(Wrong::Nothing, false);
     let package = size(release.studio_package().unwrap().size);
     let mods = || vec![mine("rules-one", "Faster Force", "You", TSL, &[])];
@@ -150,55 +150,56 @@ fn the_row_offers_what_the_launcher_can_do_about_kjk_studio() {
 }
 
 #[test]
-fn the_row_leaves_the_cards_of_three_mods_in_the_window() {
+fn the_panel_leaves_the_rows_of_the_mods_in_the_window() {
     let mut window = Window::with_studio("row-room", three(), "exit 0");
     for size in [theme::WINDOW, theme::WINDOW_MIN] {
         window.harness.set_size(size.into());
         window.settle();
         let y = |words: &str| find(&window.harness, words).y;
-        let (row, header) = (y("kjk Studio"), y("My mods"));
-        assert!(row < header, "{row} {header}");
+        let (panel, header) = (y("kjk Studio"), y("My mods"));
+        assert!(panel < header, "{panel} {header}");
         // The footer starts above its words.
         let end = y("The launcher has not checked for updates yet.") - theme::FOOTER_ROW / 2.0;
         for name in ["Old Cantina", "Lost Droid", "Faster Force"] {
-            let card = window.rect_of(name);
+            let row = window.rect_of(name);
             assert!(
-                card.top() > header && card.bottom() < end,
-                "{size:?}: {name} {card}"
+                row.top() > header && row.bottom() < end,
+                "{size:?}: {name} {row}"
             );
         }
     }
 }
 
 #[test]
-fn a_card_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
+fn a_row_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
     let mut mods = three();
     // The game of the mod does not matter for the button.
     mods[1]["game"] = json!("ja");
-    let studio = ["Open Studio", "Pack"];
+    let more = ["More"];
+    let studio = ["Open Studio", "More"];
     let folder = ["Open folder", "Pack"];
-    let menu = ["Open Studio", "Pack", "Open folder"];
-    let with = || Window::with_studio("card-with", mods.clone(), "exit 0");
-    let without = || Window::with_version("card-without", mods.clone(), vec![]);
+    let menu = ["Open Studio", "Open folder", "Pack"];
+    let with = || Window::with_studio("row-with", mods.clone(), "exit 0");
+    let without = || Window::with_version("row-without", mods.clone(), vec![]);
     let offered = || {
         let releases = vec![served(Wrong::Nothing, false)];
-        Window::with_version("card-offered", mods.clone(), releases)
+        Window::with_version("row-offered", mods.clone(), releases)
     };
     for (mut window, area, area_menu) in [
-        (with(), &studio, &menu[..]),
+        (with(), &studio[..], &menu[..]),
         (offered(), &studio, &menu),
         // There is no button that cannot work.
-        (without(), &folder, &folder),
+        (without(), &more, &folder),
     ] {
         // kjk cannot find KOTOR here, so `Try` does not work.
         for (name, buttons, items) in [
             ("Old Cantina", area, area_menu),
             ("Lost Droid", area, area_menu),
-            ("Faster Force", &folder, &folder[..]),
+            ("Faster Force", &more, &folder),
         ] {
-            let on_card = window.buttons_of(name);
-            let on_card: Vec<_> = on_card.iter().filter(|words| *words != "Try").collect();
-            assert_eq!(on_card, buttons, "{name}");
+            let on_row = window.buttons_of(name);
+            let on_row: Vec<_> = on_row.iter().filter(|words| *words != "Try").collect();
+            assert_eq!(on_row, buttons, "{name}");
             window.right_click(name);
             let shown = window.menu_items();
             let shown: Vec<_> = shown.iter().filter(|words| *words != "Try").collect();
@@ -244,7 +245,7 @@ fn a_second_press_opens_no_second_window() {
 }
 
 #[test]
-fn a_card_offers_to_install_kjk_studio_first() {
+fn a_row_offers_to_install_kjk_studio_first() {
     let releases = vec![served(Wrong::Nothing, false)];
     let mut window = Window::with_version("open-install", three(), releases);
     let dir = window.ready().current().unwrap().dir.join("studio");
@@ -267,7 +268,7 @@ fn a_card_offers_to_install_kjk_studio_first() {
 }
 
 #[test]
-fn the_row_shows_the_download_and_cancels_it() {
+fn the_panel_shows_the_download_and_cancels_it() {
     let releases = vec![served(Wrong::Stops, false)];
     let mut window = Window::with_version("row-cancel", three(), releases);
     let header = find(&window.harness, "My mods");
@@ -278,7 +279,7 @@ fn the_row_shows_the_download_and_cancels_it() {
     assert_eq!(
         find(&window.harness, "My mods"),
         header,
-        "the cards stay in their place"
+        "the mods stay in their place"
     );
     window.click("Cancel");
     window.wait_for("The download of kjk Studio was cancelled. Nothing was installed.");

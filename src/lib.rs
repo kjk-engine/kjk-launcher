@@ -29,7 +29,6 @@ pub mod my_mods;
 pub mod notes;
 pub mod own;
 pub mod pad;
-pub mod pictures;
 pub mod run;
 pub mod running;
 pub mod selfupdate;

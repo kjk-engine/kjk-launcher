@@ -248,6 +248,49 @@ pub fn edge_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ghost(ui, label, None, 0.0)
 }
 
+/// A button with the words `label` for a row in a list. Its words stand on one
+/// line with the words that [`paint_centred`] paints in the row, and they are
+/// `INK_MUTED` until the pointer is on it, so that the names of the rows stand
+/// out.
+pub fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, response, color) = row_button(ui, label, ghost_width(ui, label));
+    let left = rect.left() + theme::SPACE_2;
+    paint_centred(ui, label, Text::Label, color, left, rect.center().y);
+    response
+}
+
+/// A button with three dots at the end of a row in a list, which opens the
+/// menu of the row.
+pub fn more_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response, color) = row_button(ui, "More", theme::COMPACT);
+    for x in [-1.0, 0.0, 1.0] {
+        let dot = rect.center() + egui::vec2(x * theme::SPACE_1, 0.0);
+        ui.painter().circle_filled(dot, theme::MORE_DOT, color);
+    }
+    response
+}
+
+/// The part that the buttons of a row have in common. Returns its place, its
+/// response and the color of what is on it.
+fn row_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+) -> (egui::Rect, egui::Response, egui::Color32) {
+    let size = egui::vec2(width, theme::COMPACT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut color = theme::INK_MUTED;
+    if response.hovered() {
+        let round = CornerRadius::same(theme::RADIUS_MD);
+        ui.painter().rect_filled(rect, round, theme::LINE);
+        color = theme::INK;
+    }
+    focus_outline(ui, &response);
+    name(&response, label);
+    (rect, response, color)
+}
+
 /// A ghost button whose words start `inset` from its left end.
 fn ghost(ui: &mut egui::Ui, label: &str, dot: Option<egui::Color32>, inset: f32) -> egui::Response {
     let galley = galley(ui, label, Text::Label, theme::INK);
@@ -689,20 +732,19 @@ pub fn focus_outline_unregistered(ui: &egui::Ui, response: &egui::Response) {
     paint_focus_outline(ui, response, theme::RADIUS_MD);
 }
 
-/// The focus outline of a card, which has controls of its own below `stop`.
-/// The focus ring has the card at `stop`, so that a controller goes from the
-/// cards of one row down to the controls of the same cards. A page with cards
-/// opens with the focus on the `first` one.
-pub fn focus_outline_card(ui: &egui::Ui, card: &egui::Response, stop: egui::Rect, first: bool) {
+/// The focus outline of a row that has controls of its own after its words.
+/// The focus ring has the row at `words`, so that a controller goes from there
+/// to the controls. A page with rows opens with the focus on the `first` one.
+pub fn focus_outline_row(ui: &egui::Ui, row: &egui::Response, words: egui::Rect, first: bool) {
     let role = if first {
         crate::ui::nav::Role::Landing
     } else {
         crate::ui::nav::Role::Normal
     };
-    let mut place = card.clone();
-    place.rect = stop;
+    let mut place = row.clone();
+    place.rect = words;
     crate::ui::nav::register(ui, &place, role, false);
-    paint_focus_outline(ui, card, theme::RADIUS_LG);
+    paint_focus_outline(ui, row, theme::RADIUS_SM);
 }
 
 fn focus_outline_with(

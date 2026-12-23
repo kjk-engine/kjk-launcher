@@ -97,31 +97,29 @@ The Create tab shows the mods that you and your AIs made. It uses the same mod
 service as the Mods tab. When the selected version of kjk is too old for it,
 Create says which version it needs.
 
-- Each mod has a card with its game, its name, who made it, and the profiles
+- Each mod has one row with its name, its game, who made it, and the profiles
   that have it. The filter at the top shows the mods for one game. A mod for
   Jedi Academy shows under All.
 - `Try` starts the game with that mod, and the launcher stays open. The trial
   does not change your saves. When it fails, the launcher says why and can open
   the folder with the game's log.
-- `Pack` makes a `.kjkmod` file of the mod, which you can give to other players.
-  The launcher says where the file is. When kjk cannot pack the mod, the launcher
-  names the file and the line with the mistake.
-- The row at the top is for kjk Studio. `Open Studio` opens it without a mod, and
-  `Install Studio` downloads it first.
-- `Open Studio` on a card opens that mod in kjk Studio. A card has this button
-  when kjk Studio can show the mod. The other cards have `Open folder` in its
-  place, which opens the folder of the mod. `Open folder` at the top opens the
-  folder of all your mods.
-- A card shows a picture of the mod. While Create is open, kjk makes one by
-  itself for an item, a lightsaber, armour, a look or a texture. Other mods show
-  a drawing of what they change.
-- Right-click a card for the same buttons and more. `Show in Mods` selects the
-  mod in the Mods tab. `Add to` adds a mod to the active profile of its game, and
-  you can undo it.
+- `Open Studio` on a row opens that mod in kjk Studio. A row has this button
+  when kjk Studio can show the mod.
+- The button with three dots at the end of a row opens the menu of the mod. A
+  right-click on the row opens the same menu.
+  - `Open folder` opens the folder of the mod. `Open folder` at the top of the
+    list opens the folder of all your mods.
+  - `Pack` makes a `.kjkmod` file of the mod, which you can give to other
+    players. The launcher says where the file is. When kjk cannot pack the mod,
+    the launcher names the file and the line with the mistake.
+  - `Show in Mods` selects the mod in the Mods tab.
+  - `Add to` adds the mod to the active profile of its game, and you can undo it.
 - In the Mods tab, the details of one of your own mods have the link `Show in
-  Create`, which goes to the card of that mod.
-- When kjk cannot read a mod, its card says so. The reason is in the menu and
-  in the text that shows when you point at the card.
+  Create`, which goes to the row of that mod.
+- When kjk cannot read a mod, its row says so. The reason is in the menu and
+  in the text that shows when you point at the row.
+- The panel at the top is for kjk Studio. `Open Studio` opens it without a mod,
+  and `Install Studio` downloads it first.
 - The list follows changes by itself. A mod that an AI makes appears within a
   second. You never need to load the list again.
 - The links after `Guides` open kjk's modding guide on GitHub, for the version of
@@ -136,7 +134,7 @@ kjk Studio is the 3D editor for areas, conversations and quests. It is an
 optional download, and the launcher never installs it by itself. Each version of
 kjk has its own kjk Studio, because the two must fit together.
 
-- `Open Studio` is on Create, on the cards of your mods, in the menu and the
+- `Open Studio` is on Create, on the rows of your mods, in the menu and the
   details of your own mods on Mods, and beside `Setup` on Play. When the selected
   version has no kjk Studio, the launcher asks whether to install it.
 - The launcher stays open while kjk Studio runs, and you can play at the same

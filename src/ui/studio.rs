@@ -85,7 +85,7 @@ impl StudioView {
         self.installed.get(dir)?.installed
     }
 
-    /// The words on the card of the mod in `folder` while kjk Studio opens it.
+    /// The words on the row of the mod in `folder` while kjk Studio opens it.
     pub(super) fn word(&self, folder: &Path) -> Option<&'static str> {
         let project = self.opening.as_ref()?.project.as_deref();
         (project == Some(folder)).then_some("Opening in kjk Studio")

@@ -218,13 +218,12 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
             &[],
         )];
         let mut window = Window::create_with(&folder, "stuck_end", Vec::new());
-        // Two commands of kjk that do not end by themselves.
-        window.acts("preview", "hang");
+        // A command of kjk that does not end by itself.
         window.acts("pack", "hang");
         window.list_mods(mods);
         window.ready().create.due = true;
-        let picture = window.started_by("preview");
-        window.click("Pack");
+        window.wait_for("Red Saber");
+        window.pick("Red Saber", "Pack");
         let pack = window.started_by("pack");
         let started = Instant::now();
         leave(&mut window);
@@ -234,9 +233,6 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
             "{name}: {:?}",
             started.elapsed()
         );
-        if *name != "another-version" {
-            goes(&picture, name);
-        }
         if !["play", "another-version"].contains(name) {
             goes(&pack, name);
         }
@@ -246,7 +242,7 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
 #[test]
 fn a_job_moves_files_only_once_the_helpers_are_gone() {
     let mut window = Window::create_with("move-later", "stuck_end", Vec::new());
-    window.wait_for_cards();
+    window.wait_for_my_mods();
     let (ctx, to) = (window.harness.ctx.clone(), window.dir.join("moved"));
     window.ready().start_move(&ctx, to.clone());
     let service = window.ready().service.ending().to_vec();
@@ -276,7 +272,7 @@ fn the_kjk_folder_stays_while_kjk_runs_and_the_question_comes_back() {
 #[test]
 fn closing_the_window_waits_for_the_service() {
     let mut window = Window::create_with("close-service", "slow_end", Vec::new());
-    window.wait_for_cards();
+    window.wait_for_my_mods();
     window.answered();
     let began = Instant::now();
     eframe::App::on_exit(window.harness.state_mut());

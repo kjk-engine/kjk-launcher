@@ -237,7 +237,7 @@ impl Ready {
             cannot_studio: self.cannot_open_studio(),
             // Without the player's own mods in the service, Create has no
             // cards.
-            card: row.mine() && self.service.has(create::MY_MODS),
+            create: row.mine() && self.service.has(create::MY_MODS),
         };
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
@@ -405,8 +405,8 @@ struct Places {
     /// The mod's folder when kjk Studio can open it, and why it cannot now.
     studio: Option<PathBuf>,
     cannot_studio: Option<String>,
-    /// Whether Create has a card for the mod.
-    card: bool,
+    /// Whether Create lists the mod.
+    create: bool,
 }
 
 /// What the mod is, what it needs and where it came from, then its buttons.
@@ -434,7 +434,7 @@ fn overview(
         _ => unknown.into(),
     };
     fact_with(ui, "Source", &[source], |ui| {
-        if places.card && widgets::text_button(ui, "Show in Create").clicked() {
+        if places.create && widgets::text_button(ui, "Show in Create").clicked() {
             acts.push(Act::ShowInCreate);
         }
     });

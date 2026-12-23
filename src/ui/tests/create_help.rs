@@ -1,7 +1,7 @@
 //! The links to the guides and the bar for AI tools, below the player's own
 //! mods.
 
-use super::create::one_row;
+use super::create::some_kinds;
 use super::settings::Page;
 use super::*;
 use crate::guides::{address, GUIDES};
@@ -11,8 +11,8 @@ const COMMAND: &str = "claude mcp add kjk -- ";
 
 #[test]
 fn each_guide_opens_its_page_for_the_selected_kjk() {
-    // Below two rows of cards the links are not in the window at first.
-    let mut window = Window::cards("guides", Vec::new());
+    // Below many mods the links are not in the window at first.
+    let mut window = Window::my_mods("guides", Vec::new());
     for (words, page) in GUIDES {
         assert_eq!(window.page_of(words), address(page, "main"), "{words}");
     }
@@ -28,7 +28,7 @@ fn each_guide_opens_its_page_for_the_selected_kjk() {
 #[test]
 fn the_bar_copies_the_command_that_settings_shows() {
     // The bar is there for a player without mods too.
-    let mut window = Window::cards("ai-bar", Vec::new());
+    let mut window = Window::my_mods("ai-bar", Vec::new());
     window.wait_for(COMMAND);
     let copied = window.asks_for("Copy");
     assert!(
@@ -48,7 +48,7 @@ fn the_bar_copies_the_command_that_settings_shows() {
 
 #[test]
 fn the_bar_says_when_there_is_no_command() {
-    let mut window = Window::cards("ai-bar-none", one_row());
+    let mut window = Window::my_mods("ai-bar-none", some_kinds());
     window.ready().shim = Some(Err("no".into()));
     window.settle();
     assert!(window.shows(super::super::ai::NO_COMMAND));
@@ -58,7 +58,7 @@ fn the_bar_says_when_there_is_no_command() {
 
 #[test]
 fn three_mods_and_the_help_fit_in_the_window() {
-    let window = Window::cards("help-fits", one_row());
+    let window = Window::my_mods("help-fits", some_kinds());
     let bar = find(&window.harness, "Other tools").y;
     let footer = find(&window.harness, "Launcher ").y;
     assert!(bar + 2.0 * theme::COMPACT < footer, "{bar} {footer}");

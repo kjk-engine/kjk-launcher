@@ -64,9 +64,8 @@ impl Ready {
         self.activate_new_profile();
         self.offer_undo();
         let changes = self.service.take_changes();
-        let answered = self.take_my_mods();
+        self.take_my_mods();
         self.keep_tools(ctx);
-        self.keep_pictures(ctx, answered);
         self.keep_my_mods(ctx, !changes.is_empty());
         self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
@@ -119,16 +118,15 @@ impl Ready {
         self.stop_helpers();
     }
 
-    /// Stops the mod service and the commands that make a picture or a
-    /// package. Does not wait: the signals that it returns say when they are
-    /// gone. The service starts again by itself when the launcher needs it.
+    /// Stops the mod service and the command that makes a package. Does not
+    /// wait: the signals that it returns say when they are gone. The service
+    /// starts again by itself when the launcher needs it.
     pub(super) fn stop_helpers(&mut self) -> Vec<Signal> {
-        self.create.pictures.stop();
         self.create.tools.stop_pack();
         self.service.want(None);
-        let commands = [self.create.pictures.gone(), self.create.tools.pack_gone()];
+        let pack = self.create.tools.pack_gone();
         let service = self.service.ending().iter().cloned();
-        commands.into_iter().flatten().chain(service).collect()
+        pack.into_iter().chain(service).collect()
     }
 
     /// The service the launcher wants: the one of the version selected for

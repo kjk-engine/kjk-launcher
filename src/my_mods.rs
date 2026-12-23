@@ -1,6 +1,6 @@
-//! The mods that the player and their AIs made, which Create shows as
-//! cards. This module reads the answer of kjk's mod service to `my_mods` and
-//! writes the words of a card. `ui::create` draws the cards.
+//! The mods that the player and their AIs made, which Create lists. This
+//! module reads the answer of kjk's mod service to `my_mods` and writes the
+//! words of a row. `ui::create` draws the rows.
 //!
 //! The name, the makers and the errors of a mod come from the mod's own
 //! files. They can be long, or have any signs in them. Every function here
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The most characters of a mod's own text that the launcher shows. A card
+/// The most characters of a mod's own text that the launcher shows. A row
 /// has room for less, and the hover text shows this much.
 pub const LONGEST: usize = 160;
 
@@ -38,12 +38,8 @@ pub struct MyMod {
     pub folder: PathBuf,
     /// `k1`, `tsl` or `ja`. It is `None` for a folder that kjk cannot read.
     pub game: Option<String>,
-    /// The template of `kjk mod new` that the mod was made from.
-    pub template: Option<String>,
     /// The slugs of the profiles that have the mod.
     pub used_by: Vec<String>,
-    /// The file of the mod's picture, once kjk made one.
-    pub picture: Option<PathBuf>,
     /// Whether kjk Studio can show the mod with something useful in it. An
     /// older kjk always says no.
     pub studio: bool,
@@ -110,7 +106,7 @@ impl MyMod {
         self.untrusted_metadata.error.as_deref()
     }
 
-    /// The name of the mod's game, for the tag on its picture.
+    /// The name of the mod's game.
     pub fn game_tag(&self) -> Option<&'static str> {
         self.game.as_deref().map(game_name)
     }
@@ -313,8 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn a_card_names_the_makers_and_the_profiles() {
-        // The makers, the profiles, the card's two parts, and all of it.
+    fn a_row_names_the_makers_and_the_profiles() {
+        // The makers, the profiles, the row's two parts, and all of it.
         let cases = [
             (
                 json!(["Claude"]),
