@@ -1,4 +1,4 @@
-//! Starting kjk (and its save editor), and telling whether it runs.
+//! Starting kjk and its save editor, and telling which programs of kjk run.
 
 use crate::backup;
 use crate::config::{Config, Paths};
@@ -284,17 +284,42 @@ fn start(
         .map_err(|e| format!("could not start {}: {e}", program.display()))
 }
 
-/// Whether a version of kjk installed in `install_dir`, or its save editor,
-/// is running. Programs named kjk that run from other folders do not count.
-/// The mod service of the launcher and of AI tools (`kjk mod`) counts too.
-pub fn kjk_running(install_dir: &Path) -> bool {
-    runs(install_dir, |_| true)
-}
+/// The programs that ran on this computer at one moment: where each one is,
+/// and its name with its arguments.
+pub struct Programs(Vec<(PathBuf, Vec<OsString>)>);
 
-/// Whether the game or the save editor of a version in `install_dir` is
-/// running. A kjk that uses no saves does not count.
-pub fn game_or_editor_running(install_dir: &Path) -> bool {
-    runs(install_dir, |args| !uses_no_saves(args))
+impl Programs {
+    /// Looks at every program that runs now. This takes a moment.
+    pub fn now() -> Programs {
+        let about = ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet);
+        let mut found = Vec::new();
+        any_process(about, |process| {
+            let exe = process.exe().map(real);
+            found.extend(exe.map(|exe| (exe, process.cmd().to_vec())));
+            false
+        });
+        Programs(found)
+    }
+
+    /// Whether kjk, its save editor or kjk Studio from `folder` ran.
+    /// Programs named kjk from other folders do not count. The mod service of
+    /// the launcher and of AI tools (`kjk mod`) counts too.
+    pub fn any_in(&self, folder: &Path) -> bool {
+        self.in_folder(folder, |_| true)
+    }
+
+    /// Whether the game, the save editor or kjk Studio from `folder` ran. A
+    /// kjk that uses no saves does not count.
+    pub fn game_or_editor_in(&self, folder: &Path) -> bool {
+        self.in_folder(folder, |args| !uses_no_saves(args))
+    }
+
+    fn in_folder(&self, folder: &Path, counts: impl Fn(&[OsString]) -> bool) -> bool {
+        let folder = real(folder);
+        (self.0.iter()).any(|(exe, args)| is_installed_kjk(exe, &folder) && counts(args))
+    }
 }
 
 /// Whether `args`, a program's name and its arguments, start a kjk that uses
@@ -400,7 +425,7 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// Whether a program of this computer runs that `counts` says yes to.
-fn any_process(about: ProcessRefreshKind, counts: impl Fn(&Process) -> bool) -> bool {
+fn any_process(about: ProcessRefreshKind, counts: impl FnMut(&Process) -> bool) -> bool {
     let Ok(mut system) = System::new() else {
         return false;
     };
@@ -408,36 +433,24 @@ fn any_process(about: ProcessRefreshKind, counts: impl Fn(&Process) -> bool) -> 
     system.processes().values().any(counts)
 }
 
-/// Whether kjk or its save editor from `install_dir` runs with arguments
-/// that `counts` says yes to.
-fn runs(install_dir: &Path, counts: impl Fn(&[OsString]) -> bool) -> bool {
-    let about = ProcessRefreshKind::nothing()
-        .with_exe(UpdateKind::OnlyIfNotSet)
-        .with_cmd(UpdateKind::OnlyIfNotSet);
-    let install_dir = real(install_dir);
-    any_process(about, |process| {
-        let kjk = process
-            .exe()
-            .is_some_and(|exe| is_installed_kjk(&real(exe), &install_dir));
-        kjk && counts(process.cmd())
-    })
-}
+/// The programs of the save editor and of kjk Studio, and their apps of macOS.
+const EDITORS: [&str; 2] = ["kjk-save-editor", "kjk-studio"];
+const EDITOR_APPS: [&str; 2] = ["kjk save editor.app", "kjk studio.app"];
 
-/// The names of the save editor of kjk: its program and its app of macOS.
-const EDITOR: [&str; 2] = ["kjk-save-editor", "kjk save editor.app"];
-
+/// Whether the program at `exe` is the save editor or kjk Studio.
 fn is_editor(exe: &Path) -> bool {
     let exe = comparable(exe);
-    let named = |name: Option<&OsStr>| {
+    let named = |name: Option<&OsStr>, names: &[&str]| {
         let name = name.map(|name| name.to_string_lossy().to_ascii_lowercase());
-        name.is_some_and(|name| EDITOR.contains(&name.as_str()))
+        name.is_some_and(|name| names.contains(&name.as_str()))
     };
-    named(exe.file_stem()) || exe.ancestors().any(|folder| named(folder.file_name()))
+    named(exe.file_stem(), &EDITORS)
+        || (exe.ancestors()).any(|folder| named(folder.file_name(), &EDITOR_APPS))
 }
 
-/// Whether the program at `exe` is kjk or its save editor from a version
-/// in `install_dir`. On macOS the program is inside `kjk.app` or
-/// `kjk Save Editor.app`.
+/// Whether the program at `exe` is kjk, its save editor or kjk Studio from a
+/// version in `install_dir`. On macOS the program is inside `kjk.app` or the
+/// app of the editor. kjk Studio has a kjk of its own, which counts too.
 pub fn is_installed_kjk(exe: &Path, install_dir: &Path) -> bool {
     if !inside(exe, install_dir) {
         return false;
@@ -538,6 +551,14 @@ pub(crate) mod tests {
             ("/usr/local/bin/kjk", false),
             ("/home/p/kjk/versions/0.19.0/ffmpeg", false),
             ("/home/p/kjk/versions-old/0.19.0/kjk", false),
+            ("/home/p/kjk/versions/0.27.0/studio/kjk-studio", true),
+            ("/home/p/kjk/versions/0.27.0/studio/kjk-studio.exe", true),
+            ("/home/p/kjk/versions/0.27.0/studio/kjk", true),
+            (
+                "/home/p/kjk/versions/0.27.0/studio/kjk Studio.app/Contents/MacOS/kjk-studio",
+                true,
+            ),
+            ("/home/p/code/kjk/target/release/kjk-studio", false),
         ];
         for (exe, expected) in cases {
             assert_eq!(is_installed_kjk(Path::new(exe), install), expected, "{exe}");
@@ -619,6 +640,14 @@ pub(crate) mod tests {
                 "/home/p/kjk/versions/0.26.0/kjk Save Editor.app/Contents/MacOS/save_editor",
                 false,
             ),
+            ("/home/p/kjk/versions/0.27.0/studio/kjk-studio", false),
+            (
+                "/home/p/kjk/versions/0.27.0/studio/kjk Studio.app/Contents/MacOS/kjk-studio",
+                false,
+            ),
+            // The game that kjk Studio starts is a game.
+            ("/home/p/kjk/versions/0.27.0/studio/kjk", true),
+            ("/code/target/release/kjk-studio", false),
             ("/code/target/release/kjk-dev", true),
             ("/apps/kjk.app/Contents/MacOS/kjk", true),
             ("/code/target/release/kjk", false),

@@ -542,6 +542,7 @@ pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
 /// centred on the line, and the controls of `right` at the right end.
 /// A cell too wide for the room before the next column, or before the
 /// controls, is cut with "…", and the line shows it whole under the pointer.
+/// Screen readers read the words of the cells as one text.
 pub fn list_line(
     ui: &mut egui::Ui,
     starts: &[f32],
@@ -551,6 +552,12 @@ pub fn list_line(
     let width = ui.available_width();
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, theme::LIST_ROW), egui::Sense::hover());
+    let words: Vec<&str> = (cells.iter().map(|cell| cell.words))
+        .filter(|words| !words.is_empty())
+        .collect();
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, plain(words.join(", ")))
+    });
     let middle = rect.center().y;
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     let controls = ui
@@ -1386,7 +1393,9 @@ mod tests {
     use super::*;
 
     /// A line with words at its left end and two controls at its right end.
-    fn line_end(ctx: &egui::Context, second: &str) -> [egui::Rect; 3] {
+    /// The second control has the words `first` when the launcher begins to
+    /// draw the frame, and `then` when it draws the frame again.
+    fn line_end(ctx: &egui::Context, [first, then]: [&str; 2]) -> [egui::Rect; 3] {
         let mut found = [egui::Rect::NOTHING; 3];
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1396,6 +1405,8 @@ mod tests {
             ..egui::RawInput::default()
         };
         let mut shown = ctx.run_ui(input, |ui| {
+            let again = ui.ctx().current_pass_index() > 0;
+            let second = if again { then } else { first };
             let mut draw = |ui: &mut egui::Ui| {
                 let (words, [one, two]) = sides(
                     ui,
@@ -1415,13 +1426,15 @@ mod tests {
     fn the_controls_at_the_end_of_a_line_are_in_their_place_on_the_first_frame() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        // The second frame has a longer button, and shows it in its place.
-        for second in ["Two", "A longer second button", "Two"] {
+        // The second frame has a longer button, and shows it in its place. In
+        // the last one an answer comes while the launcher draws.
+        let longer = "A longer second button";
+        for second in [["Two"; 2], [longer; 2], ["Two"; 2], [longer, "Other"]] {
             let [words, one, two] = line_end(&ctx, second);
-            assert!((two.right() - 400.0).abs() < 1.0, "{second}: {two}");
-            assert!(one.right() < two.left(), "{second}: {one} {two}");
-            assert!(words.right() < one.left(), "{second}: {words} {one}");
-            assert!(words.width() > 100.0, "{second}: {words}");
+            assert!((two.right() - 400.0).abs() < 1.0, "{second:?}: {two}");
+            assert!(one.right() < two.left(), "{second:?}: {one} {two}");
+            assert!(words.right() < one.left(), "{second:?}: {words} {one}");
+            assert!(words.width() > 100.0, "{second:?}: {words}");
         }
     }
 

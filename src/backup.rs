@@ -144,8 +144,8 @@ pub fn prune(paths: &Paths, keep: usize) {
 /// Puts a backup's saves and settings back. The present ones are backed
 /// up first (returned), so a restore can itself be undone.
 pub fn restore(paths: &Paths, backup: &Path) -> Result<Option<PathBuf>, String> {
-    if crate::launch::game_or_editor_running(&paths.versions) {
-        return Err("Close kjk and the save editor before you restore.".into());
+    if crate::launch::Programs::now().game_or_editor_in(&paths.versions) {
+        return Err("Close kjk, the save editor and kjk Studio before you restore.".into());
     }
     let saves = paths
         .saves()
@@ -249,13 +249,21 @@ mod tests {
     fn backup_holds_only_saves_and_settings() {
         let root = std::env::temp_dir().join(format!("kjk-launcher-backup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for dir in ["saves/slot1", "backups", "versions/0.19.0", "launcher"] {
+        for dir in [
+            "saves/slot1",
+            "backups",
+            "versions/0.19.0/studio",
+            "launcher",
+            "studio/projects/rope-bridge",
+        ] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         for file in [
             "settings.json",
             "saves/slot1/save.sav",
             "versions/0.19.0/kjk",
+            "versions/0.19.0/studio/kjk-studio",
+            "studio/projects/rope-bridge/project.json",
             "launcher/launcher.json",
         ] {
             fs::write(root.join(file), b"x").unwrap();

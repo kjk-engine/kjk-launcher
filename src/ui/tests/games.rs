@@ -267,7 +267,7 @@ fn the_kjk_folder_stays_while_kjk_runs_and_the_question_comes_back() {
     window.ready().job.as_mut().unwrap().done = done;
     let to = window.dir.join("moved");
     let _ = tx.send(Outcome::KjkRuns { to });
-    window.wait_for("kjk is still running. Close it, then press Move again.");
+    window.wait_for("kjk or one of its editors is still running. Close it, then press Move again.");
     assert!(window.shows("Move the kjk folder"));
 }
 

@@ -350,6 +350,7 @@ mod override_card;
 mod pictures;
 mod settings_general;
 mod setup;
+mod studio;
 mod tab_key;
 mod turned_text;
 mod unsupported;

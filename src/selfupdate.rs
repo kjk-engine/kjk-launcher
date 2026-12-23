@@ -144,7 +144,8 @@ pub fn update(
     if staged.exists() {
         fs::remove_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     }
-    let done = crate::install::fetch_package(release, downloads, &staged, progress)
+    let package = release.package().ok_or(crate::install::NO_PACKAGE)?;
+    let done = crate::install::fetch_package(release, package, downloads, &staged, progress)
         .and_then(|()| swap(&home, &staged))
         .and_then(|()| restart(&home, args));
     let _ = fs::remove_dir_all(&staged);

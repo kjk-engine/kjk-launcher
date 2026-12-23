@@ -458,7 +458,7 @@ pub fn wants_refresh(state: &State, offer: &Offer) -> bool {
 }
 
 /// What a cancelled download returns as its error.
-pub const CANCELLED: &str = "cancelled";
+pub use crate::install::CANCELLED;
 
 /// The sentence that sends the player to the log for the details.
 pub fn log_hint() -> String {
@@ -506,9 +506,8 @@ fn download_failed(failure: install::Failure, offer: &Offer, dir: &Path) -> Stri
     failed(player, failure.to_string())
 }
 
-/// The player's sentence for a file that could not be written into `dir`,
-/// for a download of about `bytes`.
-fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
+/// Whether a file was not written because the disk is full.
+pub(crate) fn no_space(error: &std::io::Error) -> bool {
     // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL on Windows, ENOSPC elsewhere.
     let code = error.raw_os_error();
     let full = if cfg!(windows) {
@@ -516,7 +515,13 @@ fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
     } else {
         code == Some(28)
     };
-    if full || error.kind() == std::io::ErrorKind::StorageFull {
+    full || error.kind() == std::io::ErrorKind::StorageFull
+}
+
+/// The player's sentence for a file that could not be written into `dir`,
+/// for a download of about `bytes`.
+fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
+    if no_space(error) {
         format!(
             "There is not enough free space to download the new lighting into {}. It needs about {}. Free some space, then try again.",
             dir.display(),

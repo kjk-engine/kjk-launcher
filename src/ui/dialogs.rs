@@ -34,19 +34,17 @@ impl Ready {
                     say("The saves and settings of kjk are replaced with those in this backup."),
                     Line::Path(backup.file_name().unwrap_or_default().to_string_lossy().into()),
                     say("The launcher backs up the present ones first."),
-                    say("Close kjk before you restore."),
+                    say("Close kjk, the save editor and kjk Studio before you restore."),
                 ],
                 "Restore",
                 None,
             ),
             Confirm::Uninstall(tag) => {
-                let freed = self
-                    .installed
-                    .iter()
+                let dir = (self.installed.iter())
                     .find(|i| &i.tag == tag)
-                    .and_then(|i| self.sizes.get(&i.dir))
-                    .copied()
-                    .unwrap_or(0);
+                    .map(|i| i.dir.clone())
+                    .unwrap_or_default();
+                let freed = self.sizes.get(&dir).copied().unwrap_or(0);
                 let mut text = vec![
                     say(format!(
                         "{} is deleted from this computer. It frees {}.",
@@ -55,6 +53,9 @@ impl Ready {
                     )),
                     say("Your saves are not touched."),
                 ];
+                if self.studio.size_in(&dir).is_some() {
+                    text.insert(1, say("Its kjk Studio is deleted too. Your mods stay."));
+                }
                 if self.config.current.as_deref() == Some(tag.as_str()) {
                     text.push(match self.installed.iter().find(|i| &i.tag != tag) {
                         Some(next) => say(format!("Play then starts {}.", release_menu::title(&next.tag))),
@@ -62,6 +63,21 @@ impl Ready {
                     });
                 }
                 ("Uninstall a version", text, "Uninstall", None)
+            }
+            Confirm::RemoveStudio(tag) => {
+                let freed = (self.installed.iter())
+                    .find(|i| &i.tag == tag)
+                    .and_then(|i| self.studio.size_in(&i.dir))
+                    .unwrap_or(0);
+                let text = vec![
+                    say(format!(
+                        "The kjk Studio of {} is deleted from this computer. It frees {}.",
+                        release_menu::title(tag),
+                        size(freed)
+                    )),
+                    say("Your mods stay."),
+                ];
+                ("Remove kjk Studio", text, "Remove", None)
             }
             Confirm::DeleteOlder => {
                 let older = install::older(&self.installed, &self.config);
@@ -74,6 +90,9 @@ impl Ready {
                 ))];
                 if let Some(current) = &self.config.current {
                     text.push(say(format!("{} stays installed.", release_menu::title(current))));
+                }
+                if older.iter().any(|i| self.studio.size_in(&i.dir).is_some()) {
+                    text.push(say("The kjk Studio of a deleted version is deleted too."));
                 }
                 text.push(say("Your saves are not touched."));
                 ("Delete older versions", text, "Delete", None)
@@ -201,6 +220,7 @@ impl Ready {
                 });
             }
             Confirm::Uninstall(tag) => self.uninstall(ctx, tag),
+            Confirm::RemoveStudio(tag) => self.remove_studio(ctx, &tag),
             Confirm::DeleteOlder => self.delete_older(ctx),
             Confirm::UseOlder(tag) => {
                 self.config.current = Some(tag);

@@ -35,6 +35,8 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
   an older one on the Versions page of Settings. The launcher never deletes
   a version by itself. "Delete older versions" on that page deletes every
   installed version except the selected one.
+- A version stays while kjk, its save editor or its kjk Studio is open. The
+  launcher asks you to close the program first.
 - Before a version starts for the first time, the launcher makes a backup of
   kjk's saves and settings. A newer version can change a save so that an
   older version cannot read it. The Saves page of Settings lists the backups
@@ -114,6 +116,33 @@ Create says which version it needs.
 - `AI tools` shows the command that connects Claude Code to kjk, and `Copy` copies
   it. `Other tools` opens the AI page of Settings, which has the setup of the
   other AI tools.
+
+## kjk Studio
+
+kjk Studio is the 3D editor for areas, conversations and quests. It is an
+optional download, and the launcher never installs it by itself. Each version of
+kjk has its own kjk Studio, because the two must fit together.
+
+- The Versions page of Settings has a line for the kjk Studio of the selected
+  version, with its size and `Install` or `Remove`. The page lists the kjk Studio
+  of every other installed version too.
+- The launcher checks the download against the release's `SHA256SUMS` before it
+  unpacks it. A download that fails or that you cancel leaves nothing behind.
+- When you update kjk, the older version keeps its kjk Studio. The launcher then
+  offers the one for the new version. When you uninstall a version, its kjk
+  Studio goes with it.
+- Your mods and projects are in kjk's folder. Removing kjk Studio does not touch
+  them.
+- A release can have no kjk Studio for your computer. The page then says so, and
+  names a newer version that has one.
+- A kjk that you added under `Your builds` uses the kjk Studio in its own folder.
+  The launcher does not install one there.
+- kjk Studio needs a mouse, a keyboard and a window of its own, so it does not
+  open in Steam Deck Game Mode. Open it in Desktop Mode.
+
+`kjk-launcher-cli studio` lists which versions have kjk Studio.
+`kjk-launcher-cli studio install` and `studio remove` do the same as the buttons,
+for the selected version or for the version that you name.
 
 ## New lighting
 
@@ -261,6 +290,8 @@ Windows, `~/Library/Application Support/kjk` on macOS and
 | kjk's saves, settings and logs | `saves\`, `settings.json` and kjk's own files. `KJK_SAVES` and `KJK_SETTINGS` are honoured, as kjk honours them. |
 | Backups | `backups\` |
 | Installed versions | `versions\`, one folder per version, such as `versions\0.19.0\`. Settings has a button to choose another install folder. |
+| kjk Studio | `studio\` in the folder of its version, such as `versions\0.27.0\studio\` |
+| Your mods and projects | `studio\projects\` |
 | The launcher's settings, release lists and downloads | `launcher\` |
 | The launcher's log | `launcher\logs\launcher.log`, and the one before it in `launcher.old.log` |
 | The kjk command for AI tools | `bin\kjk.exe` on Windows, with `bin\kjk.target` beside it, and `bin/kjk` elsewhere |

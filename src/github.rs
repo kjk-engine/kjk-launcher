@@ -48,11 +48,33 @@ pub fn package_suffix() -> &'static str {
     }
 }
 
+/// How the names of kjk Studio's packages start.
+pub(crate) const STUDIO: &str = "kjk-studio-";
+
+/// Whether `name` is the package of kjk Studio for the system `os` and the
+/// processor `arch`, such as `kjk-studio-windows-x86_64-v0.27.0.zip`. Unlike
+/// in the name of kjk's package, the version comes last.
+fn is_studio_package(name: &str, os: &str, arch: &str) -> bool {
+    let version = (name.strip_prefix(STUDIO))
+        .and_then(|rest| rest.strip_prefix(os)?.strip_prefix('-'))
+        .and_then(|rest| rest.strip_prefix(arch)?.strip_prefix("-v"));
+    version.is_some_and(|version| {
+        version.starts_with(|c: char| c.is_ascii_digit())
+            && (version.ends_with(".zip") || version.ends_with(".tar.gz"))
+    })
+}
+
 impl Release {
     pub fn package(&self) -> Option<&Asset> {
         self.assets
             .iter()
-            .find(|a| a.name.ends_with(package_suffix()))
+            .find(|a| a.name.ends_with(package_suffix()) && !a.name.starts_with(STUDIO))
+    }
+
+    /// The package of kjk Studio for this computer, when the release has one.
+    pub fn studio_package(&self) -> Option<&Asset> {
+        use std::env::consts::{ARCH, OS};
+        (self.assets.iter()).find(|asset| is_studio_package(&asset.name, OS, ARCH))
     }
 
     pub fn sums(&self) -> Option<&Asset> {
@@ -296,7 +318,7 @@ pub fn offer<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn long_dates() {
         for (published, shown) in [
@@ -310,7 +332,8 @@ mod tests {
 
     use super::*;
 
-    fn release(tag: &str, published: &str, prerelease: bool) -> Release {
+    /// A release with a package of kjk for this computer.
+    pub(crate) fn release(tag: &str, published: &str, prerelease: bool) -> Release {
         Release {
             tag_name: tag.into(),
             name: None,
@@ -319,12 +342,72 @@ mod tests {
             draft: false,
             published_at: Some(published.into()),
             html_url: String::new(),
-            assets: vec![Asset {
-                name: format!("kjk-{tag}{}", package_suffix()),
-                browser_download_url: String::new(),
-                size: 0,
-            }],
+            assets: vec![asset(format!("kjk-{tag}{}", package_suffix()))],
         }
+    }
+
+    fn asset(name: String) -> Asset {
+        Asset {
+            name,
+            browser_download_url: String::new(),
+            size: 0,
+        }
+    }
+
+    /// The release with a package of kjk Studio for this computer.
+    pub(crate) fn with_studio(mut release: Release) -> Release {
+        use std::env::consts::{ARCH, OS};
+        let archive = if cfg!(windows) { "zip" } else { "tar.gz" };
+        let tag = &release.tag_name;
+        let name = format!("kjk-studio-{OS}-{ARCH}-{tag}.{archive}");
+        release.assets.push(asset(name));
+        release
+    }
+
+    #[test]
+    fn finds_the_studio_package_of_one_computer() {
+        let mac = ("macos", "aarch64");
+        let windows = ("windows", "x86_64");
+        let linux = ("linux", "x86_64");
+        let arm_linux = ("linux", "aarch64");
+        for (name, of) in [
+            ("kjk-studio-macos-aarch64-v0.27.0.tar.gz", Some(mac)),
+            ("kjk-studio-macos-aarch64-v0.27.0.zip", Some(mac)),
+            ("kjk-studio-windows-x86_64-v0.27.0.zip", Some(windows)),
+            ("kjk-studio-linux-x86_64-v0.27.0-rc.1.tar.gz", Some(linux)),
+            (
+                "kjk-studio-linux-x86_64-v0.26.0-40-g6d6b576.tar.gz",
+                Some(linux),
+            ),
+            ("kjk-studio-linux-aarch64-v0.27.0.tar.gz", Some(arm_linux)),
+            ("kjk-studio-linux-x86_64-v0.27.0.tar.gz.sig", None),
+            ("kjk-studio-linux-x86_64-debug.tar.gz", None),
+            ("kjk-v0.27.0-linux-x86_64.tar.gz", None),
+            ("kjk-studio-v0.27.0-linux-x86_64.tar.gz", None),
+        ] {
+            for computer in [mac, windows, linux, arm_linux] {
+                let found = is_studio_package(name, computer.0, computer.1);
+                assert_eq!(found, of == Some(computer), "{name} on {computer:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_studio_package_is_never_taken_for_kjk() {
+        let mut only_studio = release("v0.27.0", "2027-01-10T10:00:00Z", false);
+        only_studio.assets = [
+            asset(format!("kjk-studio-v0.27.0{}", package_suffix())),
+            asset(format!("kjk-studio{}", package_suffix())),
+        ]
+        .to_vec();
+        assert!(only_studio.package().is_none());
+        assert!(installable(&[only_studio], true).is_empty());
+
+        let mut both = with_studio(release("v0.27.0", "2027-01-10T10:00:00Z", false));
+        both.assets.reverse();
+        let kjk = both.package().map(|package| package.name.clone());
+        assert_eq!(kjk, Some(format!("kjk-v0.27.0{}", package_suffix())));
+        assert!(both.studio_package().is_some());
     }
 
     #[test]

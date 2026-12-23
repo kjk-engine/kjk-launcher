@@ -36,6 +36,7 @@ pub mod service;
 pub mod shim;
 pub mod shot;
 pub mod size;
+pub mod studio;
 pub mod theme;
 pub mod ui;
 pub mod versions;

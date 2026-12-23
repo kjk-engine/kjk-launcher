@@ -5,6 +5,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
 };
+use std::num::NonZeroUsize;
 
 pub const GROUND: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
 pub const SURFACE: Color32 = Color32::from_rgb(0x1a, 0x1b, 0x1a);
@@ -272,6 +273,10 @@ pub fn font(text: Text) -> FontId {
 /// Sets the fonts, the colors and the spacing of the whole window.
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
+    // A frame is drawn again when something new changes the width of the
+    // controls at the end of a line. An answer of the mod service can come
+    // during that second drawing, and then the frame needs a third one.
+    ctx.options_mut(|options| options.max_passes = const { NonZeroUsize::new(3).unwrap() });
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, font(Text::Title)),

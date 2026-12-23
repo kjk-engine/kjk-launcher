@@ -29,10 +29,13 @@ impl Ready {
         let words: Vec<Vec<String>> = installed
             .iter()
             .map(|i| {
+                // kjk Studio has a line of its own.
+                let studio = self.studio.size_in(&i.dir).unwrap_or(0);
+                let all = self.sizes.get(&i.dir).copied().unwrap_or(0);
                 vec![
                     release_menu::shown_tag(&i.tag).to_string(),
                     github::long_date(i.published_at.as_deref()),
-                    size(self.sizes.get(&i.dir).copied().unwrap_or(0)),
+                    size(all.saturating_sub(studio)),
                 ]
             })
             .chain(releases.iter().map(|r| {
@@ -96,6 +99,8 @@ impl Ready {
         if delete.clicked() {
             self.confirm = Some(Confirm::DeleteOlder);
         }
+        ui.add_space(theme::SPACE_6);
+        self.studio_section(ui, ctx);
         ui.add_space(theme::SPACE_6);
         self.own_builds(ui);
         ui.add_space(theme::SPACE_6);

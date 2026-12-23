@@ -28,6 +28,7 @@ mod pictures;
 mod play;
 mod settings;
 mod setup_rows;
+mod studio;
 #[cfg(all(test, unix))]
 mod tests;
 mod versions;
@@ -176,8 +177,22 @@ enum Outcome {
         tag: String,
         result: Result<(), String>,
     },
-    /// How many older versions were deleted.
-    DeletedOlder(usize),
+    /// The install of kjk Studio for the version `tag` ended.
+    StudioInstalled {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// The kjk Studio of the version `tag` was removed, or why it was not.
+    StudioRemoved {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// How many older versions were deleted, and how many stay because one of
+    /// their programs is open.
+    DeletedOlder {
+        deleted: usize,
+        open: usize,
+    },
     /// The new launcher runs, and this one has to go.
     SelfUpdated {
         launcher: std::process::Child,
@@ -223,6 +238,8 @@ struct Job {
 enum Confirm {
     Restore(PathBuf),
     Uninstall(String),
+    /// Remove the kjk Studio of this version.
+    RemoveStudio(String),
     /// Uninstall every version but the selected one.
     DeleteOlder,
     UseOlder(String),
@@ -435,6 +452,7 @@ struct Ready {
     place: (Tab, settings::Page),
     visit: u64,
     looked: settings::Looked,
+    studio: studio::StudioView,
     /// The names of the mods whose folder the player wanted to open and which
     /// is gone. Another thread looks for the folder and sends the name.
     gone: (mpsc::Sender<String>, mpsc::Receiver<String>),
@@ -582,6 +600,7 @@ impl App {
                     place: (Tab::from_env(), page),
                     visit: 0,
                     looked: settings::Looked::default(),
+                    studio: studio::StudioView::default(),
                     gone: mpsc::channel(),
                     leaving: false,
                     catch_up: Vec::new(),
@@ -652,6 +671,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         if let App::Ready(ready) = self {
             ready.leave();
+            ready.stop_download();
             ready.service.shut_down();
         }
         // The tests of the window run beside each other in one program.
@@ -660,6 +680,9 @@ impl eframe::App for App {
         }
     }
 }
+
+/// How long the launcher waits at its end for a download that it stops.
+const DOWNLOAD_ENDS: Duration = Duration::from_secs(2);
 
 /// How long a job that moves or deletes files waits for the helpers.
 const HELPERS_END: Duration = Duration::from_secs(5);
@@ -718,6 +741,7 @@ impl Ready {
                 version.prerelease = release.prerelease;
             }
         }
+        self.studio.refresh(&self.installed);
         self.sizes = self
             .installed
             .iter()
@@ -808,6 +832,16 @@ impl Ready {
         });
     }
 
+    /// Stops the download that runs, so that it deletes its files. The
+    /// launcher ends then.
+    fn stop_download(&mut self) {
+        let Some(job) = self.job.take_if(|job| job.kind == JobKind::Download) else {
+            return;
+        };
+        job.progress.cancel.store(true, Ordering::Relaxed);
+        let _ = job.done.recv_timeout(DOWNLOAD_ENDS);
+    }
+
     /// As `start_job`, for a job that moves or deletes files of kjk. A
     /// program that runs keeps its files, so the job first waits for the
     /// helpers that end now: every one with `stop`, or only those that the
@@ -881,7 +915,8 @@ impl Ready {
         let (paths, config) = (self.paths.clone(), self.config.clone());
         let title = "Deleting older versions".to_string();
         self.start_kjk_files_job(ctx, title, false, move |_| {
-            Outcome::DeletedOlder(install::delete_older(&paths, &config).len())
+            let (deleted, open) = install::delete_older(&paths, &config);
+            Outcome::DeletedOlder { deleted, open }
         });
     }
 
@@ -1120,7 +1155,7 @@ impl Ready {
         let versions = self.paths.versions.clone();
         let title = "Moving the kjk folder".to_string();
         self.start_kjk_files_job(ctx, title, true, move |progress| {
-            if launch::kjk_running(&versions) {
+            if launch::Programs::now().any_in(&versions) {
                 return Outcome::KjkRuns { to };
             }
             progress.items.store(true, Ordering::Relaxed);
@@ -1233,6 +1268,9 @@ impl Ready {
             outcome @ (Outcome::Lighting { .. } | Outcome::LightingRemoved { .. }) => {
                 self.lighting_finished(outcome);
             }
+            outcome @ (Outcome::StudioInstalled { .. } | Outcome::StudioRemoved { .. }) => {
+                self.studio_finished(outcome);
+            }
             Outcome::KjkMoved { from, to, result } => {
                 // An install folder inside kjk's folder moved with it.
                 if result.is_ok() {
@@ -1253,8 +1291,10 @@ impl Ready {
             }
             Outcome::KjkRuns { to } => {
                 self.confirm = Some(Confirm::MoveKjk(to));
-                self.confirm_problem =
-                    Some("kjk is still running. Close it, then press Move again.".into());
+                self.confirm_problem = Some(
+                    "kjk or one of its editors is still running. Close it, then press Move again."
+                        .into(),
+                );
             }
             Outcome::Uninstalled { tag, result } => {
                 let name = release_menu::title(&tag);
@@ -1263,12 +1303,18 @@ impl Ready {
                     Err(e) => Notice::Error(e),
                 });
             }
-            Outcome::DeletedOlder(deleted) => {
-                self.notice = Some(Notice::Info(match deleted {
-                    0 => "No version was deleted. Close kjk and try again.".to_string(),
+            Outcome::DeletedOlder { deleted, open } => {
+                let mut words = match deleted {
+                    0 => "No version was deleted.".to_string(),
                     1 => "Deleted 1 older version.".to_string(),
                     n => format!("Deleted {n} older versions."),
-                }));
+                };
+                if open > 0 {
+                    words.push_str(
+                        " Some versions stay, because their programs are open. Close kjk, the save editor and kjk Studio, then try again.",
+                    );
+                }
+                self.notice = Some(Notice::Info(words));
             }
             Outcome::SelfUpdated { launcher, wait } => {
                 if wait {
@@ -1298,7 +1344,11 @@ impl Ready {
                 self.notice = Some(Notice::Info(text));
             }
             Outcome::Installed { result: Err(e), .. } => {
-                self.notice = Some(Notice::Error(format!("Installing failed. {e}")));
+                self.notice = Some(if e == install::CANCELLED {
+                    Notice::Info("The download was cancelled. Nothing was installed.".into())
+                } else {
+                    Notice::Error(format!("kjk was not installed. {e}"))
+                });
             }
             Outcome::Moved { to, moved } => {
                 let versions = if moved.moved == 1 {
