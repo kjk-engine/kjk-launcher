@@ -56,6 +56,8 @@ impl Ready {
         self.activate_new_profile();
         self.offer_undo();
         let changes = self.service.take_changes();
+        let answered = self.take_my_mods();
+        self.keep_pictures(ctx, answered);
         self.keep_my_mods(ctx, !changes.is_empty());
         self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
@@ -98,10 +100,18 @@ impl Ready {
         }
     }
 
-    /// Stops the mod service before the launcher ends or hides, and waits
-    /// until it stopped, so that no service stays behind.
+    /// Stops every kjk that works for the launcher before the launcher ends
+    /// or hides, so that none stays behind.
     pub(super) fn leave(&mut self) {
         self.leaving = true;
+        self.stop_helpers();
+    }
+
+    /// Stops the mod service and the command that makes a picture, and waits
+    /// until they stopped. The service starts again by itself when the
+    /// launcher needs it.
+    pub(super) fn stop_helpers(&mut self) {
+        self.create.pictures.stop_now();
         self.service.shut_down();
     }
 
@@ -226,6 +236,16 @@ impl Ready {
         self.open_tab(Tab::Mods);
         self.config.mods_game = Some(game.key().to_string());
         self.save();
+    }
+
+    /// Whether kjk found the folder of `game`, or `None` when the selected
+    /// kjk did not say so.
+    pub(super) fn game_there(&self, game: Game) -> Option<bool> {
+        let Games::Known(_, Some(report)) = &self.games else {
+            return None;
+        };
+        let status = report.status(game)?;
+        Some(matches!(status, GameStatus::Found { .. }))
     }
 
     /// Whether kjk runs: the game that Play started, or a kjk that the

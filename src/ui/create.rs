@@ -2,8 +2,10 @@
 //! for each one. `crate::my_mods` writes the words of the cards.
 
 use super::ask::Elsewhere;
+use super::drawings::Drawing;
 use super::menu::{self, MenuPlace};
 use super::mods_list::{menu_item, menu_line};
+use super::pictures::{Loaded, Pictures, Shown};
 use super::*;
 use crate::adding::has_profiles;
 use crate::my_mods::{self, MyMod};
@@ -24,17 +26,18 @@ const ASK_EVERY: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct CreateView {
     /// The mods in the service's last answer.
-    mods: Option<Arc<Vec<MyMod>>>,
+    pub(super) mods: Option<Arc<Vec<MyMod>>>,
     /// Why the service did not list the mods the last time.
     refused: Option<String>,
     /// The game whose mods the page shows. It shows every mod without one.
     filter: Option<Game>,
     /// Whether the mods can be other ones than in the last answer.
-    due: bool,
+    pub(super) due: bool,
     asked: Option<Instant>,
     seen: Seen,
     /// The open right-click menu, and the folder of its mod.
     pub(super) menu: Option<(MenuPlace, PathBuf)>,
+    pub(super) pictures: Pictures,
 }
 
 /// What the launcher saw on the last frame. A change of any of it can mean
@@ -78,9 +81,29 @@ impl CreateView {
 }
 
 impl Ready {
+    /// Takes the service's answer with the player's own mods. Returns whether
+    /// there was one.
+    pub(super) fn take_my_mods(&mut self) -> bool {
+        match self.service.take_answer(Query::MyMods) {
+            Some(Ok(answer)) => {
+                let mods = my_mods::read(&answer);
+                self.create.refused = None;
+                if self.create.mods.as_deref() != Some(&mods) {
+                    self.create.mods = Some(Arc::new(mods));
+                }
+                true
+            }
+            Some(Err(refusal)) => {
+                self.create.refused = Some(refusal.sentence());
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Runs on every frame. Asks the service for the player's own mods when
-    /// they can have changed, and takes the answer. `changed` is whether the
-    /// service told of a change since the last frame.
+    /// they can have changed. `changed` is whether the service told of a
+    /// change since the last frame.
     pub(super) fn keep_my_mods(&mut self, ctx: &egui::Context, changed: bool) {
         let focused = ctx.input(|i| i.focused);
         let seen = Seen {
@@ -89,17 +112,6 @@ impl Ready {
             run: self.service.starts(),
             rev: self.service.view().rev,
         };
-        match self.service.take_answer(Query::MyMods) {
-            Some(Ok(answer)) => {
-                let mods = my_mods::read(&answer);
-                self.create.refused = None;
-                if self.create.mods.as_deref() != Some(&mods) {
-                    self.create.mods = Some(Arc::new(mods));
-                }
-            }
-            Some(Err(refusal)) => self.create.refused = Some(refusal.sentence()),
-            None => {}
-        }
         let create = &mut self.create;
         if !seen.open {
             create.menu = None;
@@ -247,6 +259,7 @@ impl Ready {
         let card = (width - gap * (columns - 1) as f32) / columns as f32;
         let page = Page {
             view: self.service.view(),
+            pictures: &self.create.pictures,
             gamescope: self.gamescope,
             menu_of: self.mods.menu_of,
         };
@@ -387,6 +400,7 @@ fn profile_name(view: &View, slug: &str) -> String {
 /// What every card of the page needs.
 struct Page<'a> {
     view: &'a View,
+    pictures: &'a Pictures,
     gamescope: bool,
     /// The control whose menu the player asked for with X on a controller.
     menu_of: Option<egui::Id>,
@@ -402,7 +416,8 @@ impl Page<'_> {
         (ui.painter()).rect_filled(rect, egui::CornerRadius::same(radius), theme::SURFACE);
         let mut picture = rect;
         picture.max.y = rect.top() + theme::CARD_PICTURE;
-        self.picture(ui, picture, one);
+        let shown = self.pictures.of(one);
+        self.picture(ui, picture, one, &shown);
 
         let inner = rect.shrink2(theme::CARD_PAD);
         let text = egui::Rect::from_x_y_ranges(
@@ -411,11 +426,14 @@ impl Page<'_> {
         );
         let full = one.in_full(|slug| profile_name(self.view, slug));
         let hover = self.words(ui, text, one, &full);
-        let about = match (one.error(), one.game_tag()) {
+        let mut about = match (one.error(), one.game_tag()) {
             (Some(error), _) => format!("{CANNOT_READ}. {error}"),
             (None, Some(game)) => format!("{game} · {full}"),
             (None, None) => full,
         };
+        if matches!(shown, Shown::Making) {
+            about = format!("{about} · {MAKING}");
+        }
         widgets::name(&card, one.name());
         widgets::describe(ui, &card, &about);
         let mut above = rect;
@@ -466,16 +484,24 @@ impl Page<'_> {
         event
     }
 
-    /// The top of a card, with the tag of the mod's game on it.
-    fn picture(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod) {
-        let top = egui::CornerRadius {
-            nw: theme::RADIUS_LG,
-            ne: theme::RADIUS_LG,
-            sw: 0,
-            se: 0,
-        };
+    /// The top of a card: the picture of the mod or a plain drawing, with the
+    /// tag of the mod's game on it.
+    fn picture(&self, ui: &egui::Ui, rect: egui::Rect, one: &MyMod, shown: &Shown) {
         let painter = ui.painter();
-        painter.rect_filled(rect, top, theme::PICTURE);
+        painter.rect_filled(rect, TOP, theme::PICTURE);
+        match shown {
+            Shown::Picture(picture) => paint_picture(painter, rect, picture),
+            Shown::None => {
+                let drawing = Drawing::of(one.template.as_deref());
+                drawing.paint(painter, rect.shrink2(egui::vec2(0.0, theme::SPACE_4)));
+            }
+            Shown::Making => {
+                let (middle, words) = (rect.center(), MAKING);
+                let left = middle.x - widgets::width(ui, words, Text::Label) / 2.0;
+                widgets::paint_centred(ui, words, Text::Label, theme::INK_FAINT, left, middle.y);
+            }
+            Shown::Waiting => {}
+        }
         painter.hline(
             rect.x_range(),
             rect.bottom() - theme::HAIRLINE / 2.0,
@@ -522,6 +548,39 @@ impl Page<'_> {
         lines.join("\n")
     }
 }
+
+/// The corners of the top of a card.
+const TOP: egui::CornerRadius = egui::CornerRadius {
+    nw: theme::RADIUS_LG,
+    ne: theme::RADIUS_LG,
+    sw: 0,
+    se: 0,
+};
+
+/// Paints all of `picture` in the middle of `rect`. The colours of its left
+/// and its right edge fill the rest.
+fn paint_picture(painter: &egui::Painter, rect: egui::Rect, picture: &Loaded) {
+    let whole = picture.texture.size_vec2();
+    let fit = (rect.size() / whole).min_elem().min(1.0);
+    let place = egui::Rect::from_center_size(rect.center(), whole * fit);
+    let (left, right) = rect.split_left_right_at_fraction(0.5);
+    let [left_edge, right_edge] = picture.edges;
+    painter.rect_filled(left, egui::CornerRadius { ne: 0, ..TOP }, left_edge);
+    painter.rect_filled(right, egui::CornerRadius { nw: 0, ..TOP }, right_edge);
+    // Only a wide picture reaches the round corners of the card.
+    let reaches = place.width() > rect.width() - 2.0 * f32::from(theme::RADIUS_LG);
+    let corners = if reaches {
+        TOP
+    } else {
+        egui::CornerRadius::ZERO
+    };
+    let all = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    let shape = egui::epaint::RectShape::filled(place, corners, egui::Color32::WHITE);
+    painter.add(shape.with_texture(picture.texture.id(), all));
+}
+
+/// The words on a card while kjk makes the mod's picture.
+const MAKING: &str = "Making a picture";
 
 /// The line on the card of a folder that kjk cannot read.
 const CANNOT_READ: &str = "kjk cannot read this mod";

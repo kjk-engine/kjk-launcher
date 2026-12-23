@@ -7,6 +7,11 @@
 here=$(dirname "$0")
 tests=$(dirname "$(readlink "$0")")
 if [ "$1" = "installs" ]; then exec "$tests/stub_kjk.sh" "$@"; fi
+if [ "$1" = "mod" ] && [ "$2" != "serve" ]; then
+  STUB_MOD=$here
+  export STUB_MOD
+  exec "$tests/stub_mod.sh" "$@"
+fi
 STUB_SERVE_MODE=$(cat "$here/mode")
 STUB_SERVE_LOG=$here/log
 STUB_SERVE_RUNS=$here/runs

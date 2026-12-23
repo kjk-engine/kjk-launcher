@@ -209,7 +209,7 @@ impl Ready {
             Confirm::Uninstall(tag) => {
                 // The service of the selected version runs from its folder.
                 if self.config.current.as_deref() == Some(tag.as_str()) {
-                    self.service.shut_down();
+                    self.stop_helpers();
                 }
                 self.service.wait_for_the_end();
                 self.notice = Some(match install::remove(&self.paths, &mut self.config, &tag) {

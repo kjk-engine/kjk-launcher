@@ -127,6 +127,7 @@ impl Ready {
         // The thread that reads the controllers ends before kjk starts, so
         // that kjk is the only program that uses them.
         self.stop_pad_poller();
+        self.create.pictures.stop_now();
         match launch::play(&self.paths, &mut self.config, &self.args) {
             Ok(started) if stay_alive => {
                 // Steam counts the time while the launcher runs: it

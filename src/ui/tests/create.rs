@@ -12,7 +12,7 @@ const ASK: &str = r#""op":"my_mods""#;
 
 /// A mod as kjk lists it: its ID, its name, who made it, its game and the
 /// profiles that have it.
-fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&str]) -> Value {
+pub(super) fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&str]) -> Value {
     json!({
         "id": id,
         "game": game,
@@ -31,7 +31,7 @@ fn mine(id: &str, name: &str, maker: &str, game: &str, used_by: &[&str]) -> Valu
 }
 
 /// A folder that kjk cannot read.
-fn broken() -> Value {
+pub(super) fn broken() -> Value {
     let error = "mod.toml: invalid mod.toml syntax: TOML parse error at line 1, column 8   | 1 | id = \"x   |        ^ invalid basic string, expected `\"` ";
     json!({
         "id": "broken-one",
@@ -71,7 +71,7 @@ impl Window {
     }
 
     /// As `create`, for a player with `mods` in My mods.
-    fn create_with(name: &str, mode: &str, mods: Vec<Value>) -> Window {
+    pub(super) fn create_with(name: &str, mode: &str, mods: Vec<Value>) -> Window {
         let mut window = Window::open(name, mode, |_| {});
         window.list_mods(mods);
         window.ready().open_tab(Tab::Create);
@@ -80,7 +80,7 @@ impl Window {
     }
 
     /// As `create_with`, once the cards are there.
-    fn cards(name: &str, mods: Vec<Value>) -> Window {
+    pub(super) fn cards(name: &str, mods: Vec<Value>) -> Window {
         let mut window = Window::create_with(name, "ok", mods);
         window.wait_until("the cards", |window| !window.asking());
         window.settle();
@@ -109,7 +109,7 @@ impl Window {
     }
 
     /// The folder of the mod `id` in My mods.
-    fn folder(&self, id: &str) -> PathBuf {
+    pub(super) fn folder(&self, id: &str) -> PathBuf {
         self.dir.join("kjk/studio/projects").join(id)
     }
 
@@ -155,7 +155,7 @@ impl Window {
     }
 
     /// What a screen reader says about the card `name` after its name.
-    fn about(&self, name: &str) -> String {
+    pub(super) fn about(&self, name: &str) -> String {
         let nodes = (self.harness).query_all(egui_kittest::kittest::by().recursive(true));
         nodes
             .map(|node| node.accesskit_node())
@@ -165,7 +165,7 @@ impl Window {
     }
 
     /// Where the control or the words `words` start and end on the screen.
-    fn rect_of(&self, words: &str) -> egui::Rect {
+    pub(super) fn rect_of(&self, words: &str) -> egui::Rect {
         let found = (self.harness)
             .query_all(egui_kittest::kittest::by().recursive(true))
             .find(|node| node.accesskit_node().label().as_deref() == Some(words));

@@ -188,6 +188,26 @@ fn reshade_beside(launcher_dir: &Path) -> Vec<(&'static str, PathBuf)> {
     ]
 }
 
+/// The command `kjk mod <what>` of `version` for the mod in `folder`. It
+/// prints one JSON object when it ends.
+pub fn mod_command(
+    version: &Installed,
+    what: &str,
+    folder: &Path,
+    more: &[&str],
+    env: &[(&'static str, PathBuf)],
+) -> Command {
+    let mut command = Command::new(version.binary());
+    command
+        .args(["mod", what])
+        .arg(folder)
+        .args(more)
+        .args(["--json", "--actor", "You"])
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .current_dir(&version.dir);
+    command
+}
+
 /// Starts kjk or its save editor with the variables in `env`.
 fn start(
     dir: &Path,
@@ -229,14 +249,20 @@ pub fn kjk_running(install_dir: &Path) -> bool {
 }
 
 /// Whether the game or the save editor of a version in `install_dir` is
-/// running. `kjk mod`, which uses no saves, does not count.
+/// running. A kjk that uses no saves does not count.
 pub fn game_or_editor_running(install_dir: &Path) -> bool {
-    runs(install_dir, |args| !is_mod_command(args))
+    runs(install_dir, |args| !uses_no_saves(args))
 }
 
-/// Whether `args`, a program's name and its arguments, start `kjk mod`.
-fn is_mod_command(args: &[OsString]) -> bool {
-    args.get(1).is_some_and(|first| first == "mod")
+/// Whether `args`, a program's name and its arguments, start a kjk that uses
+/// no saves. This is `kjk mod`, or the second kjk that it starts to draw the
+/// picture of a mod: `kjk --profile <file> draw-preview <folder>`.
+fn uses_no_saves(args: &[OsString]) -> bool {
+    match args.get(1..) {
+        Some([command, ..]) if command == "mod" => true,
+        Some([profile, _, command, ..]) => profile == "--profile" && command == "draw-preview",
+        _ => false,
+    }
 }
 
 /// Whether kjk or its save editor from `install_dir` runs with arguments
@@ -344,16 +370,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_kjk_mod_is_a_mod_command() {
-        let cases: [(&[&str], bool); 4] = [
+    fn kjk_mod_and_the_pictures_of_mods_use_no_saves() {
+        let cases: [(&[&str], bool); 6] = [
             (&["kjk", "mod", "serve"], true),
+            (&["kjk", "--profile", "p", "draw-preview", "saber"], true),
+            (&["kjk", "--profile", "p", "run-trial", "saber", "1"], false),
             (&["kjk"], false),
             (&["kjk", "--game", "mod"], false),
             (&[], false),
         ];
         for (args, expected) in cases {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            assert_eq!(is_mod_command(&args), expected, "{args:?}");
+            assert_eq!(uses_no_saves(&args), expected, "{args:?}");
         }
     }
 

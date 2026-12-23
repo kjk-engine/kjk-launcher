@@ -91,6 +91,9 @@ Create says which version it needs.
   Jedi Academy shows under All.
 - `Open folder` on a card opens the folder of that mod, and `Open folder` at the
   top opens the folder of all your mods.
+- A card shows a picture of the mod. While Create is open, kjk makes one by
+  itself for an item, a lightsaber, armour, a look or a texture. Other mods show
+  a drawing of what they change.
 - Right-click a card for more. `Show in Mods` selects the mod in the Mods tab.
   `Add to` adds a mod to the active profile of its game, and you can undo it.
 - When kjk cannot read a mod, its card says so. The reason is in the menu and

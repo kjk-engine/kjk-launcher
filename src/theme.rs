@@ -154,7 +154,7 @@ pub const ROW_BAR: f32 = 2.0;
 /// A card of a mod on the Create page: the least width, the height of its
 /// picture, the room around its text, and the height of the whole card.
 pub const CARD_MIN: f32 = 220.0;
-pub const CARD_PICTURE: f32 = 68.0;
+pub const CARD_PICTURE: f32 = 112.0;
 pub const CARD_PAD: egui::Vec2 = egui::vec2(SPACE_3, 10.0);
 pub const CARD: f32 = CARD_PICTURE + CARD_NAME + CARD_LINE + SPACE_2 + COMPACT + 2.0 * CARD_PAD.y;
 /// The height of a card's name and of the line below it.

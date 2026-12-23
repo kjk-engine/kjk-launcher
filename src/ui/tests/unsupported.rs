@@ -24,15 +24,7 @@ fn the_launcher_offers_a_newer_kjk_only_when_kjk_is_too_old() {
         assert!(window.shows("Show versions"), "{mode}");
         // No second install starts while a job runs. A version that is
         // installed already needs no install.
-        let (_sender, done) = mpsc::channel();
-        window.ready().job = Some(Job {
-            title: "Installing".into(),
-            progress: Arc::default(),
-            cancellable: false,
-            items: false,
-            stops_service: false,
-            done,
-        });
+        window.start_job();
         window.settle();
         assert!(!window.shows("Switch to"), "{mode}, during a job");
         let installed = serde_json::json!({ "tag": "v0.99.0" });

@@ -7,6 +7,7 @@ mod ai;
 mod ask;
 mod create;
 mod dialogs;
+mod drawings;
 mod frame;
 pub mod glyphs;
 mod inspector;
@@ -20,6 +21,7 @@ pub mod nav;
 mod offscreen;
 mod panes;
 mod paths;
+mod pictures;
 mod play;
 mod settings;
 mod setup_rows;
@@ -770,7 +772,7 @@ impl Ready {
     fn start_move(&mut self, ctx: &egui::Context, to: PathBuf) {
         self.clear_error();
         // A running program cannot move on Windows.
-        self.service.shut_down();
+        self.stop_helpers();
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let versions = self.installed.clone();
@@ -1028,7 +1030,7 @@ impl Ready {
     fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) -> Result<(), String> {
         // The service of the launcher keeps files of kjk's folder open. It
         // starts again by itself when the move does not start.
-        self.service.shut_down();
+        self.stop_helpers();
         if launch::kjk_running(&self.paths.versions) {
             return Err("kjk is still running. Close it, then press Move again.".into());
         }

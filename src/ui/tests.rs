@@ -185,6 +185,19 @@ impl Window {
         self.settle();
     }
 
+    /// Starts a job that never ends, such as an installation.
+    fn start_job(&mut self) {
+        let (_, done) = mpsc::channel();
+        self.ready().job = Some(Job {
+            title: "Installing".into(),
+            progress: Arc::default(),
+            cancellable: false,
+            items: false,
+            stops_service: false,
+            done,
+        });
+    }
+
     /// Lets the folder of the mod `name` exist, as it does for a player.
     fn add_folder(&mut self, name: &str) {
         let ready = self.ready();
@@ -296,6 +309,7 @@ mod leaving;
 mod library;
 mod list;
 mod override_card;
+mod pictures;
 mod settings_general;
 mod setup;
 mod unsupported;
