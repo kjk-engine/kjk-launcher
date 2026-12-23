@@ -250,6 +250,12 @@ impl Ready {
                 widgets::muted(ui, "kjk keeps the mods you add in this folder.");
             },
             |ui| {
+                if !gamescope {
+                    open = ui
+                        .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
+                        .inner
+                        .clicked();
+                }
                 if folders.is_some() {
                     let why = if running {
                         "kjk cannot move the library while the game runs."
@@ -259,12 +265,6 @@ impl Ready {
                     let shown = folder_buttons(ui, "Change", !changing && !running, typed);
                     shown.response.tip_disabled(why);
                     asked = shown.inner;
-                }
-                if !gamescope {
-                    open = ui
-                        .add_enabled_ui(there, |ui| widgets::compact_button(ui, "Open"))
-                        .inner
-                        .clicked();
                 }
             },
         );
@@ -572,10 +572,10 @@ impl Ready {
                     }
                 },
                 |ui| {
-                    asked = folder_buttons(ui, "Move", movable, typed).inner;
                     if !gamescope && widgets::compact_button(ui, "Open").clicked() {
                         launch::open_folder(&dir);
                     }
+                    asked = folder_buttons(ui, "Move", movable, typed).inner;
                 },
             );
             if let Some(ask) = asked {

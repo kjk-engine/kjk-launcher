@@ -57,10 +57,23 @@ impl Ready {
         let can_play = blocked.is_none() && self.job.is_none() && !running;
         let focus = self.focus_start && can_play && !self.nav.prefer_update;
         let issues = self.issues();
-        let (_, (play, issues)) = egui::Sides::new().shrink_left().show(
+        let mut health = false;
+        let (_, play) = widgets::sides(
             ui,
+            egui::Align::Center,
             |ui| self.version_menu(ui, ctx, &current.tag),
             |ui| {
+                if let Some(game) = blocked {
+                    ui.label(widgets::text(
+                        format!("Choose the {} folder to play.", game.name()),
+                        Text::Body,
+                        theme::INK_MUTED,
+                    ));
+                }
+                // A click on the pill of problems and warnings opens Mods.
+                if let Some((parts, about)) = issues {
+                    health = widgets::health_pill(ui, &parts).tip(about).clicked();
+                }
                 // Play closes or hides the launcher, which would stop a
                 // download or a move half way, so it waits for the job to end.
                 let label = if running { "Running" } else { "Play" };
@@ -71,21 +84,10 @@ impl Ready {
                 if focus {
                     play.request_focus();
                 }
-                // A click on the pill of problems and warnings opens Mods.
-                let issues = issues.is_some_and(|(parts, health)| {
-                    widgets::health_pill(ui, &parts).tip(health).clicked()
-                });
-                if let Some(game) = blocked {
-                    ui.label(widgets::text(
-                        format!("Choose the {} folder to play.", game.name()),
-                        Text::Body,
-                        theme::INK_MUTED,
-                    ));
-                }
-                (play.clicked(), issues)
+                play.clicked()
             },
         );
-        if issues {
+        if health {
             self.open_tab(Tab::Mods);
         }
         if play {
@@ -319,14 +321,14 @@ impl Ready {
                 }
             },
             |ui| {
-                asked = folder_buttons(ui, label, checking.is_none(), typed).inner;
-                ui.add_space(theme::SPACE_4);
                 if checking == Some(game) {
                     ui.label(widgets::text("Checking", Text::Label, theme::INK_MUTED));
                 } else {
                     let (dot, word) = kjk_report::status_word(status, optional);
                     widgets::status(ui, dot, word);
                 }
+                ui.add_space(theme::SPACE_4);
+                asked = folder_buttons(ui, label, checking.is_none(), typed).inner;
             },
         );
         if let Some(ask) = asked {

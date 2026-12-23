@@ -107,6 +107,10 @@ pub(super) struct Sheet {
     /// Whether the service went away before it answered. The sheet asks
     /// again about the current file once the service runs.
     ask_again: bool,
+    /// Whether the main button did not work the last time. It gets the focus
+    /// when it works, so the answer of kjk can come before or after the sheet
+    /// opens.
+    main_waits: bool,
 }
 
 /// What the player did in the sheet.
@@ -149,6 +153,7 @@ impl Sheet {
             restored: Vec::new(),
             problem: None,
             ask_again: false,
+            main_waits: true,
         }
     }
 
@@ -568,6 +573,9 @@ impl Ready {
         // An add from the Library must be answered before the sheet adds.
         let busy = !sheet.adding() && service.asking(Query::Add);
         let buttons = sheet.buttons(update.is_some());
+        let act = buttons.act.clone().filter(|_| !busy);
+        let waits = act.is_none();
+        let (came_to_work, moved) = (sheet.main_waits && !waits, self.nav.player_chose(ctx));
         let mut acts = Vec::new();
         let escape = dialogs::dialog_sized(ctx, "add sheet", &title, SHEET_WIDTH, |ui, first| {
             if sheet.items.len() > 1 {
@@ -630,17 +638,17 @@ impl Ready {
                 widgets::progress(ui, progress.map_or(0.0, fraction));
             }
             ui.add_space(theme::SPACE_6);
-            // The row of a dialog is as high as its buttons. A layout from
-            // the right alone takes all the height that is left.
+            // The row of a dialog is as high as its buttons. The buttons keep
+            // their ids, and so the focus, when the words above them change.
+            let id = egui::Id::unique("add sheet buttons");
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::at_end_as(ui, id, egui::Align::Center, |ui| {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                    let act = buttons.act.filter(|_| !busy);
-                    let main = ui.add_enabled_ui(act.is_some(), |ui| {
-                        dialogs::main_button(ui, &buttons.main, first && act.is_some())
+                    let cancel = ui.add_enabled_ui(!sheet.adding(), |ui| {
+                        widgets::ghost_button(ui, "Cancel", None)
                     });
-                    if main.inner.clicked() {
-                        acts.extend(act);
+                    if cancel.inner.clicked() {
+                        acts.push(Act::Cancel);
                     }
                     if let Some(words) = &buttons.skip {
                         let skip =
@@ -649,17 +657,21 @@ impl Ready {
                             acts.push(Act::Skip);
                         }
                     }
-                    let cancel = ui.add_enabled_ui(!sheet.adding(), |ui| {
-                        widgets::ghost_button(ui, "Cancel", None)
+                    let focus = came_to_work && (first || !moved);
+                    let main = ui.add_enabled_ui(!waits, |ui| {
+                        dialogs::main_button(ui, &buttons.main, focus)
                     });
-                    if cancel.inner.clicked() {
-                        acts.push(Act::Cancel);
+                    if main.inner.clicked() {
+                        acts.extend(act);
                     }
                 });
             });
         });
         if escape && !sheet.adding() {
             acts.push(Act::Cancel);
+        }
+        if let Some(sheet) = &mut self.mods.sheet {
+            sheet.main_waits = waits;
         }
         for act in acts {
             self.sheet_act(ctx, act);

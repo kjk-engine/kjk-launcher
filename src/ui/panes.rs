@@ -153,10 +153,6 @@ impl Ready {
         );
         let mut back = false;
         pane_header(ui, "Library", &meta, &mut back, |ui| {
-            let focus = std::mem::take(&mut self.mods.focus_search);
-            let words = &mut self.mods.library.search;
-            let (id, width) = (library_search_id(), theme::SEARCH_WIDTH);
-            widgets::search_field(ui, id, width, "Search library", words, focus);
             let chosen = widgets::segmented(
                 ui,
                 Some(self.mods.library.unused),
@@ -165,6 +161,10 @@ impl Ready {
             if let Some(unused) = chosen {
                 self.mods.library.unused = unused;
             }
+            let focus = std::mem::take(&mut self.mods.focus_search);
+            let words = &mut self.mods.library.search;
+            let (id, width) = (library_search_id(), theme::SEARCH_WIDTH);
+            widgets::search_field(ui, id, width, "Search library", words, focus);
         });
         if back {
             self.close_pane();
@@ -206,31 +206,34 @@ impl Ready {
                 for (words, width) in facts.iter().zip(&widths[1..]) {
                     cell(ui, words, Text::Label, theme::INK_FAINT, *width);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::at_end(ui, egui::Align::Center, |ui| {
                     ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                    if entry.used_by.is_empty()
-                        && widgets::text_button(ui, "Delete from disk").clicked()
-                    {
-                        delete = Some(entry.clone());
-                    }
                     let action = row_action(entry, layout);
                     let words = match &action {
                         RowAction::InProfile => {
                             let words = widgets::text("In profile", Text::Label, theme::INK_FAINT);
                             ui.label(words);
-                            return;
+                            None
                         }
-                        RowAction::Nothing => return,
-                        RowAction::Add => "Add mod".to_string(),
-                        RowAction::AddToOther(game) => format!("Add to {}", game_name(game)),
+                        RowAction::Nothing => None,
+                        RowAction::Add => Some("Add mod".to_string()),
+                        RowAction::AddToOther(game) => Some(format!("Add to {}", game_name(game))),
                     };
-                    // The pressed button keeps the focus while kjk adds the
-                    // mod.
-                    let works = idle || pressed.as_deref() == Some(&*entry.key());
-                    let button = ui.add_enabled_ui(works, |ui| widgets::compact_button(ui, &words));
-                    if button.inner.clicked() && idle {
-                        pressed = button.inner.has_focus().then(|| entry.key());
-                        picked = Some((entry.key(), action));
+                    if let Some(words) = words {
+                        // The pressed button keeps the focus while kjk adds
+                        // the mod.
+                        let works = idle || pressed.as_deref() == Some(&*entry.key());
+                        let button =
+                            ui.add_enabled_ui(works, |ui| widgets::compact_button(ui, &words));
+                        if button.inner.clicked() && idle {
+                            pressed = button.inner.has_focus().then(|| entry.key());
+                            picked = Some((entry.key(), action));
+                        }
+                    }
+                    if entry.used_by.is_empty()
+                        && widgets::text_button(ui, "Delete from disk").clicked()
+                    {
+                        delete = Some(entry.clone());
                     }
                 });
             });
@@ -421,7 +424,7 @@ fn pane_header(
         *back = back_button(ui);
         ui.label(widgets::text(title, Text::Heading, theme::INK));
         ui.label(widgets::text(meta, Text::Label, theme::INK_FAINT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+        widgets::at_end(ui, egui::Align::Center, right);
     });
 }
 

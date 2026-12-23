@@ -7,7 +7,7 @@ impl Ready {
     pub(super) fn versions_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(widgets::text("Versions", Text::Heading, theme::INK_BRIGHT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::at_end(ui, egui::Align::Center, |ui| {
                 let check = ui.add_enabled_ui(self.checking.is_none(), |ui| {
                     widgets::compact_button(ui, "Check for updates")
                 });
@@ -67,15 +67,15 @@ impl Ready {
             let idle = self.job.is_none();
             ui.push_id(("installed", &version.tag), |ui| {
                 let line = widgets::list_line(ui, &starts, line, |ui| {
-                    let uninstall =
-                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
-                    if uninstall.inner.clicked() {
-                        self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
-                    }
                     if selected {
                         widgets::state_word(ui, "Selected", theme::INK);
                     } else if widgets::compact_button(ui, "Select").clicked() {
                         self.choose(version.tag.clone());
+                    }
+                    let uninstall =
+                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
+                    if uninstall.inner.clicked() {
+                        self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
                     }
                 });
                 if version.adopted {
@@ -109,12 +109,10 @@ impl Ready {
             let skipped = self.config.skipped.as_deref() == Some(release.tag_name.as_str());
             ui.push_id(("available", &release.tag_name), |ui| {
                 widgets::list_line(ui, &starts, line, |ui| {
-                    let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
-                        widgets::compact_button(ui, "Install")
-                    });
-                    if install.inner.clicked() {
-                        let first = self.config.current.is_none();
-                        self.start_install(ctx, release.clone(), first);
+                    if skipped {
+                        widgets::state_word(ui, "Skipped", theme::INK_MUTED);
+                    } else if release.prerelease {
+                        widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
                     }
                     if !self.gamescope
                         && !release.html_url.is_empty()
@@ -122,10 +120,12 @@ impl Ready {
                     {
                         ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
                     }
-                    if skipped {
-                        widgets::state_word(ui, "Skipped", theme::INK_MUTED);
-                    } else if release.prerelease {
-                        widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
+                    let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
+                        widgets::compact_button(ui, "Install")
+                    });
+                    if install.inner.clicked() {
+                        let first = self.config.current.is_none();
+                        self.start_install(ctx, release.clone(), first);
                     }
                 });
             });
@@ -140,7 +140,7 @@ impl Ready {
     fn own_builds(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             widgets::section_label(ui, "Your builds");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::at_end(ui, egui::Align::Center, |ui| {
                 if widgets::compact_button(ui, "Add a build").clicked() {
                     self.add_build();
                 }
@@ -185,13 +185,13 @@ impl Ready {
                         }
                     },
                     |ui| {
-                        if widgets::compact_button(ui, "Remove").clicked() {
-                            removed = Some(build.tag.clone());
-                        }
                         if selected {
                             widgets::state_word(ui, "Selected", theme::INK);
                         } else if widgets::compact_button(ui, "Select").clicked() {
                             chosen = Some(build.tag.clone());
+                        }
+                        if widgets::compact_button(ui, "Remove").clicked() {
+                            removed = Some(build.tag.clone());
                         }
                     },
                 );

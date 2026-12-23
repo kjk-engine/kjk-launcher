@@ -19,7 +19,7 @@ impl Window {
     /// The controls of the page that work and that `wanted` picks, and where
     /// they are, in the order in which the launcher draws them. The words in
     /// a control and the tabs of the top bar are not among them.
-    fn placed(
+    pub(super) fn placed(
         &self,
         wanted: impl Fn(&egui_kittest::kittest::AccessKitNode<'_>) -> bool,
     ) -> Vec<(Named, egui::Rect)> {

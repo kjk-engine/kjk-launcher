@@ -123,6 +123,8 @@ pub fn register(ui: &egui::Ui, response: &egui::Response, role: Role, is_text_ed
         is_text_edit,
         has_menu: false,
     };
+    #[cfg(test)]
+    tests::note_column(ui, entry.id);
     ui.ctx().data_mut(|data| {
         let list = data.get_temp_mut_or_default::<Vec<Entry>>(next_ring_id());
         if let Some(existing) = list.iter_mut().find(|e| e.id == entry.id) {
@@ -222,6 +224,8 @@ pub fn begin_frame(ctx: &egui::Context) {
 /// empty when none of them works.
 pub fn finish_frame(ctx: &egui::Context) -> Vec<Entry> {
     let mut ring = drawn(ctx);
+    #[cfg(test)]
+    tests::note_backwards(ctx, &ring);
     match active_layer(ctx) {
         Some(top) => ring.retain(|entry| entry.layer_id == top),
         None => ctx.memory(|m| ring.retain(|entry| m.allows_interaction(entry.layer_id))),
@@ -245,6 +249,8 @@ pub struct FocusNav {
     opener: Option<egui::Id>,
     /// Whether a menu or a dialog was open on the last frame.
     covered: bool,
+    /// The control that got the focus last without a press of the player.
+    landed: Option<egui::Id>,
     /// Whether to request landing focus on the next frame (e.g. after a tab switch).
     pub want_landing: bool,
     /// When true, prefer `Role::UpdateOffer` over `Role::Landing` on initial focus
@@ -269,6 +275,13 @@ impl FocusNav {
     pub fn focused(&self, ctx: &egui::Context) -> Option<&Entry> {
         let focused = ctx.memory(|m| m.focused())?;
         self.prev.iter().find(|entry| entry.id == focused)
+    }
+
+    /// Whether the player went to the control that has the focus. This is
+    /// false when no control on screen has it, and when the launcher itself
+    /// gave it the focus for a controller.
+    pub fn player_chose(&self, ctx: &egui::Context) -> bool {
+        (self.focused(ctx)).is_some_and(|entry| Some(entry.id) != self.landed)
     }
 
     /// Whether the player types in the control that has the focus.
@@ -407,6 +420,7 @@ impl FocusNav {
                     self.return_focus = None;
                 }
                 self.want_landing = false;
+                self.landed = target;
                 if let Some(id) = target {
                     ctx.memory_mut(|m| m.request_focus(id));
                     self.preferred_x = None;
@@ -533,8 +547,55 @@ pub fn apply_scroll(ui: &egui::Ui, delta_y: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// The part of the window that shows the control `id`, such as the panel
+    /// at the right of Mods.
+    fn column_of(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+        let of = id.with("column");
+        ctx.data(|data| data.get_temp(of))
+            .unwrap_or(egui::Rect::EVERYTHING)
+    }
+
+    pub fn note_column(ui: &egui::Ui, id: egui::Id) {
+        let shown = ui.clip_rect();
+        (ui.ctx()).data_mut(|data| data.insert_temp(id.with("column"), shown));
+    }
+
+    fn backwards_id() -> egui::Id {
+        egui::Id::unique("a row that the Tab key reads backwards")
+    }
+
+    /// Remembers a row in which the Tab key goes from the right to the left.
+    /// The key goes through the controls in the order in which the launcher
+    /// draws them, and `drawn` has them in that order. The panel beside the
+    /// mods has rows of its own.
+    pub fn note_backwards(ctx: &egui::Context, drawn: &[Entry]) {
+        if ctx.will_discard() {
+            return;
+        }
+        for (at, late) in drawn.iter().enumerate() {
+            let early = drawn[..at].iter().find(|early| {
+                early.layer_id == late.layer_id
+                    && early.beside(late)
+                    && early.rect.left() >= late.rect.right()
+                    && column_of(ctx, early.id).intersects(late.rect)
+            });
+            if let Some(early) = early {
+                let row = format!("from {} back to {}", early.rect, late.rect);
+                ctx.data_mut(|data| data.insert_temp(backwards_id(), row));
+            }
+        }
+    }
+
+    /// Fails when the Tab key went from the right to the left in a row of any
+    /// frame so far. Each test that draws the launcher checks this.
+    #[track_caller]
+    pub fn reads_from_the_left(ctx: &egui::Context) {
+        let row = ctx.data(|data| data.get_temp::<String>(backwards_id()));
+        assert_eq!(row, None, "the Tab key goes to the left");
+    }
 
     fn entry(name: &str, x: f32, y: f32, w: f32, h: f32, role: Role) -> Entry {
         Entry {

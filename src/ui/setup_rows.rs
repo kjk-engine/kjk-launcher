@@ -253,11 +253,14 @@ impl Ready {
         events: &mut Vec<RowEvent>,
     ) -> f32 {
         let room = egui::Rect::from_x_y_ranges(at.words..=at.end, rect.y_range());
-        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
         let idle = self.folder_check.is_none();
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(layout), |ui| {
-            folder_buttons(ui, "Choose folder", idle, self.types_paths())
+            widgets::at_end(ui, egui::Align::Center, |ui| {
+                folder_buttons(ui, "Choose folder", idle, self.types_paths())
+            })
         });
+        let shown = shown.inner;
         if let Some(ask) = shown.inner.inner {
             events.push(RowEvent::AcademyFolder(ask));
         }

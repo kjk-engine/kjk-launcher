@@ -645,9 +645,7 @@ impl Ready {
                 }
             }
             self.filter_menu(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.search_field(ui);
-            });
+            widgets::at_end(ui, egui::Align::Center, |ui| self.search_field(ui));
         });
     }
 

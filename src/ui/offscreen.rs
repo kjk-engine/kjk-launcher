@@ -307,6 +307,7 @@ fn play(harness: &mut Harness<'_, App>, line: &str, pictures: &std::path::Path) 
         _ => panic!("{step} is not a step"),
     }
     run_for(harness, SETTLE);
+    nav::tests::reads_from_the_left(&harness.ctx);
 }
 
 #[test]

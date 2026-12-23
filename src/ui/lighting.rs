@@ -179,13 +179,6 @@ impl Ready {
                 }
             },
             |ui| {
-                if matches!(state, State::Installed { .. } | State::Broken(_)) {
-                    remove = ui
-                        .add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Remove"))
-                        .inner
-                        .clicked();
-                    ui.add_space(theme::SPACE_4);
-                }
                 let (dot, word) = match state {
                     State::Installed { .. } if newer => (Status::Warn, "Update available"),
                     State::Installed { .. } => (Status::Ok, "Installed"),
@@ -193,6 +186,13 @@ impl Ready {
                     State::Missing => (Status::Warn, "Not installed"),
                 };
                 widgets::status(ui, dot, word);
+                if matches!(state, State::Installed { .. } | State::Broken(_)) {
+                    ui.add_space(theme::SPACE_4);
+                    remove = ui
+                        .add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Remove"))
+                        .inner
+                        .clicked();
+                }
             },
         );
         if toggle {

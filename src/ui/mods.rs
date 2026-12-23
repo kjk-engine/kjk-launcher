@@ -179,13 +179,11 @@ impl Ready {
             }
             // These buttons keep their ids when the words before them come
             // or go. Otherwise an open menu closes and a click is lost.
-            let buttons = egui::UiBuilder::new()
-                .scope_id(ui.scope_id().with("header buttons"))
-                .layout(egui::Layout::right_to_left(egui::Align::Center));
-            ui.scope_builder(buttons, |ui| {
-                self.add_menu(ui);
-                play = self.play_game_button(ui, game);
+            let buttons = ui.scope_id().with("header buttons");
+            widgets::at_end_as(ui, buttons, egui::Align::Center, |ui| {
                 self.activity_button(ui);
+                play = self.play_game_button(ui, game);
+                self.add_menu(ui);
             });
         });
         if play {
@@ -725,12 +723,12 @@ impl Ready {
                 widgets::line(ui, |ui| {
                     widgets::dot(ui, theme::AI);
                     ui.label(widgets::text(&sentence, Text::Label, theme::INK_BRIGHT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::at_end(ui, egui::Align::Center, |ui| {
+                        review = widgets::compact_button(ui, "Review changes").clicked();
                         take_back = ui
                             .add_enabled_ui(can_undo, |ui| widgets::compact_button(ui, &undo))
                             .inner
                             .clicked();
-                        review = widgets::compact_button(ui, "Review changes").clicked();
                     });
                 });
             });

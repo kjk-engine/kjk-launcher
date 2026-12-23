@@ -325,7 +325,7 @@ impl Ready {
                 self.create.filter = filter;
             }
             if !self.gamescope {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::at_end(ui, egui::Align::Center, |ui| {
                     let button = widgets::compact_button(ui, "Open folder");
                     widgets::describe(ui, &button, "My mods");
                     open = button.clicked();

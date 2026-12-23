@@ -85,6 +85,9 @@ pub fn menu<'a, R>(
     })
 }
 
+/// The button that clears a search field.
+const CLEAR: &str = "×";
+
 /// A search field, `width` wide and `COMPACT` high, with a clear button
 /// while it has words. It takes the keyboard when `focus` is true.
 pub fn search_field(
@@ -104,16 +107,12 @@ pub fn search_field(
         egui::StrokeKind::Inside,
     );
     let mut inner = rect.shrink2(egui::vec2(theme::SPACE_2, 0.0));
-    if !words.is_empty() {
-        let sign = egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::right_to_left(egui::Align::Center));
-        let clear = text_button(&mut ui.new_child(sign), "×");
-        inner.max.x = clear.rect.left() - theme::SPACE_1;
-        if clear.clicked() {
-            words.clear();
-        }
-    }
+    let sign = (!words.is_empty()).then(|| {
+        let mut sign = inner;
+        sign.min.x = sign.max.x - self::width(ui, CLEAR, Text::Label);
+        inner.max.x = sign.min.x - theme::SPACE_1;
+        sign
+    });
     // The field puts its words at its top, so it starts where the middle of
     // the small letters is in the middle of the box.
     inner.min.y = rect.center().y - x_middle(ui, Text::Label);
@@ -132,6 +131,12 @@ pub fn search_field(
     crate::ui::nav::register(ui, &response, crate::ui::nav::Role::Normal, true);
     if focus {
         response.request_focus();
+    }
+    let Some(sign) = sign else { return };
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let sign = egui::UiBuilder::new().max_rect(sign).layout(layout);
+    if text_button(&mut ui.new_child(sign), CLEAR).clicked() {
+        words.clear();
     }
 }
 
@@ -327,6 +332,86 @@ pub fn line<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(size, layout, add).inner
 }
 
+/// Adds controls at the right end of a line. `add` adds them from the left
+/// to the right, because the Tab key goes through controls in the order in
+/// which the launcher draws them. A layout from the right would turn that
+/// order around.
+pub fn at_end<R>(
+    ui: &mut egui::Ui,
+    align: egui::Align,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let id = ui.auto_id_with("line end");
+    at_end_as(ui, id, align, add)
+}
+
+/// `at_end` for controls that keep their ids when the line changes before
+/// them. `id` names them.
+///
+/// The launcher knows how wide the controls are only after it drew them. It
+/// keeps their width for the next frame, and draws a frame again before it
+/// shows when their width changed.
+pub fn at_end_as<R>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    align: egui::Align,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let mut place = ui.available_rect_before_wrap();
+    let (known, end) = (end_width(ui, id), place.right());
+    // Words at the end stay on one line, so the room has some points more.
+    let room = place.width().max(known) + theme::SPACE_1;
+    place = place.with_min_x(end - known).with_max_x(end - known + room);
+    let builder = egui::UiBuilder::new()
+        .scope_id(id)
+        .max_rect(place)
+        .layout(egui::Layout::left_to_right(align));
+    let mut inside = ui.new_child(builder);
+    let inner = add(&mut inside);
+    let mut drawn = inside.min_rect();
+    if (drawn.width() - known).abs() > 0.1 {
+        ui.data_mut(|data| data.insert_temp(id, drawn.width()));
+        if !ui.is_sizing_pass() {
+            ui.ctx()
+                .request_discard("the controls at the end of a line");
+        }
+        // The page must not grow while the controls are out of their place.
+        drawn = drawn.with_max_x(end).with_min_x(drawn.left().min(end));
+    }
+    ui.advance_cursor_after_rect(drawn);
+    let mut response = inside.response();
+    response.rect = drawn;
+    egui::InnerResponse::new(inner, response)
+}
+
+/// How wide the controls `id` at the end of a line were.
+fn end_width(ui: &egui::Ui, id: egui::Id) -> f32 {
+    ui.data(|data| data.get_temp(id)).unwrap_or(0.0)
+}
+
+/// A line with `left` at its left end, in the room that the controls of
+/// `right` leave at the right end. Both add their controls from the left to
+/// the right.
+pub fn sides<L, R>(
+    ui: &mut egui::Ui,
+    align: egui::Align,
+    left: impl FnOnce(&mut egui::Ui) -> L,
+    right: impl FnOnce(&mut egui::Ui) -> R,
+) -> (L, R) {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(align);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        let id = ui.auto_id_with("line end");
+        let taken = end_width(ui, id) + ui.spacing().item_spacing.x;
+        let mut room = ui.available_rect_before_wrap();
+        room.max.x = (room.max.x - taken).max(room.min.x);
+        let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
+        let left = ui.scope_builder(builder, left).inner;
+        (left, at_end_as(ui, id, align, right).inner)
+    })
+    .inner
+}
+
 /// How far below the top of a line of text in `style` the middle of its
 /// lower-case letters is. Text whose top is put this far above a line has
 /// its x-height centred on that line.
@@ -454,7 +539,7 @@ pub fn columns(ui: &egui::Ui, rows: &[Vec<Cell>]) -> Vec<f32> {
 }
 
 /// One line of a list, `LIST_ROW` high: `cells` at the column `starts`,
-/// centred on the line, and `right` adding its controls from the right end.
+/// centred on the line, and the controls of `right` at the right end.
 /// A cell too wide for the room before the next column, or before the
 /// controls, is cut with "…", and the line shows it whole under the pointer.
 pub fn list_line(
@@ -467,11 +552,12 @@ pub fn list_line(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, theme::LIST_ROW), egui::Sense::hover());
     let middle = rect.center().y;
-    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
     let controls = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), right)
-        .response
-        .rect;
+        .scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+            at_end(ui, egui::Align::Center, right).response.rect
+        })
+        .inner;
     let end = controls.left() - theme::SPACE_6;
     let mut cut = Vec::new();
     for (i, (cell, start)) in cells.iter().zip(starts).enumerate() {
@@ -717,29 +803,16 @@ pub fn wrap_at_separators(words: &str, fits: impl Fn(&str) -> bool) -> Vec<Strin
     lines
 }
 
-/// An 8px dot in the status color, then the word in the label style. In a
-/// right-to-left layout the two are added in reverse, so the dot still
-/// comes first.
+/// An 8px dot in the status color, then the word in the label style.
 pub fn status(ui: &mut egui::Ui, status: Status, word: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-        let dot = |ui: &mut egui::Ui| {
-            let size = egui::vec2(theme::DOT, theme::DOT);
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter()
-                .circle_filled(rect.center(), theme::DOT / 2.0, status.color());
-        };
-        let words = |ui: &mut egui::Ui| {
-            ui.label(text(word, Text::Label, theme::INK));
-        };
-        if ui.layout().prefer_right_to_left() {
-            words(ui);
-            dot(ui);
-        } else {
-            dot(ui);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            words(ui);
-        }
+        let size = egui::vec2(theme::DOT, theme::DOT);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), theme::DOT / 2.0, status.color());
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.label(text(word, Text::Label, theme::INK));
     });
 }
 
@@ -755,19 +828,16 @@ pub struct NoticeClick {
 /// style, wrapped over as many lines as they need, and "Dismiss" at the
 /// right end. An `action`, such as "Undo", stands before Dismiss.
 pub fn notice(ui: &mut egui::Ui, status: Status, words: &str, action: Option<&str>) -> NoticeClick {
-    let mut click = NoticeClick::default();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        click.dismissed = text_button(ui, "Dismiss").clicked();
-        if let Some(action) = action {
-            click.action = text_button(ui, action).clicked();
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            dot(ui, status.color());
-            ui.add(egui::Label::new(text(words, Text::Label, theme::INK)).wrap());
-        });
-    });
-    click
+    let words = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+        dot(ui, status.color());
+        ui.add(egui::Label::new(text(words, Text::Label, theme::INK)).wrap());
+    };
+    let buttons = |ui: &mut egui::Ui| NoticeClick {
+        action: action.is_some_and(|action| text_button(ui, action).clicked()),
+        dismissed: text_button(ui, "Dismiss").clicked(),
+    };
+    sides(ui, egui::Align::Min, words, buttons).1
 }
 
 /// A 1px `LINE` across the width.
@@ -920,13 +990,7 @@ pub fn segmented<T: Copy + PartialEq>(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.horizontal(|ui| {
-                // A line that fills from the right end adds the last option
-                // first, so that the first one stays at the left.
-                let mut order: Vec<&(T, &str)> = options.iter().collect();
-                if ui.layout().prefer_right_to_left() {
-                    order.reverse();
-                }
-                for (value, words) in order {
+                for (value, words) in options {
                     let on = chosen == Some(*value);
                     let (fill, color) = if on {
                         (theme::LINE, theme::INK_BRIGHT)
@@ -1126,9 +1190,9 @@ pub fn muted(ui: &mut egui::Ui, words: impl Into<String>) {
     ui.label(text(words, Text::Body, theme::INK_MUTED));
 }
 
-/// A row of a list: `left` stacks its lines on the left, and `right` adds
-/// its controls from the right end, the first one rightmost. The left
-/// lines wrap before the room kept for the controls.
+/// A row of a list: `left` stacks its lines on the left, and the controls of
+/// `right` are at the right end. The left lines wrap before the room kept for
+/// the controls.
 pub fn row(ui: &mut egui::Ui, left: impl FnOnce(&mut egui::Ui), right: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(theme::SPACE_3);
     ui.horizontal(|ui| {
@@ -1137,7 +1201,7 @@ pub fn row(ui: &mut egui::Ui, left: impl FnOnce(&mut egui::Ui), right: impl FnOn
             ui.set_max_width(width);
             left(ui);
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+        at_end(ui, egui::Align::Center, right);
     });
     ui.add_space(theme::SPACE_3);
 }
@@ -1319,7 +1383,47 @@ pub fn paint_handle(painter: &egui::Painter, rect: egui::Rect, color: egui::Colo
 
 #[cfg(test)]
 mod tests {
-    use super::wrap_at_separators;
+    use super::*;
+
+    /// A line with words at its left end and two controls at its right end.
+    fn line_end(ctx: &egui::Context, second: &str) -> [egui::Rect; 3] {
+        let mut found = [egui::Rect::NOTHING; 3];
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 100.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut shown = ctx.run_ui(input, |ui| {
+            let mut draw = |ui: &mut egui::Ui| {
+                let (words, [one, two]) = sides(
+                    ui,
+                    egui::Align::Center,
+                    |ui| ui.add(egui::Label::new("many words ".repeat(20)).truncate()),
+                    |ui| ["One", second].map(|words| compact_button(ui, words)),
+                );
+                found = [words.rect, one.rect, two.rect];
+            };
+            draw(ui);
+        });
+        shown.textures_delta.clear();
+        found
+    }
+
+    #[test]
+    fn the_controls_at_the_end_of_a_line_are_in_their_place_on_the_first_frame() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        // The second frame has a longer button, and shows it in its place.
+        for second in ["Two", "A longer second button", "Two"] {
+            let [words, one, two] = line_end(&ctx, second);
+            assert!((two.right() - 400.0).abs() < 1.0, "{second}: {two}");
+            assert!(one.right() < two.left(), "{second}: {one} {two}");
+            assert!(words.right() < one.left(), "{second}: {words} {one}");
+            assert!(words.width() > 100.0, "{second}: {words}");
+        }
+    }
 
     #[test]
     fn paths_wrap_only_at_separators_and_spaces() {

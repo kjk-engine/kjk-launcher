@@ -299,10 +299,10 @@ pub(super) fn folder_buttons(
     types: bool,
 ) -> egui::InnerResponse<Option<Ask>> {
     ui.add_enabled_ui(enabled, |ui| {
-        let main = widgets::compact_button(ui, label);
         let typed = !types
             && cfg!(target_os = "linux")
             && widgets::text_button(ui, "Type a path").clicked();
+        let main = widgets::compact_button(ui, label);
         let ask = if main.clicked() {
             Some(Ask::Choose)
         } else {

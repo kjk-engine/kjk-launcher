@@ -236,10 +236,12 @@ impl Window {
     }
 
     /// Lets the launcher draw what a click or a key changed.
+    #[track_caller]
     fn settle(&mut self) {
         for _ in 0..4 {
             self.harness.step();
         }
+        nav::tests::reads_from_the_left(&self.harness.ctx);
     }
 
     /// Drags from the control `from` to `to` in steps, as a hand does.
@@ -348,6 +350,7 @@ mod override_card;
 mod pictures;
 mod settings_general;
 mod setup;
+mod tab_key;
 mod turned_text;
 mod unsupported;
 mod waiting;

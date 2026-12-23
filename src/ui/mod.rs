@@ -1436,16 +1436,16 @@ impl Ready {
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     self.status_line(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::at_end(ui, egui::Align::Center, |ui| {
+                        self.launcher_line(ui, ctx);
                         if self.couch {
+                            ui.add_space(theme::SPACE_3);
                             let exit = widgets::compact_button(ui, "Exit");
                             nav::register(ui, &exit, nav::Role::Exit, false);
                             if exit.clicked() {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
-                            ui.add_space(theme::SPACE_3);
                         }
-                        self.launcher_line(ui, ctx);
                     });
                 });
             });
@@ -1719,13 +1719,13 @@ impl Ready {
     fn launcher_line(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let version = env!("CARGO_PKG_VERSION");
         if let Some((sentence, link)) = &self.self_update_failed {
+            widgets::status(ui, Status::Error, sentence);
             if !self.gamescope
                 && !link.is_empty()
                 && widgets::text_button(ui, "Release page").clicked()
             {
                 ctx.open_url(egui::OpenUrl::new_tab(link));
             }
-            widgets::status(ui, Status::Error, sentence);
             return;
         }
         let offer = crate::selfupdate::offer(
@@ -1744,18 +1744,18 @@ impl Ready {
             ));
             return;
         };
-        let update = ui.add_enabled_ui(self.job.is_none(), |ui| {
-            widgets::compact_button(ui, "Update launcher")
-        });
-        if update.inner.clicked() {
-            self.start_self_update(ctx, offer.clone());
-        }
         let tag = offer.tag_name.trim_start_matches('v');
         ui.label(widgets::text(
             format!("Launcher {tag} is available."),
             Text::Label,
             theme::INK,
         ));
+        let update = ui.add_enabled_ui(self.job.is_none(), |ui| {
+            widgets::compact_button(ui, "Update launcher")
+        });
+        if update.inner.clicked() {
+            self.start_self_update(ctx, offer.clone());
+        }
     }
 
     /// Downloads the new launcher, swaps it in and starts it with the same
