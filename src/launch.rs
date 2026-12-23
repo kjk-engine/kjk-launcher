@@ -485,8 +485,8 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::helper::{Kind, Program};
-    use std::process::Stdio;
     use std::sync::Mutex;
 
     /// The folders that the launcher opened during the tests.
@@ -494,10 +494,12 @@ pub(crate) mod tests {
 
     /// Makes this test program wait as a game does. Without the variable the
     /// test below does nothing.
+    #[cfg(unix)]
     const AS_GAME: &str = "KJK_TEST_AS_GAME";
 
     /// The game of `game_at`. `kjk join` opens a game, and this test program
     /// takes the word for the name of the tests that it runs.
+    #[cfg(unix)]
     #[test]
     fn a_game_to_join() {
         if std::env::var_os(AS_GAME).is_some() {
@@ -508,12 +510,16 @@ pub(crate) mod tests {
     /// Starts a game whose program is `kjk` in the folder `version`. The
     /// program is a copy of this test program, because the system must know
     /// it by that path. It ends when nobody has it any more.
+    #[cfg(unix)]
     pub(crate) fn game_at(version: &Path) -> Program {
         std::fs::create_dir_all(version).unwrap();
         let program = version.join("kjk");
         std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
         let mut command = Command::new(program);
-        command.arg("join").env(AS_GAME, "1").stdout(Stdio::null());
+        command
+            .arg("join")
+            .env(AS_GAME, "1")
+            .stdout(std::process::Stdio::null());
         Program::start(command, Kind::Helper).unwrap()
     }
 

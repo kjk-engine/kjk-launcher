@@ -56,7 +56,7 @@ impl Watch {
 
     /// Lets the launcher know of no game until it looks again, which it does
     /// when its window gets the focus.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn sees_nothing(&mut self) {
         *self = Watch {
             looked: Some(Instant::now()),
@@ -66,7 +66,7 @@ impl Watch {
     }
 
     /// Whether the first look ended.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn looked(&self) -> bool {
         self.looked.is_some() && self.look.is_none()
     }

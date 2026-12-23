@@ -78,7 +78,7 @@ enum RowEvent {
     Act(Act),
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl CreateView {
     /// The mods in the service's last answer.
     pub(super) fn mods(&self) -> Option<Arc<Vec<MyMod>>> {

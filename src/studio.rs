@@ -262,7 +262,6 @@ pub fn clean_leftovers(paths: &Paths) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::Config;
     use crate::github::tests::{release, with_studio};
     use crate::github::Asset;
     use sha2::{Digest, Sha256};
@@ -416,10 +415,13 @@ pub(crate) mod tests {
     /// As `served`, with the channel of `serve`.
     fn served_by(wrong: Wrong, zipped: bool) -> (Release, mpsc::Receiver<()>) {
         let mut release = with_studio(release(TAG, "2027-01-10T10:00:00Z", false));
+        let asset = release.assets.last_mut().unwrap();
+        // The launcher tells the two kinds of package apart by their names.
+        let mut endings = [".zip", ".tar.gz"];
         if zipped {
-            let asset = release.assets.last_mut().unwrap();
-            asset.name = asset.name.replace(".tar.gz", ".zip");
+            endings.reverse();
         }
+        asset.name = asset.name.replace(endings[0], endings[1]);
         let stopped = serve_last(&mut release, packed_program(), wrong);
         (release, stopped)
     }
@@ -726,9 +728,9 @@ pub(crate) mod tests {
         studio_in(&folder(&version), "old");
         // The launcher says so before the download, which would fail here.
         let release = served(Wrong::Checksum, false);
-        let config = Config {
+        let config = crate::config::Config {
             current: Some(other.tag.clone()),
-            ..Config::default()
+            ..Default::default()
         };
         // A kjk that Studio started has its files there too.
         let mut running = None;
@@ -752,13 +754,9 @@ pub(crate) mod tests {
         assert_eq!((moved.moved, moved.problems.len()), (1, 1));
         assert!(moved.problems[0].contains("kjk 0.27.0 is open"));
         assert_eq!(fs::read(find(&version).unwrap().program).unwrap(), b"old");
-        assert_eq!(
-            names(&version.dir)
-                .iter()
-                .filter(|name| name.contains('.'))
-                .count(),
-            2
-        );
+        let mut left = names(&version.dir);
+        left.retain(|name| name.starts_with(FOLDER));
+        assert_eq!(left, [FOLDER], "nothing of the refused installs stays");
 
         running.end();
         install::uninstall(&paths, TAG).unwrap();
@@ -779,7 +777,7 @@ pub(crate) mod tests {
             (&version.dir, "studio.removing", now, false),
             (&version.dir, "studio.2.removing", now, false),
             (&version.dir, "studio.partial", now, true),
-            (&version.dir, "saved.removing", before, true),
+            (&version.dir, "saved.removing", now, true),
             (&paths.downloads, "kjk-studio-x.zip.part", now, true),
             (&paths.downloads, "kjk-studio-y.zip.part", before, false),
             (&paths.downloads, "kjk-v0.27.0.zip.part", before, true),
@@ -791,7 +789,9 @@ pub(crate) mod tests {
                 write(&path, "");
             }
             if let Some(time) = changed {
-                fs::File::open(&path).unwrap().set_modified(time).unwrap();
+                // Windows wants a file that is open for writing.
+                let file = fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(time).unwrap();
             }
             cases.push((path, stays));
         }

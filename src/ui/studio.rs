@@ -137,7 +137,7 @@ impl Ready {
     }
 
     /// Whether no kjk Studio starts now.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn studio_is_quiet(&self) -> bool {
         self.studio.opening.is_none()
     }

@@ -98,6 +98,8 @@ fn the_tab_key_reads_the_rows_of_the_older_pages_from_the_left() {
         });
         // The first control again, because Tab can start inside a row.
         let mut reached = by_tab(&mut window);
+        // Only Linux has this button, beside each button for a folder.
+        reached.retain(|name| name != "Type a path");
         reached.push(reached[0].clone());
         for row in rows {
             let found = reached.windows(row.len()).any(|part| part == *row);

@@ -116,6 +116,10 @@ fn a_click_on_play_counts_when_the_words_beside_it_change() {
         window.harness.event(event);
         window.harness.step();
     };
+    // Each frame of a test takes a quarter of a second, and the number of frames
+    // differs. The click counts however long it takes.
+    (window.harness.ctx)
+        .options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
     window.harness.event(egui::Event::PointerMoved(play));
     button(&mut window, true);
     window.ready().service.shut_down();
