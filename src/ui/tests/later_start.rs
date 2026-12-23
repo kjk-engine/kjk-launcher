@@ -373,6 +373,8 @@ fn the_launcher_that_gets_the_focus_is_the_one_that_later_starts_find() {
 fn the_file_in_the_folder_of_kjk_names_the_launcher_and_the_selected_studio() {
     let mut window = started("later-note", Start::default(), K1);
     window.wait_for("Game setup");
+    // The file does not need a launcher that later starts can find.
+    assert!(window.ready().running.is_none());
     let file = window.dir.join("kjk/launcher.json");
     let launcher = std::env::current_exe().unwrap();
     let says = |words: serde_json::Value| {
@@ -382,8 +384,6 @@ fn the_file_in_the_folder_of_kjk_names_the_launcher_and_the_selected_studio() {
             serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|said| said == words)
         }
     };
-    assert!(!file.exists());
-    window.listens();
     let alone = says(serde_json::json!({ "path": launcher }));
     window.wait_until("the launcher", alone);
     let studio = stand_in(&window.dir, "exit 0");

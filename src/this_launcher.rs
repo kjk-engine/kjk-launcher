@@ -9,6 +9,7 @@
 //!   Translocation). The app's own folder is the path that works later.
 
 use crate::config::write_atomic;
+use crate::folders::{comparable, same_on_disk};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,8 @@ pub fn path() -> Option<PathBuf> {
 /// this file. It stays as it is when it says so already.
 ///
 /// The launcher's own settings `settings` have the same name. They are in the
-/// folder `kjk` itself when `KJK_LAUNCHER_HOME` names that folder, and then
-/// nothing is written.
+/// folder `kjk` itself when `KJK_LAUNCHER_HOME` names that folder, also with
+/// `..` or a link in the name. Nothing is written then.
 pub fn note(kjk: &Path, settings: &Path, studio: Option<&Path>) -> Result<(), String> {
     match path() {
         Some(launcher) => note_as(&launcher, kjk, settings, studio),
@@ -52,7 +53,8 @@ fn note_as(
     studio: Option<&Path>,
 ) -> Result<(), String> {
     let file = kjk.join(FILE);
-    if file == settings {
+    let same_name = settings.file_name() == file.file_name();
+    if same_name && settings.parent().is_some_and(|folder| same(folder, kjk)) {
         return Ok(());
     }
     let known: Option<Map<String, Value>> =
@@ -69,6 +71,12 @@ fn note_as(
     fs::create_dir_all(kjk).map_err(|e| format!("{}: {e}", kjk.display()))?;
     let text = serde_json::to_vec_pretty(&words).map_err(|e| e.to_string())?;
     write_atomic(&file, &text)
+}
+
+/// Whether `a` and `b` are one folder. A folder that does not exist yet has
+/// only its name.
+fn same(a: &Path, b: &Path) -> bool {
+    comparable(a) == comparable(b) || same_on_disk(a, &[b.to_path_buf()]).is_some()
 }
 
 /// The file of the AppImage that runs as `exe`. Its start program names the
@@ -200,11 +208,35 @@ mod tests {
         fs::write(&file, r#"{"path":"/old","more":1}"#).unwrap();
         note_as(one, &kjk, &settings, None).unwrap();
         assert_eq!(said(), json!({ "path": one, "more": 1 }));
-        // A damaged file is written again, and settings are left alone.
+        // A damaged file is written again.
         fs::write(&file, "{").unwrap();
-        note_as(one, &kjk, &file, None).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
         note_as(one, &kjk, &settings, None).unwrap();
         assert_eq!(said(), json!({ "path": one }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_of_the_launcher_stay_whatever_name_their_folder_has() {
+        let dir = std::env::temp_dir().join(format!("kjk-note-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (kjk, link) = (dir.join("kjk"), dir.join("link"));
+        fs::create_dir_all(&kjk).unwrap();
+        std::os::unix::fs::symlink(&kjk, &link).unwrap();
+        let file = kjk.join(FILE);
+        for folder in [kjk.clone(), dir.join("other/../kjk"), link] {
+            // The launcher writes its settings only after a change of them, so
+            // the file does not always exist.
+            for settings in [None, Some("{")] {
+                let _ = fs::remove_file(&file);
+                if let Some(text) = settings {
+                    fs::write(&file, text).unwrap();
+                }
+                let launcher = Path::new("/a/kjk-launcher");
+                note_as(launcher, &kjk, &folder.join(FILE), None).unwrap();
+                let left = fs::read_to_string(&file).ok();
+                assert_eq!(left.as_deref(), settings, "{folder:?}");
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

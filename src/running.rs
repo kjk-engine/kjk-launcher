@@ -4,42 +4,49 @@
 //!
 //! The launcher that runs says yes only once its window took the request. A
 //! launcher that hangs, that closes, or that another user runs never does. The
-//! second start then opens a window of its own, after less than 2 seconds.
+//! second start then opens a window of its own, after 5 seconds at most.
+//!
+//! The port of a launcher that crashed can belong to another program later.
+//! The file has two secrets for this reason. The second start sends the one,
+//! and the launcher answers with the other one.
 
 use crate::args::Start;
-use crate::log;
+use crate::{lock, log};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How the second start reaches the launcher that runs.
 const FILE: &str = "running.json";
-/// The file that a start locks while it looks for a launcher that runs, so
-/// that two starts at the same moment open one window.
+/// The file that a launcher locks while it looks for another one, and while it
+/// changes `running.json`. Two starts at the same moment open one window.
 const LOCK: &str = "running.lock";
 
-/// How long a second start waits for another start, for the connection and for
-/// the answer. Together they stay under 2 seconds.
+/// How long a second start waits, from its first look to the answer. The
+/// launcher that runs can still open its window.
+const WAITS: Duration = Duration::from_secs(5);
+/// The launcher that runs stops waiting this much earlier. Its answer still
+/// comes in time then, so a request that it refused is done only once.
+const EARLIER: Duration = Duration::from_millis(400);
+/// How long a launcher that asks nobody waits for the lock.
 const LOCKED: Duration = Duration::from_millis(400);
-const CONNECTS: Duration = Duration::from_millis(300);
-const ANSWERS: Duration = Duration::from_millis(1100);
-/// How long the launcher that runs waits for its window. This is less than
-/// `ANSWERS`, so a request that the second start gave up is never done.
-const TAKES: Duration = Duration::from_millis(900);
-/// A launcher that is this young and has drawn nothing yet still opens its
-/// window. It says yes at once, and the window does the request later.
-const OPENS: Duration = Duration::from_secs(20);
+/// How long the launcher that runs waits for a whole request.
+const READS: Duration = Duration::from_secs(1);
 
-/// The answers, one byte each.
+/// How many connections the launcher answers at the same time. It closes the
+/// others at once.
+const MOST: usize = 8;
+/// The longest request that the launcher reads, in bytes.
+const LONGEST: u64 = 64 * 1024;
+
+/// The answers of the window, one byte each.
 const YES: u8 = b'y';
 const NO: u8 = b'n';
-/// The longest request that the launcher reads.
-const MOST: u64 = 64 * 1024;
 
 /// Wakes the window, so that it takes the requests.
 pub type Wake = Box<dyn Fn() + Send + Sync>;
@@ -57,8 +64,11 @@ pub enum Begin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Place {
     port: u16,
-    /// Only a program that can read the file knows it.
+    /// What a second start sends, because only a program that can read the
+    /// file knows it.
     token: String,
+    /// What the launcher answers, for the same reason.
+    proof: String,
     /// The user whose window this is. Another user cannot see the window.
     user: String,
     pid: u32,
@@ -68,6 +78,8 @@ struct Place {
 struct Request {
     token: String,
     start: Start,
+    /// For how many milliseconds the second start still waits.
+    waits: u64,
 }
 
 /// The launcher that runs, for the starts that come after it.
@@ -77,12 +89,12 @@ pub struct Running {
     shared: Arc<Shared>,
 }
 
+#[derive(Default)]
 struct Shared {
-    since: Instant,
     waiting: Mutex<Waiting>,
-    taken: Condvar,
-    /// Whether every request gets a no.
-    closed: AtomicBool,
+    /// Told when the window took the requests, and when the launcher closes.
+    changed: Condvar,
+    connections: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -90,8 +102,8 @@ struct Waiting {
     /// The requests that the window did not take yet, each with its number.
     starts: Vec<(u64, Start)>,
     last: u64,
-    /// Whether the window took requests before.
-    drew: bool,
+    /// Whether every request gets a no.
+    closed: bool,
     wake: Option<Wake>,
 }
 
@@ -99,63 +111,87 @@ struct Waiting {
 /// `ask`, that launcher gets `start`. Otherwise this launcher opens, and later
 /// starts find it.
 pub fn begin(root: &Path, start: &Start, ask: bool) -> Begin {
-    let _lock = lock(root);
-    if ask && hand_over(root, start) {
+    let end = Instant::now() + WAITS;
+    let lock = locked(root, if ask { WAITS } else { LOCKED });
+    if ask && hand_over(root, start, end) {
         return Begin::HandedOver;
     }
-    let running = Running::listen(root)
+    let running = Running::listen(root, lock.as_ref())
         .map_err(|e| log::line(format!("running: later starts cannot find this one: {e}")));
     Begin::Open(running.ok())
 }
 
-/// Waits a short time for another start that looks now. The lock ends when
-/// the file is closed.
-fn lock(root: &Path) -> Option<File> {
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join(LOCK))
-        .ok()?;
-    let end = Instant::now() + LOCKED;
-    while file.try_lock().is_err() {
-        if Instant::now() >= end {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Some(file)
+/// The lock in the folder `root`, once no other launcher has it. The lock ends
+/// when the file is closed.
+fn locked(root: &Path, wait: Duration) -> Option<File> {
+    lock::lock(&root.join(LOCK), wait)
+        .map_err(|e| log::line(format!("running: no lock in {}: {e}", root.display())))
+        .ok()
 }
 
-/// Whether the launcher that runs took `start`.
-fn hand_over(root: &Path, start: &Start) -> bool {
+/// Whether the window of the launcher that runs took `start` before `end`.
+fn hand_over(root: &Path, start: &Start, end: Instant) -> bool {
     let Some(place) = read(root).filter(|place| place.user == user()) else {
         return false;
     };
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, place.port));
-    let Ok(stream) = TcpStream::connect_timeout(&address, CONNECTS) else {
-        return false;
-    };
-    allow_front(place.pid);
-    match ask(stream, place.token, start) {
-        Ok(answer) => answer == YES,
-        Err(e) => {
-            log::line(format!("running: no answer from {address}: {e}"));
-            false
-        }
-    }
+    let answer = ask(&place, start, end, || allow_front(place.pid));
+    answer.unwrap_or_else(|e| {
+        log::line(format!("running: no answer from port {}: {e}", place.port));
+        false
+    })
 }
 
-fn ask(mut stream: TcpStream, token: String, start: &Start) -> io::Result<u8> {
-    stream.set_write_timeout(Some(CONNECTS))?;
-    stream.set_read_timeout(Some(ANSWERS))?;
-    let start = start.clone();
-    let mut line = serde_json::to_vec(&Request { token, start })?;
+/// Sends `start` to the launcher at `place`. `proved` runs once the program
+/// there proved that it is that launcher, and before its window can take the
+/// request.
+fn ask(place: &Place, start: &Start, end: Instant, proved: impl FnOnce()) -> io::Result<bool> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, place.port));
+    let stream = TcpStream::connect_timeout(&address, left(end)?)?;
+    stream.set_write_timeout(Some(left(end)?))?;
+    let request = Request {
+        token: place.token.clone(),
+        start: start.clone(),
+        waits: left(end)?.as_millis() as u64,
+    };
+    let mut line = serde_json::to_vec(&request)?;
     line.push(b'\n');
-    stream.write_all(&line)?;
-    let mut answer = [NO];
-    stream.read_exact(&mut answer)?;
-    Ok(answer[0])
+    (&stream).write_all(&line)?;
+    let mut answer = Until {
+        stream: &stream,
+        end,
+    };
+    let mut proof = vec![0; place.proof.len()];
+    answer.read_exact(&mut proof)?;
+    if proof != place.proof.as_bytes() {
+        return Err(io::Error::other("another program answers there"));
+    }
+    proved();
+    let mut word = [NO];
+    answer.read_exact(&mut word)?;
+    Ok(word == [YES])
+}
+
+/// The time until `end`, or an error when it is over.
+fn left(end: Instant) -> io::Result<Duration> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+/// Reads from `stream` until `end`. A program that sends one letter after the
+/// other gets no more time than another one.
+struct Until<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(left(self.end)?))?;
+        self.stream.read(buffer)
+    }
 }
 
 fn read(root: &Path) -> Option<Place> {
@@ -164,34 +200,26 @@ fn read(root: &Path) -> Option<Place> {
 }
 
 impl Running {
-    fn listen(root: &Path) -> io::Result<Running> {
+    /// Listens for later starts. Without the lock `lock`, they find this
+    /// launcher only after `stay_in`.
+    fn listen(root: &Path, lock: Option<&File>) -> io::Result<Running> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let place = Place {
-            port: listener.local_addr()?.port(),
-            token: token(),
-            user: user(),
-            pid: std::process::id(),
-        };
-        let shared = Arc::new(Shared {
-            since: Instant::now(),
-            waiting: Mutex::default(),
-            taken: Condvar::new(),
-            closed: AtomicBool::new(false),
-        });
         let running = Running {
-            place,
+            place: Place {
+                port: listener.local_addr()?.port(),
+                token: secret(),
+                proof: secret(),
+                user: user(),
+                pid: std::process::id(),
+            },
             root: root.to_path_buf(),
-            shared,
+            shared: Arc::default(),
         };
-        write(root, &running.place)?;
-        let (shared, token) = (running.shared.clone(), running.place.token.clone());
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                // A program that says nothing keeps no other one waiting.
-                let (shared, token) = (shared.clone(), token.clone());
-                std::thread::spawn(move || drop(shared.answer(stream, &token)));
-            }
-        });
+        if let Some(lock) = lock {
+            write(root, &running.place, lock)?;
+        }
+        let (shared, place) = (running.shared.clone(), running.place.clone());
+        std::thread::Builder::new().spawn(move || serve(&listener, &shared, &place))?;
         Ok(running)
     }
 
@@ -201,22 +229,28 @@ impl Running {
     }
 
     /// The requests of later starts, oldest first. The window calls this on
-    /// every frame, and then does all of them.
+    /// every frame, and then does all of them. A launcher that closes gets
+    /// none.
     pub fn take(&self) -> Vec<Start> {
         let mut waiting = self.shared.waiting();
-        waiting.drew = true;
+        if waiting.closed {
+            return Vec::new();
+        }
         let starts = std::mem::take(&mut waiting.starts);
         drop(waiting);
-        self.shared.taken.notify_all();
+        self.shared.changed.notify_all();
         starts.into_iter().map(|(_, start)| start).collect()
     }
 
     /// What makes this launcher refuse every request (`true`), or take them
     /// again. A new launcher that replaces this one must not end because this
-    /// one still runs.
+    /// one still runs. A second start that waits gets its no at once.
     pub fn closer(&self) -> impl Fn(bool) + Send + 'static {
         let shared = self.shared.clone();
-        move |closed| shared.closed.store(closed, Ordering::SeqCst)
+        move |closed| {
+            shared.waiting().closed = closed;
+            shared.changed.notify_all();
+        }
     }
 
     /// Makes later starts find this launcher, in the folder `root` from now
@@ -224,13 +258,17 @@ impl Running {
     /// this one again. The work happens on another thread.
     pub fn stay_in(&mut self, root: &Path) {
         let old = std::mem::replace(&mut self.root, root.to_path_buf());
-        let (root, place) = (self.root.clone(), self.place.clone());
+        let (root, place, shared) = (self.root.clone(), self.place.clone(), self.shared.clone());
         std::thread::spawn(move || {
             if old != root {
                 remove(&old, &place);
             }
-            if read(&root).as_ref() != Some(&place) {
-                if let Err(e) = write(&root, &place) {
+            let Some(lock) = locked(&root, WAITS) else {
+                return;
+            };
+            // A launcher that closed in the meantime stays away.
+            if !shared.waiting().closed && read(&root).as_ref() != Some(&place) {
+                if let Err(e) = write(&root, &place, &lock) {
                     log::line(format!("running: {}: {e}", root.display()));
                 }
             }
@@ -250,28 +288,71 @@ impl Drop for Running {
     }
 }
 
+/// Answers every connection on a thread of its own, so that a program that
+/// says nothing keeps no other one waiting.
+fn serve(listener: &TcpListener, shared: &Arc<Shared>, place: &Place) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // The system can have no more connections for some time.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let Some(connection) = Connection::new(shared) else {
+            continue;
+        };
+        let place = place.clone();
+        let answer = move || drop(connection.0.answer(&stream, &place));
+        if let Err(e) = std::thread::Builder::new().spawn(answer) {
+            log::line(format!("running: no thread for a connection: {e}"));
+        }
+    }
+}
+
+/// One of the `MOST` connections at the same time.
+struct Connection(Arc<Shared>);
+
+impl Connection {
+    /// `None` when there are too many. Only the thread that listens calls
+    /// this.
+    fn new(shared: &Arc<Shared>) -> Option<Connection> {
+        if shared.connections.load(Ordering::SeqCst) >= MOST {
+            return None;
+        }
+        shared.connections.fetch_add(1, Ordering::SeqCst);
+        Some(Connection(shared.clone()))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Shared {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         (self.waiting.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads one request from `stream`, and says whether the window does it.
-    fn answer(&self, stream: TcpStream, token: &str) -> io::Result<()> {
-        stream.set_read_timeout(Some(CONNECTS))?;
-        stream.set_write_timeout(Some(CONNECTS))?;
+    /// Reads one request from `stream`. A program that knows the token gets
+    /// the proof at once, and later whether the window took the request.
+    fn answer(&self, mut stream: &TcpStream, place: &Place) -> io::Result<()> {
+        let end = Instant::now() + READS;
+        stream.set_write_timeout(Some(READS))?;
         let mut line = String::new();
-        BufReader::new((&stream).take(MOST)).read_line(&mut line)?;
+        BufReader::new(Until { stream, end }.take(LONGEST)).read_line(&mut line)?;
         let request: Request = serde_json::from_str(&line)?;
-        let known = request.token == token;
-        let yes = known && self.offer(request.start);
-        (&stream).write_all(&[if yes { YES } else { NO }])
+        if request.token != place.token {
+            return Ok(());
+        }
+        stream.write_all(place.proof.as_bytes())?;
+        let waits = Duration::from_millis(request.waits).min(WAITS);
+        let yes = self.offer(request.start, waits.saturating_sub(EARLIER));
+        stream.write_all(&[if yes { YES } else { NO }])
     }
 
-    /// Whether the window takes `start`.
-    fn offer(&self, start: Start) -> bool {
-        if self.closed.load(Ordering::SeqCst) {
-            return false;
-        }
+    /// Whether the window takes `start` within `wait`.
+    fn offer(&self, start: Start, wait: Duration) -> bool {
         let mut waiting = self.waiting();
         waiting.last += 1;
         let number = waiting.last;
@@ -279,24 +360,26 @@ impl Shared {
         if let Some(wake) = &waiting.wake {
             wake();
         }
-        if !waiting.drew && self.since.elapsed() < OPENS {
-            return true;
-        }
-        let waits = |waiting: &mut Waiting| waiting.starts.iter().any(|(one, _)| *one == number);
-        let (mut waiting, _) = (self.taken)
-            .wait_timeout_while(waiting, TAKES, waits)
+        let there = |waiting: &Waiting| waiting.starts.iter().any(|(one, _)| *one == number);
+        let (mut waiting, _) = (self.changed)
+            .wait_timeout_while(waiting, wait, |waiting| !waiting.closed && there(waiting))
             .unwrap_or_else(PoisonError::into_inner);
-        let before = waiting.starts.len();
+        let taken = !there(&waiting);
+        // The second start opens its own window now.
         waiting.starts.retain(|(one, _)| *one != number);
-        waiting.starts.len() == before
+        taken
     }
 }
 
-/// Writes `place` into the folder `root`. Only this user can read the file.
-fn write(root: &Path, place: &Place) -> io::Result<()> {
+/// Writes `place` into the folder `root`, which `_lock` is about. Only this
+/// user can read the file.
+fn write(root: &Path, place: &Place, _lock: &File) -> io::Result<()> {
     let half = root.join(format!("{FILE}.{}", place.pid));
+    // An earlier launcher with the same number can have left this file, and
+    // then other users can perhaps read it.
+    let _ = fs::remove_file(&half);
     let mut options = File::options();
-    options.create(true).truncate(true).write(true);
+    options.create_new(true).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
@@ -305,16 +388,24 @@ fn write(root: &Path, place: &Place) -> io::Result<()> {
     fs::rename(&half, root.join(FILE)).inspect_err(|_| drop(fs::remove_file(&half)))
 }
 
-/// Removes the file in the folder `root` when it still names `place`.
+/// Removes the file in the folder `root` when it still names `place`. Without
+/// the lock the file stays. Nobody answers at that place any more, so a later
+/// start opens a window.
 fn remove(root: &Path, place: &Place) {
-    if read(root).as_ref() == Some(place) {
-        let _ = fs::remove_file(root.join(FILE));
+    let names = || read(root).as_ref() == Some(place);
+    if !names() {
+        return;
+    }
+    if let Some(_lock) = locked(root, LOCKED) {
+        if names() {
+            let _ = fs::remove_file(root.join(FILE));
+        }
     }
 }
 
 /// 32 letters that another program cannot guess. Each `RandomState` has keys
 /// that come from the random numbers of the system.
-fn token() -> String {
+fn secret() -> String {
     use std::hash::{BuildHasher, RandomState};
     let part = || RandomState::new().hash_one(std::process::id());
     format!("{:016x}{:016x}", part(), part())
@@ -389,20 +480,12 @@ pub(crate) mod tests {
         (matches!(begin, Begin::HandedOver), since.elapsed())
     }
 
-    /// Takes the requests on every frame, as a window does.
-    fn window(running: Running) -> std::sync::mpsc::Receiver<Start> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || loop {
-            for start in running.take() {
-                if tx.send(start).is_err() {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        });
-        rx
+    /// Writes `place` into the folder `root`, as another launcher does.
+    fn put(root: &Path, place: &Place) {
+        write(root, place, &locked(root, LIMIT).unwrap()).unwrap();
     }
 
+    /// How long a test waits for what happens at once.
     const LIMIT: Duration = Duration::from_secs(2);
 
     /// What the window of `running` gets when `start` comes after it.
@@ -419,49 +502,83 @@ pub(crate) mod tests {
         })
     }
 
-    #[test]
-    fn a_second_start_hands_over_what_it_was_started_with() {
-        let root = scratch("hands-over");
-        let running = opened(&root);
-        running.take();
-        let taken = window(running);
-        for start in [Start::default(), mods("dark-side")] {
-            let (yes, _) = second(&root, &start);
-            assert!(yes);
-            assert_eq!(taken.recv_timeout(LIMIT), Ok(start));
+    /// Waits until a request came to `running`.
+    fn asked(running: &Running) {
+        let end = Instant::now() + LIMIT;
+        while running.shared.waiting().starts.is_empty() {
+            assert!(Instant::now() < end, "no request");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     #[test]
-    fn a_launcher_that_opens_takes_the_request_later() {
+    fn a_second_start_hands_over_what_it_was_started_with() {
+        let root = scratch("hands-over");
+        let running = opened(&root);
+        for start in [Start::default(), mods("dark-side")] {
+            assert_eq!(gets(&running, &root, start.clone()), [start]);
+        }
+    }
+
+    #[test]
+    fn a_second_start_waits_until_the_window_is_there() {
         let root = scratch("opens");
         let running = opened(&root);
-        // Two starts at the same moment, such as after a double click.
-        assert!(second(&root, &mods("one")).0);
-        assert_eq!(running.take(), [mods("one")]);
+        std::thread::scope(|scope| {
+            let later = scope.spawn(|| second(&root, &mods("one")).0);
+            asked(&running);
+            // The first launcher opens its window for some time.
+            std::thread::sleep(Duration::from_millis(600));
+            assert!(!later.is_finished());
+            assert_eq!(running.take(), [mods("one")]);
+            assert!(later.join().unwrap());
+        });
     }
 
     #[test]
     fn a_launcher_that_hangs_does_not_stop_the_second_one() {
+        let in_time = |(yes, took): (bool, Duration)| {
+            assert!(!yes && took < Duration::from_secs(6), "{took:?}");
+        };
+        // The window of this one never opens, or it hangs later.
         let root = scratch("hangs");
         let hangs = opened(&root);
-        hangs.take();
-        let (yes, took) = second(&root, &mods("one"));
-        assert!(!yes && took < LIMIT, "{took:?}");
+        in_time(second(&root, &mods("one")));
         // It does not do the request once it goes on.
         assert!(hangs.take().is_empty());
-        // This listener answers nobody.
+        // This listener answers nobody, and another start has the lock.
         let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = silent.local_addr().unwrap().port();
         let place = Place {
             port,
             ..hangs.place.clone()
         };
-        write(&root, &place).unwrap();
-        let held = File::create(root.join(LOCK)).unwrap();
-        held.lock().unwrap();
-        let (yes, took) = second(&root, &mods("one"));
-        assert!(!yes && took < LIMIT, "{took:?}");
+        put(&root, &place);
+        in_time(second(&root, &mods("one")));
+        let _other = locked(&root, LIMIT).unwrap();
+        in_time(second(&root, &mods("one")));
+    }
+
+    #[test]
+    fn a_launcher_that_ends_lets_the_second_start_go_on_at_once() {
+        for (name, end) in [
+            ("ends", (|running| drop(running)) as fn(Running)),
+            // The launcher installed a new launcher.
+            ("replaced", |running| {
+                running.closer()(true);
+                assert!(running.take().is_empty(), "the window does nothing more");
+            }),
+        ] {
+            let root = scratch(name);
+            let running = opened(&root);
+            std::thread::scope(|scope| {
+                let later = scope.spawn(|| second(&root, &mods("one")));
+                asked(&running);
+                end(running);
+                let (yes, took) = later.join().unwrap();
+                assert!(!yes && took < LIMIT, "{name}: {took:?}");
+            });
+        }
     }
 
     #[test]
@@ -479,12 +596,79 @@ pub(crate) mod tests {
             let running = opened(&root);
             let mut place = running.place.clone();
             change(&mut place);
-            write(&root, &place).unwrap();
-            let (yes, took) = second(&root, &Start::default());
-            assert_eq!(yes, name == "same", "{name}");
-            assert!(took < LIMIT, "{name}: {took:?}");
-            assert_eq!(running.take().len(), usize::from(yes), "{name}");
+            put(&root, &place);
+            let starts = gets(&running, &root, Start::default());
+            assert_eq!(starts.len(), usize::from(name == "same"), "{name}");
         }
+    }
+
+    /// A program that got the port of a launcher that crashed says yes to
+    /// everything. Windows lets no such program come to the front.
+    #[test]
+    fn only_the_launcher_itself_may_come_to_the_front() {
+        let root = scratch("front");
+        let running = opened(&root);
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (stream, _) = other.accept().unwrap();
+            let _ = (&stream).write_all(&[YES; 200]);
+            let _ = (&stream).read(&mut [0; 1000]);
+        });
+        for (port, launcher) in [(port, false), (running.place.port, true)] {
+            let place = Place {
+                port,
+                ..running.place.clone()
+            };
+            let mut proved = false;
+            let end = Instant::now() + EARLIER * 2;
+            let answer = ask(&place, &Start::default(), end, || proved = true);
+            assert!(!answer.unwrap_or(false));
+            assert_eq!(proved, launcher);
+        }
+    }
+
+    #[test]
+    fn the_launcher_answers_only_some_connections_at_the_same_time() {
+        let root = scratch("many");
+        let running = opened(&root);
+        let port = running.place.port;
+        let connect = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let request = Request {
+            token: running.place.token.clone(),
+            start: Start::default(),
+            waits: WAITS.as_millis() as u64,
+        };
+        let request = serde_json::to_string(&request).unwrap() + "\n";
+        // These wait for the window.
+        let mut waiting: Vec<TcpStream> = (0..MOST).map(|_| connect()).collect();
+        for stream in &mut waiting {
+            stream.write_all(request.as_bytes()).unwrap();
+        }
+        // The launcher closes one more at once, without an answer. The end of a
+        // connection is an error on some systems.
+        let since = Instant::now();
+        let mut more = connect();
+        let _ = more.write_all(request.as_bytes());
+        assert_eq!(more.read(&mut [0]).unwrap_or(0), 0);
+        assert!(since.elapsed() < LIMIT, "{:?}", since.elapsed());
+        // The window takes the requests, and then there is room again.
+        asked(&running);
+        while running.shared.connections.load(Ordering::SeqCst) > 0 {
+            assert!(since.elapsed() < WAITS);
+            running.take();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(gets(&running, &root, mods("one")), [mods("one")]);
+
+        // A program that sends one letter after the other gets no more time.
+        let slow = connect();
+        let mut writer = slow.try_clone().unwrap();
+        let since = Instant::now();
+        while writer.write_all(b" ").is_ok() && since.elapsed() < 4 * READS {
+            std::thread::sleep(READS / 10);
+        }
+        assert!(since.elapsed() < 3 * READS, "{:?}", since.elapsed());
     }
 
     #[test]
@@ -492,10 +676,20 @@ pub(crate) mod tests {
         let root = scratch("closes");
         let running = opened(&root);
         running.closer()(true);
-        let other = opened(&root);
+        let mut other = opened(&root);
         // The file is about the other one now.
         drop(running);
-        assert!(second(&root, &Start::default()).0);
+        assert_eq!(gets(&other, &root, mods("one")), [mods("one")]);
+        // The window can get the focus right before it closes. The file does
+        // not come back.
+        let lock = locked(&root, LIMIT);
+        fs::remove_file(root.join(FILE)).unwrap();
+        other.stay_in(&root);
+        other.closer()(true);
+        drop(lock);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!root.join(FILE).exists());
+        put(&root, &other.place);
         drop(other);
         assert!(!root.join(FILE).exists());
         assert!(!second(&root, &Start::default()).0);
@@ -523,19 +717,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_file_changes_only_with_the_lock() {
+        let root = scratch("locked");
+        let first = opened(&root);
+        let before = fs::read(root.join(FILE)).unwrap();
+        let same = || fs::read(root.join(FILE)).unwrap() == before;
+        let lock = locked(&root, LIMIT).unwrap();
+        // This one opens, and later starts find it once the player uses it.
+        let Begin::Open(Some(mut other)) = begin(&root, &Start::default(), false) else {
+            panic!("no second launcher");
+        };
+        assert!(same());
+        other.stay_in(&root);
+        drop(first);
+        assert!(same());
+        drop(lock);
+        let end = Instant::now() + LIMIT;
+        while read(&root).as_ref() != Some(&other.place) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn two_starts_at_the_same_moment_open_one_window() {
         let root = scratch("together");
-        // The first start holds the lock, and listens a moment later.
-        let held = lock(&root).unwrap();
-        let first = std::thread::scope(|scope| {
+        // The first start has the lock, and listens a moment later.
+        let lock = locked(&root, LIMIT);
+        std::thread::scope(|scope| {
             let later = scope.spawn(|| second(&root, &Start::default()).0);
-            std::thread::sleep(LOCKED / 4);
-            let first = Running::listen(&root).unwrap();
-            drop(held);
+            std::thread::sleep(Duration::from_millis(100));
+            let first = Running::listen(&root, lock.as_ref()).unwrap();
+            drop(lock);
+            asked(&first);
+            assert_eq!(first.take(), [Start::default()]);
             assert!(later.join().unwrap());
-            first
         });
-        assert_eq!(first.take(), [Start::default()]);
     }
 
     #[cfg(unix)]
@@ -543,10 +760,15 @@ pub(crate) mod tests {
     fn only_this_user_can_read_the_file() {
         use std::os::unix::fs::PermissionsExt;
         let root = scratch("private");
+        // A launcher with the same number left this file.
+        let half = root.join(format!("{FILE}.{}", std::process::id()));
+        fs::write(&half, "").unwrap();
+        fs::set_permissions(&half, fs::Permissions::from_mode(0o666)).unwrap();
         let running = opened(&root);
         let mode = fs::metadata(root.join(FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(running.place.token.len(), 32);
-        assert_ne!(token(), token());
+        let Place { token, proof, .. } = &running.place;
+        assert_eq!((token.len(), proof.len()), (32, 32));
+        assert_ne!(token, proof);
     }
 }

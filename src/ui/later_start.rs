@@ -93,7 +93,7 @@ impl Ready {
     /// selected kjk Studio are.
     fn note_launcher(&mut self, ctx: &egui::Context) {
         // Another thread can still look for kjk Studio.
-        if self.running.is_none() || (self.current().is_some() && !self.studio.known()) {
+        if self.current().is_some() && !self.studio.known() {
             return;
         }
         let Some(kjk) = self.paths.kjk_data.clone() else {
