@@ -12,7 +12,7 @@ use super::*;
 use crate::activity;
 use crate::mod_list;
 use crate::service::names::quoted;
-use crate::service::view::{count, joined, Part, Profile};
+use crate::service::view::{count, joined, GameLine, Part, Profile};
 use crate::service::{Edit, Query, State, Unsupported};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -26,8 +26,19 @@ const PROFILE_MENU: f32 = 260.0;
 const OPENED_CONTROLS: f32 = 260.0;
 
 /// How long the launcher waits for a profile the player made to appear,
-/// before it stops trying to make it the active one.
-const ACTIVATE_WAIT: Duration = Duration::from_secs(10);
+/// before it stops trying to show it.
+const MADE_WAIT: Duration = Duration::from_secs(10);
+
+/// A profile that the player made with New profile or Copy profile.
+pub(super) struct MadeProfile {
+    game: Game,
+    /// The slugs of the profiles that were there before.
+    before: BTreeSet<String>,
+    asked: Instant,
+    /// Whether Mods only shows it, because the profile on screen was not the
+    /// active one either. Otherwise it becomes the active one.
+    only_shown: bool,
+}
 
 /// A dialog that asks for a name or a yes, about the profiles of the game
 /// that Mods shows or about the groups of the shown profile.
@@ -169,8 +180,7 @@ impl Ready {
                 &button,
                 |menu| menu.open_memory(command).width(PROFILE_MENU),
                 |ui| {
-                    let readable = line.name.is_some();
-                    action = profile_menu(ui, &profiles, readable, locked, can_export_import);
+                    action = profile_menu(ui, &profiles, &line, locked, can_export_import);
                 },
             );
             if let Some(health) = &health {
@@ -312,14 +322,15 @@ impl Ready {
         }
     }
 
-    /// Sends the answer of a profile dialog to the service. A new profile
-    /// or a copy becomes the active one once the service lists it. A
-    /// deleted profile can come back with Undo.
+    /// Sends the answer of a profile dialog to the service. `show_made` takes
+    /// care of a new profile and of a copy. A deleted profile can come back
+    /// with Undo.
     fn profile_change(&mut self, dialog: NameDialog) {
         let game = self.mods_game();
         let view = self.service.view();
         let before: BTreeSet<String> = view.profiles.iter().map(|p| p.slug.clone()).collect();
         let active = view.game(game.key()).and_then(|line| line.active.clone());
+        let only_shown = view.opened.is_some();
         let command = match dialog {
             NameDialog::NewGroup { mods, name } => {
                 let name = name.trim().to_string();
@@ -369,7 +380,12 @@ impl Ready {
             }
         };
         self.service.edit(Edit::Commands(vec![command]), |_| {});
-        self.mods.activate = Some((game.key().to_string(), before, Instant::now()));
+        self.mods.made = Some(MadeProfile {
+            game,
+            before,
+            asked: Instant::now(),
+            only_shown,
+        });
     }
 
     /// The `Play KOTOR` (or `Play KOTOR II`) button in the Mods header. It
@@ -410,7 +426,7 @@ impl Ready {
         } else if self.current().is_none() {
             "Install kjk first.".to_string()
         } else if self.service.has("play_game") {
-            let with = match line.filter(|_| opened) {
+            let with = match line.filter(|line| opened && line.active.is_some()) {
                 Some(line) => format!(" with the profile {}", quoted(line.profile_words())),
                 None => String::new(),
             };
@@ -426,14 +442,14 @@ impl Ready {
     }
 
     /// Makes `slug` the active profile of `game`, which Mods shows. When Mods
-    /// shows another profile than the active one, it goes to `slug` at once.
+    /// shows another profile than the active one, it goes on until the service
+    /// made `slug` the active one.
     fn use_profile(&mut self, game: Game, slug: String) {
-        let active = self.service.view().active(game.key()) == Some(&slug);
-        if !active {
+        if self.service.view().active(game.key()) == Some(&slug) {
+            self.mods.opened = None;
+        } else {
             self.service.use_profile(&slug);
-        }
-        if self.mods.opened.is_some() {
-            self.mods.opened = (!active).then_some((game, slug));
+            self.mods.using = Some(slug);
         }
     }
 
@@ -451,8 +467,8 @@ impl Ready {
 
     /// Opens the profile that a start of the launcher asked for. A profile that
     /// does not exist, or that is of another game than the start named, leaves
-    /// the active one. An open profile that is gone, or that became the active
-    /// one, is not special any more.
+    /// the active one. Mods stops showing a profile that is gone or that became
+    /// the active one. It also stops when the player made another one active.
     pub(super) fn keep_opened_profile(&mut self) {
         let view = self.service.view();
         if !self.service.is_ready() || !view.loaded {
@@ -460,9 +476,14 @@ impl Ready {
         }
         let profile = |slug: &str| view.profiles.iter().find(|one| one.slug == slug);
         if let Some((game, slug)) = &self.mods.opened {
-            if profile(slug).is_none() || view.active(game.key()) == Some(slug) {
+            let active = view.active(game.key());
+            let picked = active.is_some() && active == self.mods.using.as_deref();
+            if profile(slug).is_none() || active == Some(slug) || picked {
                 self.mods.opened = None;
             }
+        }
+        if !self.service.editing() && !self.service.refreshing() {
+            self.mods.using = None;
         }
         // The player can go somewhere else before the service answers.
         let here = self.tab == Tab::Mods;
@@ -512,7 +533,7 @@ impl Ready {
                     widgets::dot(ui, theme::INK_MUTED);
                     let label = widgets::text(&words, Text::Label, theme::INK);
                     ui.scope(|ui| {
-                        ui.set_max_width(ui.available_width() - OPENED_CONTROLS);
+                        ui.set_max_width((ui.available_width() - OPENED_CONTROLS).max(0.0));
                         ui.add(egui::Label::new(label).truncate());
                     });
                     widgets::at_end(ui, egui::Align::Center, |ui| {
@@ -593,24 +614,31 @@ impl Ready {
         }
     }
 
-    /// Makes the profile the player made the active one, once the service
-    /// lists it.
-    pub(super) fn activate_new_profile(&mut self) {
-        let Some((game, before, asked)) = &self.mods.activate else {
+    /// Shows the profile the player made, once the service lists it. It becomes
+    /// the active one, unless Mods showed another one than the active one.
+    pub(super) fn show_made(&mut self) {
+        let Some(made) = &self.mods.made else {
             return;
         };
-        if asked.elapsed() > ACTIVATE_WAIT {
-            self.mods.activate = None;
+        if made.asked.elapsed() > MADE_WAIT {
+            self.mods.made = None;
             return;
         }
         if self.service.editing() {
             return;
         }
-        let made = (self.service.view().profiles_of(game))
-            .find(|p| !before.contains(&p.slug))
+        let game = made.game;
+        let slug = (self.service.view().profiles_of(game.key()))
+            .find(|p| !made.before.contains(&p.slug))
             .map(|p| p.slug.clone());
-        if let Some(slug) = made {
-            self.mods.activate = None;
+        let Some(slug) = slug else {
+            return;
+        };
+        let only_shown = made.only_shown;
+        self.mods.made = None;
+        if only_shown {
+            self.mods.opened = Some((game, slug));
+        } else {
             self.mods.opened = None;
             self.service.use_profile(&slug);
         }
@@ -799,27 +827,31 @@ impl Ready {
         ui.add_space(theme::SPACE_4);
     }
 
-    /// The sentence about kjk running. When the service says which game kjk
-    /// plays, it names the game and its profile, as section 6.8 of the plan
-    /// asks. `game` picks the game to name, and `None` takes the first game
-    /// that kjk plays.
+    /// What the launcher says about kjk running. When the service says which
+    /// game kjk plays, it names the game and its profile, as section 6.8 of
+    /// the plan asks. `game` is the game that Mods shows, and `None` takes the
+    /// first game that kjk plays. The next start does not use the edits of a
+    /// profile that is not the active one, so nothing is said about them then.
     pub(super) fn running_words(&self, game: Option<Game>) -> String {
-        let playing = (self.service.view().playing.iter())
+        let view = self.service.view();
+        let playing = (view.playing.iter())
             .filter_map(|line| Some((Game::from_key(&line.game)?, line.name.as_deref())))
             .find(|(played, _)| game.is_none_or(|game| game == *played));
-        match playing {
-            Some((game, Some(name))) => format!(
-                "{} is running with {name}. Your edits apply next time {} starts.",
-                game.name(),
-                game.name()
+        let (runs, next) = match playing {
+            Some((game, name)) => {
+                let with = name.map(|name| format!(" with {name}")).unwrap_or_default();
+                let runs = format!("{} is running{with}.", game.name());
+                (runs, format!("next time {} starts", game.name()))
+            }
+            None => (
+                "kjk is running.".to_string(),
+                "the next time kjk starts".to_string(),
             ),
-            Some((game, None)) => format!(
-                "{} is running. Your edits apply next time {} starts.",
-                game.name(),
-                game.name()
-            ),
-            None => "kjk is running. Your edits apply the next time kjk starts.".to_string(),
+        };
+        if game.is_some() && view.opened.is_some() {
+            return runs;
         }
+        format!("{runs} Your edits apply {next}.")
     }
 
     /// The changes that others made while the launcher was closed, on an
@@ -981,6 +1013,27 @@ impl Ready {
             .collect();
         Some((parts, lines.join("\n")))
     }
+
+    /// Opens Mods with an active profile that the pill beside Play counts, of
+    /// the game that Mods shows when that one has problems or warnings.
+    pub(super) fn show_issues(&mut self) {
+        let view = self.service.view();
+        let counts = |game: &Game| {
+            let health = view.game(game.key())?.health.as_ref()?;
+            (!health.counts().parts().is_empty()).then_some(*game)
+        };
+        if let Some(game) = self.games_from_mods().iter().find_map(counts) {
+            self.show_mods_of(game);
+        }
+    }
+
+    /// The games that have mods, from the one that Mods shows.
+    pub(super) fn games_from_mods(&self) -> [Game; 2] {
+        match self.mods_game() {
+            Game::Tsl => [Game::Tsl, Game::K1],
+            _ => [Game::K1, Game::Tsl],
+        }
+    }
 }
 
 /// The arguments for kjk: the launcher's own `args`, and the game that kjk
@@ -993,21 +1046,26 @@ fn game_args(args: &[String], game: Option<Game>) -> Vec<String> {
         .collect()
 }
 
-/// The profile menu: the game's profiles with their mod counts, the active
-/// one checked, then what the player can do. The items that change the
-/// active profile are disabled when no profile is active or when it is not
-/// `readable`.
+/// The profile menu: the game's profiles with their mod counts, then what the
+/// player can do with the profile that Mods shows, which is in `shown`. That
+/// one has the check mark, and the active one has the words `In use`. The
+/// items for one profile are disabled when Mods shows none, or one that kjk
+/// cannot read.
 fn profile_menu(
     ui: &mut egui::Ui,
     profiles: &[Profile],
-    readable: bool,
+    shown: &GameLine,
     locked: bool,
     can_export_import: bool,
 ) -> Option<ProfileAction> {
     let mut picked = None;
     for profile in profiles {
-        let count = profile.mods.to_string();
-        if menu_item(ui, &profile.name, &count, profile.active, true).clicked() {
+        let mut about = profile.mods.to_string();
+        if profile.active {
+            about.push_str(" · In use");
+        }
+        let checked = shown.active.as_ref() == Some(&profile.slug);
+        if menu_item(ui, &profile.name, &about, checked, true).clicked() {
             picked = Some(ProfileAction::Use(profile.slug.clone()));
         }
     }
@@ -1017,7 +1075,10 @@ fn profile_menu(
     } else {
         "Lock profile"
     };
-    let needs_one = if readable { None } else { Some(NO_PROFILE) };
+    let needs_one = match shown.name {
+        Some(_) => None,
+        None => Some(NO_PROFILE),
+    };
     let last = match profiles {
         [_] => Some("A game keeps at least one profile."),
         _ => None,

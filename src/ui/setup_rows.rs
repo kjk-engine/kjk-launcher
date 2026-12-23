@@ -367,10 +367,12 @@ impl Ready {
     }
 
     /// What the card about the Override folder says, until the player
-    /// answered it for the game of `listing`.
+    /// answered it for the game of `listing`. The question is about the active
+    /// profile of the game, so the card shows only with that one.
     pub(super) fn override_question(&self, listing: &Listing) -> Option<[String; 2]> {
+        let active = self.service.view().active(&listing.game) == Some(&listing.profile);
         let answered = self.config.override_answered.contains(&listing.game);
-        (!answered).then(|| game_setup::override_question(listing))?
+        (active && !answered).then(|| game_setup::override_question(listing))?
     }
 
     /// The card that asks once for each game whether kjk loads the files

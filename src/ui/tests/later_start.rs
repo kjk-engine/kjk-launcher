@@ -30,7 +30,12 @@ fn mods(game: Option<&str>, profile: Option<&str>) -> Start {
 
 /// The launcher, started with `start`. The player last saw the mods of `game`.
 fn started(name: &str, start: Start, game: &str) -> Window {
-    Window::start(name, "ok", start, |config| {
+    started_in("ok", name, start, game)
+}
+
+/// As `started`, for the stand-in in `mode`.
+fn started_in(mode: &str, name: &str, start: Start, game: &str) -> Window {
+    Window::start(name, mode, start, |config| {
         config.mods_game = Some(game.to_string());
         config.override_answered = [K1, TSL].map(String::from).into();
     })
@@ -38,7 +43,12 @@ fn started(name: &str, start: Start, game: &str) -> Window {
 
 /// Mods with the profile Default of KOTOR, which is not the active one.
 fn open_default(name: &str) -> Window {
-    let mut window = started(name, mods(None, Some(DEFAULT)), TSL);
+    open_default_in(name, "ok")
+}
+
+/// As `open_default`, for the stand-in in `mode`.
+fn open_default_in(name: &str, mode: &str) -> Window {
+    let mut window = started_in(mode, name, mods(None, Some(DEFAULT)), TSL);
     window.wait_for("Red Saber");
     window
 }
@@ -69,6 +79,29 @@ impl Window {
         run_for(&mut self.harness, Duration::from_millis(1));
         let output = &self.harness.output().viewport_output;
         output[&egui::ViewportId::ROOT].commands.clone()
+    }
+
+    /// Lets KOTOR have a third profile, Test. The launcher knows it then.
+    fn add_test(&mut self) {
+        fs::write(self.dir.join("log.test"), "").unwrap();
+        self.ready().service.refresh();
+        self.wait_until("the profile", |window| {
+            let view = window.ready().service.view();
+            view.profile_name("test").is_some()
+        });
+    }
+
+    /// Waits until the list of the profile `slug` of KOTOR is on screen.
+    fn lists(&mut self, slug: &str) {
+        self.wait_until(slug, |window| {
+            window.listed() == Some((K1.into(), slug.into()))
+        });
+        self.answered();
+    }
+
+    /// How often the launcher made a profile the active one.
+    fn uses(&self) -> usize {
+        self.log().matches(PROFILE_USE).count()
     }
 
     /// The game and the profile whose list is on screen.
@@ -231,29 +264,174 @@ fn the_line_makes_the_profile_active_or_goes_back() {
         window.wait_until("the line goes", |window| {
             !window.shows("You see the profile")
         });
-        window.answered();
         let shown = if uses { DEFAULT } else { "restored" };
-        window.wait_until(words, |window| {
-            window.listed() == Some((K1.into(), shown.into()))
-        });
+        window.lists(shown);
         assert_eq!(active(&mut window).as_deref(), Some(shown), "{words}");
-        let sent = window.log().matches(PROFILE_USE).count();
-        assert_eq!(sent, usize::from(uses), "{words}");
+        assert_eq!(window.uses(), usize::from(uses), "{words}");
     }
 }
 
 #[test]
-fn play_names_the_active_profile_while_mods_shows_another_one() {
-    let mut window = Window::with_games("opened-play", &[]);
-    window.ready().ask_for_mods(asks(None, Some(DEFAULT)));
+fn mods_goes_to_a_profile_only_once_kjk_made_it_the_active_one() {
+    for (mode, shown) in [("ok", "test"), ("conflict", DEFAULT)] {
+        let mut window = open_default_in(&format!("opened-third-{mode}"), mode);
+        window.add_test();
+        window.hold_back(Some(PROFILE_USE));
+        controller::pick_in_profile_menu(&mut window, "Test");
+        window.sent(PROFILE_USE);
+        assert!(window.shows(LINE), "{mode}");
+        window.hold_back(None);
+        // The launcher forgets the click, because another program can make
+        // that profile the active one later.
+        window.wait_until("the answer", |window| window.ready().mods.using.is_none());
+        window.lists(shown);
+        assert_eq!(window.shows(LINE), shown == DEFAULT, "{mode}");
+    }
+}
+
+#[test]
+fn a_new_profile_becomes_the_active_one_only_beside_the_active_one() {
+    for (action, button) in [
+        ("New profile", "Make profile"),
+        ("Copy profile", "Copy profile @2"),
+    ] {
+        for opened in [false, true] {
+            let mut window = open_default(&format!("opened-made-{}-{opened}", &action[..3]));
+            if !opened {
+                window.click(LEAVE);
+                window.lists("restored");
+            }
+            controller::pick_in_profile_menu(&mut window, action);
+            window.type_text("Test");
+            window.click(button);
+            window.lists("test");
+            run_for(&mut window.harness, QUIET);
+            assert_eq!(window.uses(), usize::from(!opened), "{action}, {opened}");
+            assert_eq!(window.shows("You see the profile"), opened, "{action}");
+        }
+    }
+}
+
+#[test]
+fn the_menu_marks_the_profile_on_screen_and_the_one_in_use() {
+    let mut window = open_default("opened-marks");
+    for shown in ["Default", "Restored and fixed"] {
+        if shown != "Default" {
+            window.click(LEAVE);
+            window.lists("restored");
+        }
+        window.ready().mods.profile_menu = true;
+        window.settle();
+        let nodes = (window.harness).query_all(egui_kittest::kittest::by().recursive(true));
+        let mut marks: Vec<_> = nodes
+            .filter(|node| node.accesskit_node().role() == egui::Role::MenuItem)
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                Some((node.label()?, node.description()?, node.toggled().is_some()))
+            })
+            .collect();
+        marks.sort();
+        let mark = |name: &str, about: &str| (name.into(), about.into(), name == shown);
+        let wanted = [
+            mark("Default", "1"),
+            mark("Restored and fixed", "4 · In use"),
+        ];
+        assert_eq!(marks, wanted);
+        window.key(egui::Key::Escape);
+    }
+}
+
+#[test]
+fn the_card_about_the_override_folder_is_only_for_the_active_profile() {
+    const CARD: &str = "Your KOTOR folder has 60 Override files.";
+    let start = mods(None, Some(DEFAULT));
+    let mut window = Window::start("opened-override", "ok", start, |_| {});
     window.wait_for("Red Saber");
-    for with in [r#" with the profile "Restored and fixed""#, ""] {
+    window.add_test();
+    window.ready().ask_for_mods(asks(None, Some("test")));
+    window.lists("test");
+    assert!(!window.shows(CARD));
+    // A change of this folder is no answer for the active profile.
+    window.click("Game setup");
+    window.click("Override folder");
+    window.sent(r#""part":"override""#);
+    window.answered();
+    assert!(window.ready().config.override_answered.is_empty());
+    window.click("Override folder");
+    window.answered();
+    window.click(USE);
+    window.wait_for(CARD);
+}
+
+#[test]
+fn the_pill_beside_play_opens_the_active_profile_with_the_problems() {
+    let mut window = open_default("opened-pill");
+    // The active profile of KOTOR II has no problem.
+    for before in ["", "KOTOR II"] {
+        if !before.is_empty() {
+            window.ready().open_tab(Tab::Mods);
+            window.click(before);
+            window.wait_for("Dueling Hilts");
+        }
+        window.ready().open_tab(Tab::Play);
+        window.wait_for("1 warning · 1 paused");
+        window.click("1 warning · 1 paused");
+        assert!(window.ready().tab == Tab::Mods);
+        window.lists("restored");
+        assert!(!window.shows("You see the profile"));
+    }
+}
+
+#[test]
+fn the_line_about_the_running_game_promises_nothing_for_another_profile() {
+    let mut window = open_default_in("opened-running", "live");
+    let says = |window: &Window, words: &str| window.words().iter().any(|line| line == words);
+    let runs = "KOTOR is running with Restored and fixed.";
+    assert!(says(&window, runs), "{:#?}", window.words());
+    window.ready().open_tab(Tab::Play);
+    window.settle();
+    assert!(says(
+        &window,
+        &format!("{runs} Your edits apply next time KOTOR starts.")
+    ));
+}
+
+#[test]
+fn the_line_shows_all_of_it_under_the_pointer_and_fits_in_every_width() {
+    let mut window = open_default("opened-narrow");
+    // A window so narrow that the two buttons already need all of its width.
+    window.harness.set_size(egui::vec2(240.0, 520.0));
+    window.harness.step();
+    window.harness.set_size(egui::vec2(560.0, 520.0));
+    window.settle();
+    let at = find(&window.harness, LINE);
+    window.harness.hover_at(at);
+    // The words are on the line and in the hover text.
+    window.wait_until("the hover text", |window| {
+        window.words().iter().filter(|words| *words == LINE).count() == 2
+    });
+}
+
+#[test]
+fn play_names_the_active_profile_while_mods_shows_another_one() {
+    let name = r#" with the profile "Restored and fixed""#;
+    for (number, (mode, leaves, with)) in [
+        ("ok", false, name),
+        ("ok", true, ""),
+        // KOTOR can have no active profile.
+        ("none_active", false, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut window = open_default_in(&format!("opened-play-{number}"), mode);
+        window.finds_every_game();
+        if leaves {
+            window.click(LEAVE);
+        }
         let play = find(&window.harness, "Play KOTOR");
         window.harness.hover_at(play);
         window.wait_for(&format!("Starts KOTOR{with} and keeps the launcher open."));
-        if !with.is_empty() {
-            window.click(LEAVE);
-        }
     }
 }
 

@@ -86,9 +86,11 @@ pub(super) struct ModsView {
     /// The notice about a deleted profile, and the revision before it went,
     /// until the service answers.
     pub(super) deleted: Option<(String, u64)>,
-    /// A profile the player made, which becomes the active one once the
-    /// service lists it: its game, and the slugs that were there before.
-    pub(super) activate: Option<(String, BTreeSet<String>, Instant)>,
+    /// A profile the player made, until the service lists it.
+    pub(super) made: Option<super::mods::MadeProfile>,
+    /// The profile that the player picked while Mods shows another one than
+    /// the active one, until the service made it the active one or refused.
+    pub(super) using: Option<String>,
     /// Puts the focus in the search field on the next frame.
     pub(super) focus_search: bool,
     /// A mod whose row the list scrolls into view.
@@ -2432,8 +2434,9 @@ pub(super) fn menu_choice(ui: &mut egui::Ui, words: &str, cannot: Option<String>
 }
 
 /// A menu item, `ROW` high: `left` in the body style, `right` in the mono
-/// style at the right end, and a check mark before `right` when `checked`.
-/// A disabled item is `INK_FAINT` and does nothing.
+/// style at the right end, and a check mark before `right` when `checked`. A
+/// screen reader says all of it. A disabled item is `INK_FAINT` and does
+/// nothing.
 pub(super) fn menu_item(
     ui: &mut egui::Ui,
     left: &str,
@@ -2497,7 +2500,14 @@ pub(super) fn menu_item(
     if enabled {
         widgets::focus_outline(ui, &response);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, plain(left)));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, plain(left));
+        info.selected = checked.then_some(true);
+        info
+    });
+    if !right.is_empty() {
+        widgets::describe(ui, &response, right);
+    }
     response
 }
 

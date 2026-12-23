@@ -45,6 +45,7 @@
 #               start with U+202E, which turns the text after it around
 #   ai_adds     as ok, and after an edit of the player, Claude Code adds the
 #               mod Quick Steps to the end of KOTOR's list
+#   none_active as ok, but KOTOR has no active profile
 # The files of Bigger Blasters are in the folder bigger-blasters beside the
 # log, which only a test makes.
 # `list` answers for the game that it names. The profile of KOTOR II has 60
@@ -52,12 +53,14 @@
 # Academy. An edit of these parts shows in the next `list`, and the mods that
 # it pauses or brings back are in the reply. A mod of KOTOR that is turned on
 # or off also shows so in the next `list`. KOTOR has a second profile,
-# default-k1, with the mod Red Saber, which a `profile_use` makes the active
-# one. `inspect` names a mod by its
-# path: a path with "broken" in it is a damaged archive, ".rar" is a RAR
-# archive, "secret" is a locked archive, "tsl" is a mod for KOTOR II, and
-# "duel" is a mod for KOTOR II that needs Jedi Academy. "hk-voice" is the mod
-# of KOTOR's profile whose files are missing, and its add puts them back.
+# default-k1, with the mod Red Saber. It has a third one, test, once the file
+# $STUB_SERVE_LOG.test is there, which a new profile or a copy makes. That one
+# has 60 Override files. A `profile_use` makes one of them the active one.
+# `inspect` names a mod by its path: a path with "broken" in it is a damaged
+# archive, ".rar" is a RAR archive, "secret" is a locked archive, "tsl" is a mod
+# for KOTOR II, and "duel" is a mod for KOTOR II that needs Jedi Academy.
+# "hk-voice" is the mod of KOTOR's profile whose files are missing, and its add
+# puts them back.
 # `folders` with a new library folder writes two progress messages, waits
 # until the launcher had time to read them, and then replies. An `apply`
 # with `dry_run` adds no revision and answers one new warning. Each edit it
@@ -119,6 +122,7 @@ ai_added=false
 
 # The active profile of KOTOR.
 active=restored
+if [ "$mode" = none_active ]; then active=; fi
 # The player's choices for AIs.
 access=allow
 ai_paused=false
@@ -284,6 +288,7 @@ make_change() {
     *'"cmd":"enable"'*|*'"cmd":"disable"'*)
       mods_off=$(switched "$mods_off" "$(field "$1" name)") ;;
     *'"cmd":"profile_use"'*) active=$(field "$1" slug) ;;
+    *'"cmd":"profile_new"'*|*'"cmd":"profile_copy"'*) : > "$log.test" ;;
     *'"cmd":"workshop_item"'*)
       items_off=$(switched "$items_off" "$(field "$1" item)") ;;
     *'"cmd":"workshop_move"'*)
@@ -352,12 +357,13 @@ default_health() {
   echo "{\"state\":\"ready\",\"problems\":0,\"warnings\":0,\"paused\":[],\"install_check\":\"$state\",\"install_check_rev\":$default_checked,\"line\":\"Ready\"}"
 }
 
-# The profile of KOTOR that is not active at the start.
-list_default_k1() {
+# The profile $1 of KOTOR with the name $2 and with $3 Override files, which is
+# not active at the start.
+list_other_k1() {
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
   mods="$mods,$(mod_of_k1 red-saber mod_folder "" '"title":"Red Saber","path":"/kjk/mods/library/red-saber/1.0"')"
-  echo "{\"profile\":\"default-k1\",\"name\":\"Default\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(default_health),\"issues\":[],\"groups\":[],\"setup\":$(setup k1 "" 0)}"
+  echo "{\"profile\":\"$1\",\"name\":\"$2\",\"game\":\"k1\",\"locked\":false,\"rev\":$rev,\"mods\":[$mods],\"health\":$(default_health),\"issues\":[],\"groups\":[],\"setup\":$(setup k1 "" "$3")}"
 }
 
 # A mod of KOTOR II that needs Jedi Academy: its name and its title.
@@ -461,13 +467,23 @@ while IFS= read -r line; do
       running=false
       now=
       k1="\"name\":\"${turn}Restored and fixed\",\"health\":$(health)"
-      if [ "$active" = default-k1 ]; then k1="\"name\":\"Default\",\"health\":$(default_health)"; fi
+      case "$active" in
+        default-k1) k1="\"name\":\"Default\",\"health\":$(default_health)" ;;
+        test) k1="\"name\":\"Test\",\"health\":$(default_health)" ;;
+      esac
       if [ "$mode" = "live" ]; then running=true; now=$playing; fi
-      if [ "$mode" = "damaged" ]; then k1='"name":null,"health":null'; fi
-      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":\"$active\",$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
+      slug="\"$active\""
+      if [ -z "$active" ]; then slug=null; fi
+      if [ "$mode" = "damaged" ] || [ -z "$active" ]; then k1='"name":null,"health":null'; fi
+      reply "$id" "{\"rev\":$rev,\"running\":$running,\"playing\":[$now],\"games\":[{\"game\":\"k1\",\"active\":$slug,$k1},{\"game\":\"tsl\",\"active\":\"default-tsl\",\"name\":\"Default\",\"health\":$ready}]}" ;;
     *:profiles)
-      case "$active" in restored) first=false second=true ;; *) first=true second=false ;; esac
-      reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":'$first',"locked":false,"mods":1},{"slug":"restored","name":"'$turn'Restored and fixed","game":"k1","active":'$second',"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
+      first=false second=false third=false
+      case "$active" in restored) second=true ;; default-k1) first=true ;; test) third=true ;; esac
+      test=
+      if [ -e "$log.test" ]; then
+        test='{"slug":"test","name":"Test","game":"k1","active":'$third',"locked":false,"mods":1},'
+      fi
+      reply "$id" "[$test"'{"slug":"default-k1","name":"Default","game":"k1","active":'$first',"locked":false,"mods":1},{"slug":"restored","name":"'$turn'Restored and fixed","game":"k1","active":'$second',"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
     *:access)
       case "$line" in
         *'"change":"pause"'*) ai_paused=true ;;
@@ -484,7 +500,10 @@ while IFS= read -r line; do
     *:list)
       case "$mode:$active:$line" in
         *'"game":"tsl"'*) reply "$id" "$(list_tsl)" ;;
-        *'"profile":"default-k1"'*|*:default-k1:*'"game":"k1"'*) reply "$id" "$(list_default_k1)" ;;
+        *'"profile":"default-k1"'*|*:default-k1:*'"game":"k1"'*)
+          reply "$id" "$(list_other_k1 default-k1 Default 0)" ;;
+        *'"profile":"test"'*|*:test:*'"game":"k1"'*)
+          reply "$id" "$(list_other_k1 test Test 60)" ;;
         damaged:*) refuse "$id" BAD_REQUEST "The file of the profile restored is invalid." ;;
         *) reply "$id" "$(list_k1)" ;;
       esac ;;
@@ -494,9 +513,9 @@ while IFS= read -r line; do
       refuse "$id" GAME_NOT_FOUND "kjk cannot find KOTOR, so it cannot check the mods against the game's files." ;;
     *:check)
       case "$line" in
-        *'"profile":"default-k1"'*)
+        *'"profile":"default-k1"'*|*'"profile":"test"'*)
           default_checked=$rev
-          reply "$id" "{\"profile\":\"default-k1\",\"health\":$(default_health)}"
+          reply "$id" "{\"profile\":\"$(field "$line" profile)\",\"health\":$(default_health)}"
           continue ;;
       esac
       checked=$rev

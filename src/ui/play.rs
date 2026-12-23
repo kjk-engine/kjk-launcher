@@ -88,7 +88,7 @@ impl Ready {
             },
         );
         if health {
-            self.open_tab(Tab::Mods);
+            self.show_issues();
         }
         if play {
             self.play(ctx);

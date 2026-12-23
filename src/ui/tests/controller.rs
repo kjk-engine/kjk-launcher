@@ -67,7 +67,12 @@ fn a_controller_stays_in_an_open_menu_and_returns_to_its_button() {
     focus_on(&mut window, "Add");
     window.pad(PadAction::Confirm);
     window.wait_for("Choose folder");
-    let items = ["Choose file", "Choose folder", "Open library"];
+    let items = [
+        "Choose file",
+        "Or drop here",
+        "Choose folder",
+        "Open library",
+    ];
     assert_eq!(reachable(&mut window), items);
     // The shoulder buttons do not leave the tab under the menu.
     window.pad(PadAction::NextTab);

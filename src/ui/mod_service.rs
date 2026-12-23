@@ -5,6 +5,7 @@
 use super::*;
 use crate::game_setup::{self, Part};
 use crate::helper::Signal;
+use crate::service::view::Profile;
 
 /// How often the launcher asks whether a game that started elsewhere still
 /// runs, for a service without `state` messages, which does not say when
@@ -61,7 +62,7 @@ impl Ready {
         }
         self.part_switched();
         self.look_for_catch_up();
-        self.activate_new_profile();
+        self.show_made();
         self.offer_undo();
         let changes = self.service.take_changes();
         self.take_my_mods();
@@ -84,12 +85,14 @@ impl Ready {
 
     /// Says which mods a switch of Jedi Academy paused or brought back, for
     /// as long as the list shows what the player switched to. A player who
-    /// turned the Override folder on or off has answered its card.
+    /// turned the Override folder of the active profile on or off has answered
+    /// its card.
     fn part_switched(&mut self) {
         for switch in self.service.take_switches() {
             if Some(switch.part.as_str()) == Part::Override.key() {
                 let profiles = &self.service.view().profiles;
-                let profile = profiles.iter().find(|p| p.slug == switch.profile);
+                let changed = |p: &&Profile| p.active && p.slug == switch.profile;
+                let profile = profiles.iter().find(changed);
                 if let Some(game) = profile.map(|profile| profile.game.clone()) {
                     self.answer_override(game);
                 }
@@ -235,8 +238,7 @@ impl Ready {
     /// changes, and else the other game.
     pub(super) fn review_from_play(&mut self) {
         let view = self.service.view();
-        let shown = self.mods_game();
-        let found = [shown, Game::K1, Game::Tsl].into_iter().find_map(|game| {
+        let found = self.games_from_mods().into_iter().find_map(|game| {
             let slug = view.active(game.key())?.to_string();
             (!self.catch_up_in(&slug).is_empty()).then_some((game, slug))
         });

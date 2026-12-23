@@ -24,15 +24,20 @@ impl Window {
     /// Create with two mods, for a player who has every game.
     pub(super) fn with_games(name: &str, modes: &[(&str, &str)]) -> Window {
         let mut window = two_mods(name, modes);
-        fs::write(window.dir.join("every_game"), "").unwrap();
-        window.ready().games = Games::Stale;
-        window.wait_until("every game", |window| {
-            window.ready().game_there(Game::Tsl) == Some(true)
-        });
+        window.finds_every_game();
         window.wait_until("the first look at the programs", |window| {
             window.ready().watch.looked()
         });
         window
+    }
+
+    /// Lets kjk find every game from now on.
+    pub(super) fn finds_every_game(&mut self) {
+        fs::write(self.dir.join("every_game"), "").unwrap();
+        self.ready().games = Games::Stale;
+        self.wait_until("every game", |window| {
+            window.ready().game_there(Game::Tsl) == Some(true)
+        });
     }
 
     /// The places of the controls with these words on `tab`, from the top,
