@@ -66,7 +66,7 @@ impl Ready {
         self.offer_undo();
         let changes = self.service.take_changes();
         self.take_my_mods();
-        self.keep_tools(ctx);
+        self.take_trial_end(ctx);
         self.keep_my_mods(ctx, !changes.is_empty());
         self.track_list(ctx, &changes);
         if !changes.is_empty() && self.catch_up_checked {
@@ -118,18 +118,15 @@ impl Ready {
         if let Some(running) = &self.running {
             running.end();
         }
-        self.stop_helpers();
+        self.stop_service();
     }
 
-    /// Stops the mod service and the command that makes a package. Does not
-    /// wait: the signals that it returns say when they are gone. The service
-    /// starts again by itself when the launcher needs it.
-    pub(super) fn stop_helpers(&mut self) -> Vec<Signal> {
-        self.create.tools.stop_pack();
+    /// Stops the mod service. Does not wait: the signals that it returns say
+    /// when each stopped service is gone. The service starts again by itself
+    /// when the launcher needs it.
+    pub(super) fn stop_service(&mut self) -> Vec<Signal> {
         self.service.want(None);
-        let pack = self.create.tools.pack_gone();
-        let service = self.service.ending().iter().cloned();
-        pack.into_iter().chain(service).collect()
+        self.service.ending().to_vec()
     }
 
     /// The service the launcher wants: the one of the version selected for

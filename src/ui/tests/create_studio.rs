@@ -199,8 +199,8 @@ fn a_row_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
     mods[1]["game"] = json!("ja");
     let more = ["More"];
     let studio = ["Open Studio", "More"];
-    let folder = ["Open folder", "Pack"];
-    let menu = ["Open Studio", "Open folder", "Pack"];
+    let folder = ["Open folder"];
+    let menu = ["Open Studio", "Open folder"];
     let with = || Window::with_studio("row-with", mods.clone(), "exit 0");
     let without = || Window::with_version("row-without", mods.clone(), vec![]);
     let offered = || {

@@ -33,11 +33,10 @@ fn the_tab_key_reads_the_rows_of_the_older_pages_from_the_left() {
     window.ready().refresh();
     window.add_release("v0.20.0");
     window.harness.set_size(egui::vec2(1100.0, 1600.0));
-    window.ready().notice = Some(Notice::Tool(Said {
-        done: true,
-        words: "Packed.".into(),
+    window.ready().notice = Some(Notice::Failed(Said {
+        words: "Trying the mod did not work.".into(),
         show: Some(crate::mod_answers::Show {
-            button: "Show file",
+            button: "Open log folder",
             folder: window.dir.clone(),
         }),
     }));
@@ -50,7 +49,7 @@ fn the_tab_key_reads_the_rows_of_the_older_pages_from_the_left() {
             &[
                 &["Select", "Uninstall"],
                 &["Release notes", "Install"],
-                &["Show file", "Dismiss"],
+                &["Open log folder", "Dismiss"],
             ],
         ),
         (

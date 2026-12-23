@@ -231,20 +231,12 @@ fn reshade_beside(launcher_dir: &Path) -> Vec<(&'static str, PathBuf)> {
     ]
 }
 
-/// The command `kjk mod <what>` of `version` for the mod in `folder`. It
+/// The command of `version` that starts the game with the mod in `folder`. It
 /// prints one JSON object when it ends.
-pub fn mod_command(
-    version: &Installed,
-    what: &str,
-    folder: &Path,
-    more: &[&str],
-    env: &[(&'static str, PathBuf)],
-) -> Command {
+pub fn try_command(version: &Installed, folder: &Path, env: &[(&'static str, PathBuf)]) -> Command {
     let mut command = Command::new(version.binary());
     command
-        .args(["mod", what])
-        .args(more)
-        .args(["--json", "--actor", "You", "--"])
+        .args(["mod", "try", "--window", "--json", "--actor", "You", "--"])
         .arg(folder)
         .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(&version.dir);
@@ -707,12 +699,9 @@ pub(crate) mod tests {
             adopted: false,
             program: None,
         };
-        for more in [&["--window"][..], &[]] {
-            let command = mod_command(&version, "try", Path::new("-odd"), more, &[]);
-            let args: Vec<&OsStr> = command.get_args().collect();
-            assert_eq!(args[args.len() - 2..], ["--", "-odd"]);
-            assert_eq!(args[2..2 + more.len()], *more);
-        }
+        let command = try_command(&version, Path::new("-odd"), &[]);
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(args[args.len() - 2..], ["--", "-odd"]);
     }
 
     #[test]

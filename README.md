@@ -109,11 +109,10 @@ Create says which version it needs.
   right-click on the row opens the same menu.
   - `Open folder` opens the folder of the mod. `Open folder` at the top of the
     list opens the folder of all your mods.
-  - `Pack` makes a `.kjkmod` file of the mod, which you can give to other
-    players. The launcher says where the file is. When kjk cannot pack the mod,
-    the launcher names the file and the line with the mistake.
   - `Show in Mods` selects the mod in the Mods tab.
   - `Add to` adds the mod to the active profile of its game, and you can undo it.
+- The folder of a mod is the mod, and the game loads it from there. To share a
+  mod, send its folder to other players as a `.zip` file, or put it on GitHub.
 - In the Mods tab, the details of one of your own mods have the link `Show in
   Create`, which goes to the row of that mod.
 - When kjk cannot read a mod, its row says so. The reason is in the menu and

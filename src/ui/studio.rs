@@ -125,7 +125,7 @@ impl Ready {
         for (start, first) in told {
             (self.studio.opening).take_if(|opening| opening.since == start);
             if let Some(said) = not_opened(first) {
-                self.notice = Some(Notice::Tool(said));
+                self.notice = Some(Notice::Failed(said));
             }
         }
         if let Some(opening) = &self.studio.opening {
@@ -542,7 +542,6 @@ fn not_opened(first: First) -> Option<Said> {
         ),
     };
     Some(Said {
-        done: false,
         words,
         show: log.and_then(|log| Show::folder_of("Show log", &log)),
     })

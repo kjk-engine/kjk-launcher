@@ -3,7 +3,7 @@
 
 use super::ask::Elsewhere;
 use super::menu::{self, MenuPlace};
-use super::mod_tools::Tools;
+use super::mod_tools::Trial;
 use super::mods_list::{menu_choice, menu_line, paint_row_back, Mark};
 use super::*;
 use crate::adding::has_profiles;
@@ -45,7 +45,8 @@ pub(super) struct CreateView {
     /// The folder of the mod whose row had the focus last. The launcher draws
     /// this row also when it is not on the screen.
     focus: Option<PathBuf>,
-    pub(super) tools: Tools,
+    /// The mod that the player tries in the game now.
+    pub(super) trial: Option<Trial>,
 }
 
 /// What the launcher saw on the last frame. A change of any of it can mean
@@ -67,7 +68,6 @@ enum Act {
     Try,
     OpenStudio,
     OpenFolder,
-    Pack,
     ShowInMods,
     AddToProfile,
 }
@@ -495,7 +495,6 @@ impl Ready {
         if !self.gamescope {
             tools.push((Act::OpenFolder, "Open folder", None));
         }
-        tools.push((Act::Pack, "Pack", self.cannot_pack(one)));
         tools
     }
 
@@ -527,7 +526,6 @@ impl Ready {
     fn my_mod_act(&mut self, ctx: &egui::Context, one: &MyMod, act: Act) {
         match act {
             Act::Try => self.try_mod(ctx, one),
-            Act::Pack => self.pack_mod(ctx, one),
             Act::OpenStudio => self.open_studio(ctx, Some((&one.folder, one.name()))),
             Act::OpenFolder => self.open_mod_folder(ctx, &one.folder, one.name()),
             Act::ShowInMods => {
@@ -662,7 +660,9 @@ impl Page<'_> {
             row.contains_pointer(),
             Mark::None,
         );
-        let working = (self.ready.create.tools.word(&one.folder))
+        let trial = self.ready.create.trial.as_ref();
+        let working = (trial.filter(|trial| trial.folder == one.folder))
+            .map(|_| "Playing")
             .or_else(|| self.ready.studio.word(&one.folder));
         let words = rect.with_max_x(self.columns.studio - theme::SPACE_4);
         let full = one.in_full(|slug| profile_name(self.view, slug));

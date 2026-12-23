@@ -397,17 +397,14 @@ fn a_service_that_cannot_list_the_mods_says_why() {
 fn the_menu_of_a_row_fits_the_place_of_the_mod() {
     // The items of a menu follow the reason why kjk cannot read a mod.
     for (name, items) in [
-        (
-            "Red Saber",
-            &["Try", "Open folder", "Pack", "Show in Mods"][..],
-        ),
+        ("Red Saber", &["Try", "Open folder", "Show in Mods"][..]),
         (
             "Old Cantina",
-            &["Try", "Open folder", "Pack", "Add to Restored and fixed"],
+            &["Try", "Open folder", "Add to Restored and fixed"],
         ),
         // kjk cannot find KOTOR II here.
-        ("Faster Force", &["Open folder", "Pack", "Add to Default"]),
-        ("Duel Hall", &["Open folder", "Pack"]),
+        ("Faster Force", &["Open folder", "Add to Default"]),
+        ("Duel Hall", &["Open folder"]),
         ("broken-one", &["Open folder"]),
     ] {
         let mut window = Window::my_mods(&format!("menu-{name}"), every_kind());
@@ -434,7 +431,7 @@ fn enter_a_and_x_open_the_menu_of_the_row_with_the_focus() {
         assert!(row.is_some(), "{name}");
         open(&mut window);
         let items = window.menu_items();
-        let all = ["Try", "Open folder", "Pack", "Show in Mods"];
+        let all = ["Try", "Open folder", "Show in Mods"];
         assert_eq!(items, all, "{name}");
         window.key(egui::Key::Escape);
         let focus = window.harness.ctx.memory(|m| m.focused());
@@ -452,9 +449,9 @@ fn a_click_on_a_row_opens_no_menu() {
 #[test]
 fn the_last_button_of_a_row_opens_and_closes_its_menu() {
     let mut window = Window::my_mods("row-more", every_kind());
-    let saber = ["Try", "Open folder", "Pack", "Show in Mods"];
+    let saber = ["Try", "Open folder", "Show in Mods"];
     for (button, items) in [
-        ("More @4", &["Open folder", "Pack"][..]),
+        ("More @4", &["Open folder"][..]),
         // The button of another row closes the first menu and opens its own.
         ("More", &saber),
     ] {
@@ -638,7 +635,7 @@ fn a_second_mod_waits_until_kjk_added_the_first_one() {
     window.hold_back(Some(ADD));
     window.pick("Old Cantina", "Add to Restored and fixed");
     window.right_click("Faster Force");
-    assert_eq!(window.menu_items(), ["Open folder", "Pack"]);
+    assert_eq!(window.menu_items(), ["Open folder"]);
     window.key(egui::Key::Escape);
     // The locked question can bring a second add too.
     let to = ask::Elsewhere {

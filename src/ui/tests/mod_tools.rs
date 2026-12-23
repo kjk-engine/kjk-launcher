@@ -1,4 +1,4 @@
-//! `Try` and `Pack` for the mods on Create.
+//! `Try` for the mods on Create.
 
 use super::controller::focus_on;
 use super::create::{every_kind, mine, opened};
@@ -11,24 +11,20 @@ fn rules(id: &str, name: &str) -> Value {
     mine(id, name, K1, &[])
 }
 
-/// Create with two mods. `modes` says how the commands of kjk act.
-pub(super) fn two_mods(name: &str, modes: &[(&str, &str)]) -> Window {
+/// Create with two mods. `mode` says how a trial goes.
+pub(super) fn two_mods(name: &str, mode: &str) -> Window {
     let mods = vec![rules("one", "First Mod"), rules("two", "Second Mod")];
-    let mut window = Window::making(name, mods, modes);
+    let mut window = Window::trying(name, mods, mode);
     window.wait_until("the report of kjk", |window| {
         window.ready().game_there(Game::K1).is_some()
     });
     window
 }
 
-/// The end of the description of a row whose mod kjk packs. A link to a guide
-/// has the word too.
-const PACKING: &str = " · Packing";
-
 /// The words of the notice, or nothing without one.
 fn notice(window: &mut Window) -> String {
     match &window.ready().notice {
-        Some(Notice::Tool(said)) => said.words.clone(),
+        Some(Notice::Failed(said)) => said.words.clone(),
         Some(_) => "another notice".into(),
         None => String::new(),
     }
@@ -41,78 +37,66 @@ pub(super) fn runs(pid: &str) -> bool {
 }
 
 impl Window {
-    /// Create with rows for `mods`. `modes` says how the commands of kjk act.
-    fn making(name: &str, mods: Vec<Value>, modes: &[(&str, &str)]) -> Window {
+    /// Create with rows for `mods`. `mode` says how a trial goes.
+    fn trying(name: &str, mods: Vec<Value>, mode: &str) -> Window {
         let mut window = Window::open(name, "ok", |_| {});
-        for (command, mode) in modes {
-            window.acts(command, mode);
-        }
+        window.trials_go(mode);
         window.list_mods(mods);
         window.ready().open_tab(Tab::Create);
         window.wait_for_my_mods();
         window
     }
 
-    /// Lets the command `kjk mod <command>` act as in `mode` from now on.
-    pub(super) fn acts(&self, command: &str, mode: &str) {
-        fs::write(self.dir.join(command), mode).unwrap();
+    /// Lets every trial go as in `mode` from now on.
+    fn trials_go(&self, mode: &str) {
+        fs::write(self.dir.join("try"), mode).unwrap();
     }
 
-    /// The command lines of `kjk mod <command>` so far.
-    pub(super) fn commands(&self, command: &str) -> Vec<String> {
-        let lines = fs::read_to_string(self.dir.join("commands")).unwrap_or_default();
-        let start = format!("mod {command} ");
-        (lines.lines().filter(|line| line.starts_with(&start)))
-            .map(String::from)
-            .collect()
+    /// The command lines of the trials so far.
+    pub(super) fn trials(&self) -> Vec<String> {
+        let lines = fs::read_to_string(self.dir.join("trials")).unwrap_or_default();
+        lines.lines().map(String::from).collect()
     }
 
-    /// The number of the program that a hanging `kjk mod <command>` started.
-    pub(super) fn started_by(&mut self, command: &str) -> String {
-        let file = self.dir.join(format!("{command}.pid"));
-        self.wait_until("a command that hangs", |_| file.exists());
-        let pid = fs::read_to_string(&file).unwrap();
-        fs::remove_file(file).unwrap();
-        pid.trim().to_string()
+    /// The number of the game of a trial that hangs.
+    pub(super) fn game_of_trial(&mut self) -> String {
+        let file = self.dir.join("try.pid");
+        self.wait_until("a trial that hangs", |_| file.exists());
+        fs::read_to_string(&file).unwrap().trim().to_string()
     }
 
-    /// Lets the command `kjk mod <command>` that waits go on.
-    fn go(&self, command: &str) {
-        fs::write(self.dir.join(format!("{command}.go")), "").unwrap();
-    }
-
-    pub(super) fn command_line(&self, command: &str, id: &str, more: &str) -> String {
-        let folder = self.folder(id);
-        format!(
-            "mod {command} {more}--json --actor You -- {}",
-            folder.display()
-        )
+    /// Ends the game of a trial that waits.
+    fn end_trial(&self) {
+        fs::write(self.dir.join("try.go"), "").unwrap();
     }
 }
 
 #[test]
 fn try_starts_the_mod_like_play_and_the_launcher_stays_open() {
-    let mut window = two_mods("try", &[("try", "wait")]);
+    let mut window = two_mods("try", "wait");
     window.ready().config.skip_splash = true;
     let about = window.about("First Mod");
     window.click("Try");
     window.wait_for("Playing");
-    let line = window.command_line("try", "one", "--window ");
-    window.wait_until("the game", |window| !window.commands("try").is_empty());
-    assert_eq!(window.commands("try"), [line]);
+    window.wait_until("the game", |window| !window.trials().is_empty());
+    let folder = window.folder("one");
+    let line = format!(
+        "mod try --window --json --actor You -- {}",
+        folder.display()
+    );
+    assert_eq!(window.trials(), [line]);
     let env = fs::read_to_string(window.dir.join("try.env")).unwrap();
     assert!(env.contains("KJK_NO_SPLASH=1"), "{env}");
     assert_eq!(window.about("First Mod"), format!("{about} · Playing"));
     for name in ["First Mod", "Second Mod"] {
         assert!(!window.works(name, "Try"), "{name}");
-        assert!(window.offers(name, "Pack"), "{name}");
     }
     window.ready().open_tab(Tab::Mods);
     window.wait_for("Running");
 
     window.ready().open_tab(Tab::Create);
     window.settle();
-    window.go("try");
+    window.end_trial();
     window.wait_until("the end", |window| !window.shows("Playing"));
     assert!(window.works("First Mod", "Try") && window.works("Second Mod", "Try"));
     assert_eq!(notice(&mut window), "");
@@ -120,7 +104,7 @@ fn try_starts_the_mod_like_play_and_the_launcher_stays_open() {
 
 #[test]
 fn the_focus_goes_to_the_row_when_its_button_stops_working() {
-    let mut window = two_mods("tools-focus", &[("try", "wait")]);
+    let mut window = two_mods("tools-focus", "wait");
     window.ready().couch = true;
     window.settle();
     focus_on(&mut window, "Second Mod");
@@ -130,7 +114,7 @@ fn the_focus_goes_to_the_row_when_its_button_stops_working() {
     window.pad(PadAction::Confirm);
     assert!(!window.works("Second Mod", "Try"));
     assert_eq!(window.focused().0, "Second Mod");
-    window.go("try");
+    window.end_trial();
     window.wait_until("the end", |window| window.works("Second Mod", "Try"));
     assert_eq!(window.focused().0, "Second Mod");
 }
@@ -138,7 +122,7 @@ fn the_focus_goes_to_the_row_when_its_button_stops_working() {
 #[test]
 fn the_focus_goes_to_the_row_after_the_menu_of_its_button() {
     at_once(&[true, false], |couch| {
-        let mut window = two_mods(&format!("tools-menu-{couch}"), &[("try", "wait")]);
+        let mut window = two_mods(&format!("tools-menu-{couch}"), "wait");
         window.ready().couch = *couch;
         window.settle();
         focus_on(&mut window, "Try @2");
@@ -170,7 +154,7 @@ fn a_failed_trial_says_why_in_the_words_of_the_player() {
         ),
         ("words", "kjk ended without an answer.", false),
     ] {
-        let mut window = two_mods(&format!("try-{mode}"), &[("try", mode)]);
+        let mut window = two_mods(&format!("try-{mode}"), mode);
         window.click("Try");
         let words = format!("Trying \"First Mod\" did not work. {why}");
         window.wait_for(&words);
@@ -181,20 +165,20 @@ fn a_failed_trial_says_why_in_the_words_of_the_player() {
             assert_eq!(opened(&folder), 1);
         }
         // The next trial starts without the old words.
-        window.acts("try", "wait");
+        window.trials_go("wait");
         window.click("Try @2");
         window.wait_for("Playing");
         assert_eq!(notice(&mut window), "", "{mode}");
-        window.go("try");
+        window.end_trial();
         window.wait_until("the end", |window| !window.ready().game_running());
     }
 }
 
 #[test]
-fn try_and_pack_do_not_work_where_they_cannot() {
+fn try_does_not_work_where_kjk_cannot_start_the_mod() {
     let mut mods = every_kind();
     mods.push(rules("one", "First Mod"));
-    let mut window = Window::making("try-where", mods, &[]);
+    let mut window = Window::trying("try-where", mods, "ok");
     window.wait_until("the report of kjk", |window| {
         window.ready().game_there(Game::K1).is_some()
     });
@@ -207,23 +191,17 @@ fn try_and_pack_do_not_work_where_they_cannot() {
         assert_eq!(window.offers(name, "Try"), why.is_none(), "{name}");
         why.unwrap_or_default()
     };
-    for (name, why, packs) in [
-        ("First Mod", "", true),
+    for (name, why) in [
+        ("First Mod", ""),
         // kjk cannot find KOTOR II here.
-        (
-            "Faster Force",
-            "Choose the KOTOR II folder on Play first.",
-            true,
-        ),
+        ("Faster Force", "Choose the KOTOR II folder on Play first."),
         (
             "Duel Hall",
             "You can try only mods for KOTOR and KOTOR II here.",
-            true,
         ),
-        ("broken-one", "kjk cannot read this mod.", false),
+        ("broken-one", "kjk cannot read this mod."),
     ] {
         assert_eq!(cannot(&mut window, name), why, "{name}");
-        assert_eq!(window.offers(name, "Pack"), packs, "{name}");
         assert!(window.offers(name, "Open folder"), "{name}");
     }
     let button = find(&window.harness, "Try @3");
@@ -242,47 +220,15 @@ fn try_and_pack_do_not_work_where_they_cannot() {
 }
 
 #[test]
-fn pack_says_where_the_file_is() {
-    let mut window = two_mods("pack", &[("pack", "wait")]);
-    window.pick("Second Mod", "Pack");
-    window.wait_for(PACKING);
-    assert!(window.about("Second Mod").ends_with(PACKING));
-    // One pack runs at a time, and the player can go on with the rest.
-    assert!(!window.offers("First Mod", "Pack") && !window.offers("Second Mod", "Pack"));
-    assert!(window.works("Second Mod", "Try"));
-    window.go("pack");
-    let file = format!("{}-0.1.0.kjkmod", window.folder("two").display());
-    window.wait_for(&format!("Packed \"Second Mod\". The file is {file}."));
-    let line = window.command_line("pack", "two", "");
-    assert_eq!(window.commands("pack"), [line]);
-    window.click("Show file");
-    assert_eq!(opened(window.folder("two").parent().unwrap()), 1);
-    assert!(!window.shows(PACKING) && window.offers("First Mod", "Pack"));
-}
-
-#[test]
-fn a_failed_pack_names_the_file_and_the_line() {
-    let mut window = two_mods("pack-mistake", &[("pack", "mistake")]);
-    window.pick("First Mod", "Pack");
-    window.wait_for(
-        "kjk could not pack \"First Mod\". Line 92 of models/w_1.kjkmdl.toml has a mistake (unclosed array, expected `]`).",
-    );
-    assert!(!window.shows("Show file"));
-}
-
-#[test]
-fn closing_the_launcher_ends_a_pack_but_not_a_game() {
-    let modes = [("pack", "hang"), ("try", "hang")];
-    let mut window = two_mods("close", &modes);
-    window.pick("First Mod", "Pack");
-    let pack = window.started_by("pack");
+fn the_game_of_a_trial_goes_on_after_the_launcher() {
+    let mut window = two_mods("close", "hang");
     window.click("Try");
-    let game = window.started_by("try");
-    // The window goes on while both commands hang.
+    let game = window.game_of_trial();
+    // The window goes on during the trial.
     window.click("KOTOR II");
     assert!(window.shows("You have no mods for KOTOR II here yet."));
     window.ready().leave();
-    window.wait_until("the end of the pack", |_| !runs(&pack));
+    window.settle();
     assert!(runs(&game), "the player still plays");
     let kill = std::process::Command::new("kill").arg(&game).status();
     assert!(kill.unwrap().success());

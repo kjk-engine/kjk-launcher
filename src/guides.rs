@@ -11,7 +11,7 @@ pub const GUIDES: [(&str, &str); 5] = [
     ),
     ("Models and pictures", "models-and-pictures.md"),
     ("Code mods", "tier3-spec.md"),
-    ("Packing", "making-a-mod.md#packing-the-mod"),
+    ("Sharing", "making-a-mod.md#sharing-the-mod"),
 ];
 
 /// Where `page` is for the version `tag` of kjk. GitHub has no tag for a kjk

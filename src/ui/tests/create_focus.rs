@@ -205,7 +205,7 @@ fn the_tab_key_reaches_every_control_and_reads_each_line_from_the_left() {
         assert!(!one_line || after, "{pair:?}");
     }
     // The page has a row and up to two buttons for each mod.
-    for wanted in ["Red Saber", "broken-one", "Packing", "Copy", "Other tools"] {
+    for wanted in ["Red Saber", "broken-one", "Sharing", "Copy", "Other tools"] {
         let there = reached.iter().any(|(name, _)| name == wanted);
         assert!(there, "{wanted}: {reached:#?}");
     }
@@ -234,7 +234,7 @@ fn a_page_that_still_loads_does_not_get_the_focus_of_exit() {
         window.settle();
         focus_on(&mut window, "Exit");
         assert_eq!(window.focused().0, "Exit");
-        window.ready().stop_helpers();
+        window.ready().stop_service();
         window.ready().open_tab(tab);
         window.settle();
         assert!(window.shows("Starting mod service"), "{words}");

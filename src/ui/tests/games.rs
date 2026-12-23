@@ -3,10 +3,7 @@
 
 use super::mod_tools::two_mods;
 use super::*;
-use crate::helper::{
-    tests::{goes, runs},
-    Program,
-};
+use crate::helper::{tests::runs, Program};
 use crate::launch::{tests::game_at, ALREADY_OPEN};
 use crate::ui::games::Then;
 
@@ -22,8 +19,8 @@ const STARTS: [(Tab, &str); 3] = [
 
 impl Window {
     /// Create with two mods, for a player who has every game.
-    pub(super) fn with_games(name: &str, modes: &[(&str, &str)]) -> Window {
-        let mut window = two_mods(name, modes);
+    pub(super) fn with_games(name: &str, mode: &str) -> Window {
+        let mut window = two_mods(name, mode);
         window.finds_every_game();
         window.wait_until("the first look at the programs", |window| {
             window.ready().watch.looked()
@@ -74,7 +71,7 @@ impl Window {
     fn warned(&mut self) -> Option<String> {
         match &self.ready().notice {
             Some(Notice::Warn(words)) => Some(words.clone()),
-            Some(Notice::Tool(said)) => Some(said.words.clone()),
+            Some(Notice::Failed(said)) => Some(said.words.clone()),
             _ => None,
         }
     }
@@ -84,7 +81,7 @@ impl Window {
 fn one_way_to_start_a_game_stops_the_others() {
     at_once(&STARTS, |(tab, words)| {
         let name = format!("games-{}", tab.name());
-        let mut window = Window::with_games(&name, &[("try", "wait")]);
+        let mut window = Window::with_games(&name, "wait");
         window.ready().config.keep_open_after_play = true;
         assert_eq!(window.startable(), [true; 3], "{name}");
         window.start_with(*tab, words);
@@ -95,13 +92,13 @@ fn one_way_to_start_a_game_stops_the_others() {
             window.settle();
             assert!(window.shows("Running"), "{name}: {}", tab.name());
         }
-        for command in ["play", "try"] {
-            fs::write(window.dir.join(format!("{command}.go")), "").unwrap();
+        for start in ["play", "try"] {
+            fs::write(window.dir.join(format!("{start}.go")), "").unwrap();
         }
         window.wait_until("the end", |window| !window.ready().game_running());
         assert_eq!(window.startable(), [true; 3], "{name}");
         let games = fs::read_to_string(window.dir.join("games")).unwrap_or_default();
-        assert_eq!(games.lines().count() + window.commands("try").len(), 1);
+        assert_eq!(games.lines().count() + window.trials().len(), 1);
     });
 }
 
@@ -110,7 +107,7 @@ fn one_way_to_start_a_game_stops_the_others() {
 #[test]
 fn a_click_on_play_counts_when_the_words_beside_it_change() {
     const WARNINGS: &str = "1 warning · 1 paused";
-    let mut window = Window::with_games("games-pill", &[]);
+    let mut window = Window::with_games("games-pill", "ok");
     window.ready().config.keep_open_after_play = true;
     let play = window.starts(Tab::Play, "Play")[0].0;
     window.wait_for(WARNINGS);
@@ -131,7 +128,7 @@ fn a_click_on_play_counts_when_the_words_beside_it_change() {
 /// With the settings of a new player, the launcher closes after the start.
 #[test]
 fn a_second_press_of_play_starts_nothing_while_the_launcher_closes() {
-    let mut window = Window::with_games("games-close", &[]);
+    let mut window = Window::with_games("games-close", "ok");
     assert!(!window.ready().config.keep_open_after_play);
     let play = window.starts(Tab::Play, "Play")[0].0;
     let press = |window: &mut Window| {
@@ -152,7 +149,7 @@ fn a_second_press_of_play_starts_nothing_while_the_launcher_closes() {
 
 #[test]
 fn a_game_from_another_launcher_counts_until_it_ends() {
-    let mut window = Window::with_games("games-elsewhere", &[]);
+    let mut window = Window::with_games("games-elsewhere", "ok");
     let mut game = window.game_from_elsewhere();
     // The player comes back to the launcher.
     window.harness.input_mut().focused = false;
@@ -168,7 +165,7 @@ fn a_game_from_another_launcher_counts_until_it_ends() {
 
 #[test]
 fn a_game_that_the_launcher_did_not_see_yet_stops_every_start() {
-    let mut window = Window::with_games("games-unseen", &[]);
+    let mut window = Window::with_games("games-unseen", "ok");
     let mut game = window.game_from_elsewhere();
     for (tab, words) in STARTS {
         window.ready().notice = None;
@@ -182,16 +179,16 @@ fn a_game_that_the_launcher_did_not_see_yet_stops_every_start() {
         window.wait_until("the look", |window| window.ready().watch.looked());
         window.ready().watch.sees_nothing();
     }
-    assert!(window.commands("try").is_empty());
+    assert!(window.trials().is_empty());
     assert!(window.ready().config.launched.is_empty());
     game.end();
 }
 
 #[test]
 fn a_trial_without_its_game_does_not_block_play_for_good() {
-    let mut window = Window::with_games("games-lost", &[("try", "lost")]);
+    let mut window = Window::with_games("games-lost", "lost");
     window.start_with(Tab::Create, "Try");
-    window.wait_until("the trial", |window| !window.commands("try").is_empty());
+    window.wait_until("the trial", |window| !window.trials().is_empty());
     assert!(window.ready().game_running());
     let words = "Trying \"First Mod\" did not work. kjk took too long, so the launcher stopped it.";
     window.wait_for(words);
@@ -200,9 +197,9 @@ fn a_trial_without_its_game_does_not_block_play_for_good() {
 
 #[test]
 fn a_long_trial_goes_on_while_its_game_is_open() {
-    let mut window = Window::with_games("games-long", &[("try", "hang")]);
+    let mut window = Window::with_games("games-long", "hang");
     window.start_with(Tab::Create, "Try");
-    let game = window.started_by("try");
+    let game = window.game_of_trial();
     run_for(&mut window.harness, Duration::from_secs(6));
     assert!(runs(&game));
     assert!(window.ready().game_running());
@@ -215,7 +212,7 @@ fn a_long_trial_goes_on_while_its_game_is_open() {
 type Leaves = (&'static str, fn(&mut Window));
 
 #[test]
-fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
+fn stopping_the_service_never_keeps_the_window_from_drawing() {
     let ways: [Leaves; 5] = [
         ("close", |window| window.ready().leave()),
         ("move", |window| {
@@ -236,17 +233,9 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
         }),
     ];
     at_once(&ways, |(name, leave)| {
-        let folder = format!("helpers-{name}");
-        // The service needs two seconds until the launcher ends it.
-        let mods = vec![super::create::mine("saber-one", "Red Saber", K1, &[])];
-        let mut window = Window::create_with(&folder, "stuck_end", Vec::new());
-        // A command of kjk that does not end by itself.
-        window.acts("pack", "hang");
-        window.list_mods(mods);
-        window.ready().create.due = true;
-        window.wait_for("Red Saber");
-        window.pick("Red Saber", "Pack");
-        let pack = window.started_by("pack");
+        // This service runs until the launcher ends it.
+        let mut window = Window::create_with(&format!("stop-{name}"), "stuck_end", Vec::new());
+        window.wait_for_my_mods();
         let started = Instant::now();
         leave(&mut window);
         window.settle();
@@ -255,14 +244,12 @@ fn stopping_the_helpers_never_keeps_the_window_from_drawing() {
             "{name}: {:?}",
             started.elapsed()
         );
-        if !["play", "another-version"].contains(name) {
-            goes(&pack, name);
-        }
+        window.wait_until(name, |window| !window.ready().service.is_ready());
     });
 }
 
 #[test]
-fn a_job_moves_files_only_once_the_helpers_are_gone() {
+fn a_job_moves_files_only_once_the_service_is_gone() {
     let mut window = Window::create_with("move-later", "stuck_end", Vec::new());
     window.wait_for_my_mods();
     let (ctx, to) = (window.harness.ctx.clone(), window.dir.join("moved"));

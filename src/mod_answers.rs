@@ -1,18 +1,17 @@
-//! What the launcher says after `kjk mod try` and `kjk mod pack` ended. Both
-//! commands answer with one JSON object, also when they failed.
+//! What the launcher says after `kjk mod try` ended. The command answers with
+//! one JSON object, also when the trial failed.
 
 use crate::adding::sentence;
 use crate::command::End;
-use crate::my_mods::{first_problem, problem, LONGEST};
-use crate::service::names::{one_line, quoted};
+use crate::my_mods::{first_problem, problem};
+use crate::service::names::quoted;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// A sentence for the player about a command that ended.
+/// A sentence for the player about a program that did not do what the player
+/// wanted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
-    /// Whether kjk did what the player wanted.
-    pub done: bool,
     pub words: String,
     pub show: Option<Show>,
 }
@@ -56,54 +55,27 @@ pub fn after_trial(end: &End, name: &str, folder: &Path) -> Option<Said> {
             let mistake = first_problem(issues, folder).filter(|_| log.is_none());
             (mistake.unwrap_or_else(|| problem(failure, folder)), log)
         }
-        (None, _) => (other_reason(end, folder)?, None),
+        (None, _) => (other_reason(end, folder), None),
     };
     Some(Said {
-        done: false,
         words: format!("Trying {} did not work. {why}", quoted(name)),
         show: log.and_then(|log| Show::folder_of("Open log folder", &log)),
     })
 }
 
-/// What to say after kjk packed the mod `name` in `folder`, or did not.
-pub fn after_pack(end: &End, name: &str, folder: &Path) -> Option<Said> {
-    let name = quoted(name);
-    if let End::Answer { said, worked: true } = end {
-        let file = said["output"].as_str().filter(|_| said["status"] == "ok");
-        if let Some(file) = file {
-            let place = one_line(file, LONGEST);
-            return Some(Said {
-                done: true,
-                words: format!("Packed {name}. The file is {place}."),
-                show: Show::folder_of("Show file", Path::new(file)),
-            });
-        }
-    }
-    let why = other_reason(end, folder)?;
-    Some(Said {
-        done: false,
-        words: format!("kjk could not pack {name}. {why}"),
-        show: None,
-    })
-}
-
-/// Why a command did not work, or `None` when the launcher stopped it.
-fn other_reason(end: &End, folder: &Path) -> Option<String> {
+/// Why a command did not work that does not say it in `failure`.
+fn other_reason(end: &End, folder: &Path) -> String {
     const NO_ANSWER: &str = "kjk ended without an answer.";
-    Some(match end {
-        End::Stopped => return None,
+    match end {
         End::TooLong => "kjk took too long, so the launcher stopped it.".into(),
         End::NotStarted(why) => format!("kjk could not start. {}", sentence(why)),
         End::NotNow(why) => why.clone(),
         End::NoAnswer => NO_ANSWER.into(),
         End::Answer { said: answer, .. } => {
-            let errors = answer["diagnostics"].as_array().into_iter().flatten();
-            let mut errors = errors.filter(|one| one["severity"] == "error");
-            let first = errors.next().and_then(|one| one["message"].as_str());
-            let words = first.or_else(|| answer["message"].as_str());
+            let words = answer["message"].as_str();
             words.map_or_else(|| NO_ANSWER.into(), |words| problem(words, folder))
         }
-    })
+    }
 }
 
 #[cfg(test)]
@@ -115,10 +87,6 @@ mod tests {
 
     fn trial(end: End) -> Option<Said> {
         after_trial(&end, "Red \"Saber\"", Path::new(FOLDER))
-    }
-
-    fn pack(end: End) -> Option<Said> {
-        after_pack(&end, "Red \"Saber\"", Path::new(FOLDER))
     }
 
     fn answer(said: Value, worked: bool) -> End {
@@ -147,15 +115,13 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_that_ended_well_or_was_stopped_needs_no_words() {
+    fn a_trial_that_ended_well_needs_no_words() {
         assert_eq!(trial(tried(|_| {})), None);
         // A warning about the mod is no reason for a notice.
         let warned = tried(|answer| {
             answer["untrusted_metadata"]["issues"] = json!(["a.toml: no such model"]);
         });
         assert_eq!(trial(warned), None);
-        assert_eq!(trial(End::Stopped), None);
-        assert_eq!(pack(End::Stopped), None);
     }
 
     #[test]
@@ -172,7 +138,6 @@ mod tests {
         let folder = PathBuf::from("/kjk/mods/trials/17-red-saber");
         let button = "Open log folder";
         assert_eq!(said.show, Some(Show { button, folder }));
-        assert!(!said.done);
     }
 
     #[test]
@@ -197,7 +162,7 @@ mod tests {
         let End::Answer { said, .. } = tried(|_| {}) else {
             unreachable!()
         };
-        assert!(!trial(answer(said, false)).unwrap().done);
+        assert!(trial(answer(said, false)).is_some());
     }
 
     #[test]
@@ -240,82 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn a_packed_mod_says_where_its_file_is() {
-        let file = "/kjk/studio/projects/red-saber-0.1.0.kjkmod";
-        let packed = json!({
-            "bytes": 1401,
-            "converted": [],
-            "entries": 3,
-            "mod_id": "red-saber",
-            "output": file,
-            "schema_version": 1,
-            "status": "ok",
-            "version": "0.1.0",
-            "warnings": [],
-        });
-        let said = pack(answer(packed.clone(), true)).unwrap();
-        assert!(said.done);
-        assert_eq!(
-            said.words,
-            format!("Packed \"Red 'Saber'\". The file is {file}.")
-        );
-        let folder = PathBuf::from("/kjk/studio/projects");
-        let button = "Show file";
-        assert_eq!(said.show, Some(Show { button, folder }));
-        // A command that ended with an error made no package.
-        assert!(!pack(answer(packed, false)).unwrap().done);
-    }
-
-    #[test]
-    fn a_file_without_a_folder_has_no_button_and_its_name_stays_on_one_line() {
-        let packed = |file: &str| {
-            let said = pack(answer(json!({ "output": file, "status": "ok" }), true)).unwrap();
-            assert!(said.done);
-            (said.words, said.show.map(|show| show.folder))
-        };
-        let words = |file: &str| format!("Packed \"Red 'Saber'\". The file is {file}.");
-        assert_eq!(packed("a.kjkmod"), (words("a.kjkmod"), None));
-        // The button still opens the folder as kjk named it.
-        assert_eq!(
-            packed("/a\nb\u{202e}/c\nd.kjkmod"),
-            (words("/a b/c d.kjkmod"), Some("/a\nb\u{202e}".into()))
-        );
-        let (long, _) = packed(&format!("/{}.kjkmod", "a".repeat(9000)));
-        assert!(long.chars().count() < 2 * LONGEST);
+    fn a_log_without_a_folder_has_no_button() {
         let failed = tried(|answer| {
             answer["failure"] = json!("The game did not open.");
             answer["log_files"] = json!(["log.txt"]);
         });
         assert_eq!(trial(failed).unwrap().show, None);
-    }
-
-    #[test]
-    fn a_failed_pack_names_the_file_and_the_line() {
-        let refused = |message: &str| {
-            let said = json!({
-                "diagnostics": [
-                    { "code": "KJK-W001", "message": "A warning.", "severity": "warning" },
-                    { "code": "KJK-M004", "hint": "Correct it.", "message": message, "severity": "error" },
-                ],
-                "schema_version": 1,
-                "status": "error",
-            });
-            answer(said, false)
-        };
-        for (message, sentence) in [
-            (
-                "models/w_1.kjkmdl.toml: line 92: unclosed array, expected `]`",
-                "Line 92 of models/w_1.kjkmdl.toml has a mistake (unclosed array, expected `]`).",
-            ),
-            (
-                "/kjk/studio/projects/red-saber/mod.toml: invalid mod.toml syntax: TOML parse error at line 1, column 6\n  |\n1 | id = \"x\n  |      ^\ninvalid basic string\n",
-                "Line 1 of mod.toml has a mistake (invalid basic string).",
-            ),
-        ] {
-            let said = pack(refused(message)).unwrap();
-            let words = format!("kjk could not pack \"Red 'Saber'\". {sentence}");
-            assert_eq!((said.done, said.words), (false, words));
-        }
     }
 
     #[test]
@@ -346,11 +241,9 @@ mod tests {
                 "kjk took too long, so the launcher stopped it.",
             ),
         ] {
-            for said in [trial(end.clone()), pack(end)] {
-                let said = said.unwrap();
-                assert!(said.words.ends_with(reason), "{}", said.words);
-                assert_eq!((said.done, said.show), (false, None));
-            }
+            let said = trial(end).unwrap();
+            assert!(said.words.ends_with(reason), "{}", said.words);
+            assert_eq!(said.show, None);
         }
     }
 }

@@ -85,7 +85,7 @@ impl Ready {
         self.starting.is_some()
             || self.kjk_running
             || self.playing.is_some()
-            || self.create.tools.trying()
+            || self.create.trial.is_some()
             || self.watch.open
             || (self.service.is_ready() && self.service.view().running)
     }
@@ -222,13 +222,13 @@ impl Ready {
         if self.starting.is_some() || self.playing.is_some() || self.kjk_running {
             return;
         }
-        let trying = self.create.tools.trying();
+        let trying = self.create.trial.is_some();
         if trying {
             self.keep_trial();
         }
         let watching = trying || self.watch.open;
         if self.watch.due(watching, came_back) {
-            let trial = self.create.tools.trial_number();
+            let trial = (self.create.trial.as_ref()).and_then(|trial| trial.command.number());
             if trying && trial.is_none() {
                 // The command waits before its start.
                 self.watch.trial_seen = Some(Instant::now());
@@ -281,8 +281,8 @@ impl Ready {
     /// keep Play from working.
     fn keep_trial(&mut self) {
         let seen = *self.watch.trial_seen.get_or_insert_with(Instant::now);
-        if seen.elapsed() > LOST {
-            self.create.tools.give_up_trial();
+        if let Some(trial) = self.create.trial.as_ref().filter(|_| seen.elapsed() > LOST) {
+            trial.command.give_up();
         }
     }
 }

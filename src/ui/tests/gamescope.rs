@@ -98,16 +98,14 @@ fn no_control_opens_the_window_of_another_program() {
             &["Open folder"],
         ),
         (
-            "pack",
+            "guides",
             K1,
             |window| {
                 window.list_mods(every_kind());
                 window.ready().open_tab(Tab::Create);
                 window.wait_for("Red Saber");
-                window.pick("Red Saber", "Pack");
-                window.wait_for("Packed \"Red Saber\".");
             },
-            &["Show file", "Guides", "First mod"],
+            &["Guides", "First mod"],
         ),
         (
             "play",
@@ -132,7 +130,7 @@ fn no_control_opens_the_window_of_another_program() {
 
 #[test]
 fn a_menu_without_an_item_that_works_keeps_the_focus() {
-    // Game Mode has no file manager, and kjk cannot try or pack this mod.
+    // Game Mode has no file manager, and kjk cannot try this mod.
     for couch in [true, false] {
         let mut window = Window::my_mods(&format!("scope-menu-{couch}"), every_kind());
         window.ready().gamescope = true;
@@ -165,7 +163,7 @@ fn a_menu_without_an_item_that_works_keeps_the_focus() {
             assert!(window.ready().create.menu.is_some(), "{press:?} {key:?}");
             assert_eq!(window.focus(), None, "{press:?} {key:?}");
         }
-        assert_eq!(window.commands("pack").len(), 0);
+        assert!(window.trials().is_empty());
         window.key(egui::Key::Escape);
         assert!(window.ready().create.menu.is_none());
         assert_eq!(window.focused().0, "broken-one", "couch: {couch}");

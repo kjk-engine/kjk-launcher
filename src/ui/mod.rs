@@ -329,8 +329,9 @@ enum Notice {
         words: String,
         switch: mod_link::PartSwitch,
     },
-    /// How a trial or a pack ended, with a button that opens a folder.
-    Tool(Said),
+    /// Why a trial or kjk Studio did not work, with a button that opens the
+    /// folder of the log.
+    Failed(Said),
 }
 
 /// The open dialog that adds a build of the player's own.
@@ -766,7 +767,7 @@ impl Ready {
     /// Drops an error notice once an action goes ahead, so an old error
     /// does not stay on screen after the player tried again.
     fn clear_error(&mut self) {
-        if matches!(self.notice, Some(Notice::Error(_) | Notice::Tool(_))) {
+        if matches!(self.notice, Some(Notice::Error(_) | Notice::Failed(_))) {
             self.notice = None;
         }
     }
@@ -919,7 +920,7 @@ impl Ready {
             return;
         }
         let (kind, helpers) = if stop {
-            (JobKind::KjkFiles, self.stop_helpers())
+            (JobKind::KjkFiles, self.stop_service())
         } else {
             (JobKind::Files, self.service.ending().to_vec())
         };
@@ -1925,11 +1926,11 @@ impl Ready {
             Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
             Some(Notice::Undo { words, .. }) => (Status::Ok, words.clone(), Some("Undo")),
             Some(Notice::Academy { words, .. }) => (Status::Ok, words.clone(), None),
-            Some(Notice::Tool(said)) => {
-                let status = if said.done { Status::Ok } else { Status::Error };
+            Some(Notice::Failed(said)) => {
                 // A file manager cannot open in Steam Deck Game Mode.
                 let show = said.show.as_ref().filter(|_| !self.gamescope);
-                (status, said.words.clone(), show.map(|show| show.button))
+                let button = show.map(|show| show.button);
+                (Status::Error, said.words.clone(), button)
             }
             None => return,
         };
@@ -1938,7 +1939,7 @@ impl Ready {
         if click.dismissed {
             self.notice = None;
         }
-        if let Some(Notice::Tool(Said { show, .. })) = &self.notice {
+        if let Some(Notice::Failed(Said { show, .. })) = &self.notice {
             if let Some(show) = show.as_ref().filter(|_| click.action) {
                 launch::open_folder(&show.folder);
             }

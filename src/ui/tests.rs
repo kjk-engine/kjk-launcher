@@ -310,7 +310,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         if let App::Ready(ready) = self.harness.state_mut() {
             ready.leaving = true;
-            crate::helper::wait_for_all(&ready.stop_helpers(), PATIENCE);
+            crate::helper::wait_for_all(&ready.stop_service(), PATIENCE);
         }
         let _ = fs::remove_dir_all(&self.dir);
     }

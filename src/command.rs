@@ -1,8 +1,8 @@
-//! Commands of kjk that run beside the launcher's window, such as a trial of
-//! a mod. Each one runs on a thread of its own and prints one JSON object
-//! when it ends. `crate::helper` starts and ends their programs.
+//! Commands of kjk that run beside the launcher's window. The trial of a mod
+//! prints one JSON object when it ends. `crate::helper` starts and ends the
+//! programs.
 
-use crate::helper::{Ender, Kind, Program, Signal};
+use crate::helper::{Ender, Kind, Program};
 use serde_json::Value;
 use std::io::Read;
 use std::process::{ChildStdout, Command, Stdio};
@@ -38,21 +38,13 @@ pub enum End {
     NotNow(String),
     /// The command took too long, so the launcher stopped it.
     TooLong,
-    /// The launcher stopped the command.
-    Stopped,
-}
-
-/// Why the launcher stops a command.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    Asked,
-    TooLong,
 }
 
 /// What the launcher asks of a command from another thread.
 #[derive(Default)]
 struct Asked {
-    stop: Option<Stop>,
+    /// Whether the command has to stop, because it takes too long.
+    stop: bool,
     /// The program, from its start on.
     program: Option<Ender>,
 }
@@ -63,66 +55,34 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Asked> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What runs before a command starts, on the thread of the command. An error
-/// says why the command cannot start now.
-type Before = Box<dyn FnOnce() -> Result<(), String> + Send>;
-
-/// A command that runs. A helper ends when nobody has this any more, and a
-/// game goes on.
+/// A command that opens a game and ends with it. The game goes on when nobody
+/// has this any more.
 pub struct Running {
     shared: Shared,
     end: Receiver<End>,
-    gone: Signal,
-    kind: Kind,
 }
 
 impl Running {
-    /// Starts `command`, which helps the launcher, and stops it when it takes
-    /// longer than `limit`. `wake` runs once the command ended.
-    pub fn start(
-        command: Command,
-        limit: Option<Duration>,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> Running {
-        Running::with(command, Kind::Helper, limit, Box::new(|| Ok(())), wake)
-    }
-
-    /// Starts `command`, which opens a game and ends with it, once `before`
-    /// allows it.
+    /// Starts `command` on a thread of its own, once `before` allows it. An
+    /// error of `before` says why the command cannot start now. `wake` runs
+    /// once the command ended.
     pub fn start_game(
         command: Command,
         before: impl FnOnce() -> Result<(), String> + Send + 'static,
         wake: impl FnOnce() + Send + 'static,
     ) -> Running {
-        Running::with(command, Kind::Game, None, Box::new(before), wake)
-    }
-
-    fn with(
-        command: Command,
-        kind: Kind,
-        limit: Option<Duration>,
-        before: Before,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> Running {
         let shared = Shared::default();
-        let gone = Signal::default();
         let (tx, end) = mpsc::channel();
-        let (asked, over) = (shared.clone(), gone.clone());
+        let asked = shared.clone();
         std::thread::spawn(move || {
             let end = match before() {
-                Ok(()) => run(command, kind, limit, &asked),
+                Ok(()) => run(command, &asked),
                 Err(why) => End::NotNow(why),
             };
             let _ = tx.send(end);
-            over.give();
             wake();
         });
-        Running {
-            shared,
-            end,
-            gone,
-            kind,
-        }
+        Running { shared, end }
     }
 
     /// How the command ended, or `None` while it runs.
@@ -134,28 +94,14 @@ impl Running {
         }
     }
 
-    /// Stops the command and every program that it started. Does not wait:
-    /// `end` says when they are gone, and `gone` is the signal for it.
-    pub fn stop(&self) {
-        self.stop_as(Stop::Asked);
-    }
-
-    /// Stops the command as one that took too long.
+    /// Stops the command and every program that it started, because it takes
+    /// too long. Does not wait: `end` says when they are gone.
     pub fn give_up(&self) {
-        self.stop_as(Stop::TooLong);
-    }
-
-    fn stop_as(&self, why: Stop) {
         let mut asked = lock(&self.shared);
-        asked.stop.get_or_insert(why);
+        asked.stop = true;
         if let Some(program) = &asked.program {
             program.end();
         }
-    }
-
-    /// The signal that the command is gone.
-    pub fn gone(&self) -> Signal {
-        self.gone.clone()
     }
 
     /// The number of the program, while it runs.
@@ -165,20 +111,12 @@ impl Running {
     }
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        if self.kind == Kind::Helper {
-            self.stop();
-        }
-    }
-}
-
-fn run(mut command: Command, kind: Kind, limit: Option<Duration>, shared: &Shared) -> End {
+fn run(mut command: Command, shared: &Shared) -> End {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    match output(command, kind, limit, shared) {
+    match output(command, Kind::Game, None, shared) {
         Err(end) => end,
         Ok((words, worked)) => match serde_json::from_slice(&words) {
             Ok(said @ Value::Object(_)) => End::Answer { said, worked },
@@ -205,14 +143,9 @@ fn output(
     limit: Option<Duration>,
     shared: &Shared,
 ) -> Result<(Vec<u8>, bool), End> {
-    let stopped = || {
-        lock(shared).stop.map(|why| match why {
-            Stop::Asked => End::Stopped,
-            Stop::TooLong => End::TooLong,
-        })
-    };
-    if let Some(end) = stopped() {
-        return Err(end);
+    let stopped = || lock(shared).stop;
+    if stopped() {
+        return Err(End::TooLong);
     }
     let started = Instant::now();
     let mut program =
@@ -222,10 +155,9 @@ fn output(
     let status = loop {
         let status = program.ended();
         let late = limit.is_some_and(|limit| started.elapsed() > limit);
-        let end = stopped().or_else(|| (late && status.is_none()).then_some(End::TooLong));
-        if let Some(end) = end {
+        if stopped() || (late && status.is_none()) {
             program.end();
-            return Err(end);
+            return Err(End::TooLong);
         }
         if let Some(status) = status {
             break status;
@@ -238,11 +170,8 @@ fn output(
         match words.recv_timeout(TICK) {
             Ok(words) => return Ok((words, status.success())),
             Err(_) if ended.elapsed() > PATIENCE => break,
-            Err(_) => {
-                if let Some(end) = stopped() {
-                    return Err(end);
-                }
-            }
+            Err(_) if stopped() => return Err(End::TooLong),
+            Err(_) => {}
         }
     }
     Err(End::NoAnswer)
@@ -267,6 +196,7 @@ mod tests {
     use super::*;
     use crate::helper::tests::{family, goes, number_file, number_in, runs, shell, FAMILIES};
     use serde_json::json;
+    use std::path::Path;
 
     fn wait(running: &Running) -> End {
         let started = Instant::now();
@@ -279,13 +209,9 @@ mod tests {
         }
     }
 
-    fn end_of(command: Command, limit: Option<Duration>) -> End {
-        let (tx, woken) = mpsc::channel();
-        let end = wait(&Running::start(command, limit, move || {
-            let _ = tx.send(());
-        }));
-        assert!(woken.recv_timeout(PATIENCE).is_ok(), "the window sleeps on");
-        end
+    /// Runs `command` as a game that can start at once.
+    fn game(command: Command) -> Running {
+        Running::start_game(command, || Ok(()), || {})
     }
 
     #[test]
@@ -305,47 +231,44 @@ mod tests {
             (long, End::NoAnswer),
         ];
         for (script, end) in cases {
-            assert_eq!(end_of(shell(script), None), end, "{script}");
+            let (tx, woken) = mpsc::channel();
+            let wake = move || {
+                let _ = tx.send(());
+            };
+            let running = Running::start_game(shell(script), || Ok(()), wake);
+            assert_eq!(wait(&running), end, "{script}");
+            assert!(woken.recv_timeout(PATIENCE).is_ok(), "the window sleeps on");
         }
-        let nowhere = end_of(Command::new("/no/such/kjk"), None);
+        let nowhere = wait(&game(Command::new("/no/such/kjk")));
         assert!(matches!(nowhere, End::NotStarted(why) if !why.is_empty()));
     }
 
-    /// A way to end a command, how long it may run, and how it ends then.
-    type Way = (&'static str, Option<Duration>, fn(Running) -> Option<End>);
+    /// Runs a command until the launcher stops it. The command writes the
+    /// number of its last program into the file, and this returns the number.
+    type Stops = fn(Command, &Path) -> String;
 
     #[test]
     fn a_stopped_command_takes_the_programs_that_it_started_along() {
-        let limit = Some(Duration::from_millis(700));
-        let ways: [Way; 4] = [
-            ("stop", None, |running| {
-                running.stop();
-                Some(wait(&running))
-            }),
-            ("give-up", None, |running| {
+        let ways: [(&str, Stops); 2] = [
+            ("give-up", |command, file| {
+                let running = game(command);
+                let last = number_in(file);
+                assert!(runs(&last));
                 running.give_up();
-                Some(wait(&running))
+                assert_eq!(wait(&running), End::TooLong);
+                last
             }),
-            ("late", limit, |running| Some(wait(&running))),
-            ("drop", None, |running| {
-                drop(running);
-                None
+            ("late", |command, file| {
+                assert_eq!(text_of(command, Duration::from_secs(2)), None);
+                number_in(file)
             }),
         ];
-        for (name, limit, end) in ways {
+        for (name, stop) in ways {
             // The program of the third one ends by itself.
             for (kind, script) in &FAMILIES[..2] {
                 let what = format!("command-{name}-{kind}");
                 let file = number_file(&what);
-                let running = Running::start(family(script, &file), limit, || {});
-                let last = number_in(&file);
-                assert!(runs(&last), "{what}");
-                let expected = match name {
-                    "drop" => None,
-                    "stop" => Some(End::Stopped),
-                    _ => Some(End::TooLong),
-                };
-                assert_eq!(end(running), expected, "{what}");
+                let last = stop(family(script, &file), &file);
                 goes(&last, &what);
             }
         }
@@ -354,25 +277,23 @@ mod tests {
     #[test]
     fn a_program_that_keeps_the_output_open_ends_with_its_command() {
         let file = number_file("command-output");
+        let mut command = shell(FAMILIES[2].1);
+        command.arg("sh").arg(&file).stdout(Stdio::piped());
         let started = Instant::now();
-        let running = Running::start(family(FAMILIES[2].1, &file), None, || {});
-        let last = number_in(&file);
-        assert_eq!(wait(&running), End::NoAnswer);
+        assert_eq!(text_of(command, PATIENCE).as_deref(), Some(""));
         assert!(started.elapsed() < PATIENCE, "it waited for the output");
-        goes(&last, "the output");
+        goes(&number_in(&file), "the output");
     }
 
     #[test]
-    fn stopping_a_command_does_not_wait_and_gives_a_signal() {
-        let running = Running::start(shell("sleep 600"), None, || {});
+    fn a_command_has_a_number_while_it_runs() {
+        let running = game(shell("sleep 600"));
         while running.number().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let gone = running.gone();
-        assert!(!gone.given());
-        running.stop();
-        assert!(gone.wait(PATIENCE), "it goes on");
-        assert_eq!(running.end(), Some(End::Stopped));
+        assert_eq!(running.end(), None);
+        running.give_up();
+        assert_eq!(wait(&running), End::TooLong);
         assert_eq!(running.number(), None);
     }
 
@@ -385,9 +306,9 @@ mod tests {
             Ok(())
         };
         let running = Running::start_game(family("echo 1 > \"$1\"", &file), before, || {});
-        running.stop();
+        running.give_up();
         go.send(()).unwrap();
-        assert_eq!(wait(&running), End::Stopped);
+        assert_eq!(wait(&running), End::TooLong);
         assert!(!file.exists());
         let refused = Running::start_game(shell("exit 0"), || Err("Not now.".into()), || {});
         assert_eq!(wait(&refused), End::NotNow("Not now.".into()));
@@ -396,9 +317,9 @@ mod tests {
     #[test]
     fn a_game_goes_on_when_nobody_waits_for_it() {
         let file = number_file("command-game");
-        let game = Running::start_game(family(FAMILIES[0].1, &file), || Ok(()), || {});
+        let running = game(family(FAMILIES[0].1, &file));
         let last = number_in(&file);
-        drop(game);
+        drop(running);
         std::thread::sleep(4 * TICK);
         assert!(runs(&last));
         let ended = Command::new("kill").arg(&last).status();
