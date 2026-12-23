@@ -620,7 +620,7 @@ fn the_sheet_shows_no_characters_that_turn_text_around() {
 #[test]
 fn a_patch_that_no_longer_fits_its_mods_has_two_fixes() {
     let again = (
-        "Make the patch again with the same choices",
+        "Make the patch again",
         "patch k1cp bigger-blasters --again",
         true,
     );
