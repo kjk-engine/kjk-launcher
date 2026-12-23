@@ -343,6 +343,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
     program
 }
 
+mod ai;
 mod controller;
 mod create;
 mod create_focus;

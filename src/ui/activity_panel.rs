@@ -121,7 +121,7 @@ impl Ready {
                         Mode::ALL.iter().map(|mode| (*mode, mode.label())).collect();
                     mode = widgets::segmented(ui, Some(access.mode), &options);
                     ui.add_space(theme::SPACE_1);
-                    widgets::muted(ui, access.mode.sentence());
+                    widgets::muted(ui, access.sentence());
                     ui.add_space(theme::SPACE_2);
                     widgets::switch(ui, &mut paused, "Pause AI");
                     if let Some(newest) = session.first() {

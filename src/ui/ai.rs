@@ -4,6 +4,12 @@
 use super::*;
 use crate::service::view::Mode;
 
+/// What Off and Pause AI do. kjk refuses everything else then.
+const ONLY_READS: &str = "With Off, and while AI is paused, an AI can only read your mods. It cannot change, make, build, try or pack a mod, and it cannot make pictures of one.";
+
+/// The switch is in the window of kjk Studio, so the launcher only names it.
+const IN_STUDIO: &str = "An AI with access can also work in kjk Studio, but only while the switch \"AI access\" in kjk Studio is on.";
+
 impl Ready {
     pub(super) fn ai_page(&mut self, ui: &mut egui::Ui) {
         self.ai_access(ui);
@@ -34,7 +40,7 @@ impl Ready {
                 let mode = widgets::segmented(ui, access.map(|a| a.mode), &options);
                 if let Some(access) = access {
                     ui.label(widgets::text(
-                        access.mode.sentence(),
+                        access.sentence(),
                         Text::Label,
                         theme::INK_FAINT,
                     ));
@@ -44,10 +50,8 @@ impl Ready {
                 (mode, pause)
             })
             .inner;
-        widgets::muted(
-            ui,
-            "While AI is paused, AIs can read your mods but cannot change them.",
-        );
+        widgets::muted(ui, ONLY_READS);
+        widgets::muted(ui, IN_STUDIO);
         if access.is_none() {
             widgets::muted(
                 ui,

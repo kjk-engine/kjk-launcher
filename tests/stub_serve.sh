@@ -119,6 +119,9 @@ ai_added=false
 
 # The active profile of KOTOR.
 active=restored
+# The player's choices for AIs.
+access=allow
+ai_paused=false
 # The mods of KOTOR's profile that are off, between spaces.
 mods_off=" robes "
 
@@ -466,7 +469,12 @@ while IFS= read -r line; do
       case "$active" in restored) first=false second=true ;; *) first=true second=false ;; esac
       reply "$id" '[{"slug":"default-k1","name":"Default","game":"k1","active":'$first',"locked":false,"mods":1},{"slug":"restored","name":"'$turn'Restored and fixed","game":"k1","active":'$second',"locked":'$locked',"mods":4},{"slug":"default-tsl","name":"Default","game":"tsl","active":true,"locked":false,"mods":0}]' ;;
     *:access)
-      reply "$id" '{"mode":"allow","paused":false}' ;;
+      case "$line" in
+        *'"change":"pause"'*) ai_paused=true ;;
+        *'"change":"resume"'*) ai_paused=false ;;
+        *'"change":"'*) access=$(field "$line" change) ;;
+      esac
+      reply "$id" "{\"mode\":\"$access\",\"paused\":$ai_paused}" ;;
     *:history)
       mine=
       if [ "$rev" -gt 3 ]; then

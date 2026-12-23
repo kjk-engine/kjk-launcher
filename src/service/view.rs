@@ -399,6 +399,27 @@ pub struct Access {
     pub paused: bool,
 }
 
+impl Access {
+    /// Why an AI may only read now, or `None` when it may do more.
+    pub fn only_reads(self) -> Option<&'static str> {
+        match (self.mode, self.paused) {
+            (Mode::Off, _) => Some("AI access is off"),
+            (_, true) => Some("AI is paused"),
+            _ => None,
+        }
+    }
+
+    /// The sentence under the buttons.
+    pub fn sentence(self) -> &'static str {
+        match self.mode {
+            Mode::Off => "Your AI reads mods only.",
+            _ if self.paused => "AI is paused. Your AI reads mods only.",
+            Mode::Allow => "Your AI changes mods and tells you.",
+            Mode::Ask => "Your AI asks before changing mods.",
+        }
+    }
+}
+
 /// The three AI access modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -427,15 +448,6 @@ impl Mode {
             Mode::Allow => "Allow",
             Mode::Ask => "Ask first",
             Mode::Off => "Off",
-        }
-    }
-
-    /// The sentence under the buttons.
-    pub fn sentence(self) -> &'static str {
-        match self {
-            Mode::Allow => "Your AI changes mods and tells you.",
-            Mode::Ask => "Your AI asks before changing mods.",
-            Mode::Off => "Your AI reads mods only.",
         }
     }
 }

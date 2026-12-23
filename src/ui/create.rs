@@ -11,7 +11,7 @@ use super::*;
 use crate::adding::has_profiles;
 use crate::kept::Later;
 use crate::my_mods::{self, MyMod};
-use crate::service::view::{Listing, ModRow, View};
+use crate::service::view::{Access, Listing, ModRow, View};
 use crate::service::Query;
 use serde_json::json;
 use std::path::Path;
@@ -225,14 +225,9 @@ impl Ready {
                 ui.spacing_mut().item_spacing.y = theme::SPACE_1;
                 let words = "You have no mods here yet.";
                 ui.label(widgets::text(words, Text::Heading, theme::INK));
-                widgets::muted(
-                    ui,
-                    if self.can_have_studio() {
-                        "Make one in kjk Studio, or ask your AI to make one."
-                    } else {
-                        "Ask your AI to make one, such as a new lightsaber."
-                    },
-                );
+                let access = self.service.view().access;
+                let stopped = access.and_then(Access::only_reads);
+                widgets::muted(ui, how_to_make(self.can_have_studio(), stopped));
             });
             return Needs::default();
         }
@@ -576,6 +571,23 @@ enum InMods {
     Shown,
     /// The profile with this name does not have the mod.
     CanAdd(String),
+}
+
+/// How the player gets a first mod. `studio` says whether kjk Studio can open,
+/// and `stopped` says why an AI may only read.
+fn how_to_make(studio: bool, stopped: Option<&str>) -> String {
+    match (studio, stopped) {
+        (true, None) => "Make one in kjk Studio, or ask your AI to make one.".into(),
+        (false, None) => "Ask your AI to make one, such as a new lightsaber.".into(),
+        (studio, Some(why)) => {
+            let own = if studio {
+                "Make one in kjk Studio. "
+            } else {
+                ""
+            };
+            format!("{own}Your AI cannot make one, because {why}.")
+        }
+    }
 }
 
 fn card_id(one: &MyMod) -> egui::Id {

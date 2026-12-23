@@ -79,9 +79,14 @@ changes an AI or the command line makes, so the window shows them at once.
   that the mod manager needs a newer kjk.
 
 The AI page of Settings sets what AIs may do with the mods (Allow, Ask first
-or Off) and has Pause AI. It also shows how to connect an AI tool. Every
-setup uses the kjk command in the kjk folder, `bin/kjk` (`bin\kjk.exe` on
-Windows). The launcher points that command at the version selected for Play,
+or Off) and has Pause AI. With Off, and while AI is paused, an AI can only read
+your mods. It cannot change, make, build, try or pack a mod, and it cannot make
+pictures of one. An AI with access can also work in kjk Studio, but only while
+the switch "AI access" in kjk Studio is on.
+
+The AI page also shows how to connect an AI tool. Every setup uses the kjk
+command in the kjk folder, `bin/kjk` (`bin\kjk.exe` on Windows). The launcher
+points that command at the version selected for Play,
 and points it again when you select another version. On macOS and Linux the
 command is a small shell script. On Windows it is a copy of
 `kjk-launcher-cli.exe` that reads the selected version from `bin\kjk.target`.

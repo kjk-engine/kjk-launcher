@@ -364,6 +364,13 @@ fn an_empty_page_names_kjk_studio_when_the_player_can_have_it() {
             window.settle();
             assert!(window.shows(words), "{words}: {:#?}", window.words());
         }
+        // While an AI may only read, only kjk Studio is left.
+        window.ready().gamescope = false;
+        window.ready().service.set_paused(true);
+        let why = "Your AI cannot make one, because AI is paused.";
+        window.wait_for(why);
+        let left = window.shows(&format!("Make one in kjk Studio. {why}"));
+        assert_eq!(left, words == with);
     }
 }
 
