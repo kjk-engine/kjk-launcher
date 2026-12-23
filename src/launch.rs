@@ -70,6 +70,8 @@ pub enum PlayNow {
 /// selected version's folder is gone, an update is offered, a game folder
 /// is missing, a game is open already, or the backup failed.
 pub fn play_now(paths: &Paths, config: &mut Config, offered: bool) -> PlayNow {
+    // The selected version comes back after an install that never ended.
+    install::clean_leftovers(paths);
     let Some(tag) = config.current.clone() else {
         return PlayNow::NeedsWindow(
             "No version of kjk is installed yet. Install one, then press Play.".into(),
@@ -726,6 +728,25 @@ pub(crate) mod tests {
             play_now(&paths, &mut config, false),
             PlayNow::NeedsWindow(_)
         ));
+    }
+
+    /// The computer went off while a new kjk took the place of this one.
+    #[test]
+    fn play_now_finds_a_version_that_an_install_moved_away() {
+        let paths = scratch("moved-away");
+        let version = crate::studio::tests::version_in(&paths, "v0.19.0");
+        std::fs::rename(&version.dir, paths.versions.join("0.19.0.replaced")).unwrap();
+        assert!(install::installed(&paths).is_empty());
+        let mut config = Config {
+            current: Some(version.tag.clone()),
+            ..Config::default()
+        };
+        let PlayNow::NeedsWindow(why) = play_now(&paths, &mut config, true) else {
+            panic!("a new version is offered");
+        };
+        assert_eq!(why, UPDATE_OFFERED);
+        assert!(version.dir.exists());
+        let _ = std::fs::remove_dir_all(&paths.root);
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub mod my_mods;
 pub mod notes;
 pub mod own;
 pub mod pad;
+pub(crate) mod place;
 pub mod run;
 pub mod running;
 pub mod selfupdate;

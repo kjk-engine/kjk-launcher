@@ -62,7 +62,9 @@ pub(crate) fn unpack(archive: &Path, into: &Path, progress: &Progress) -> Result
             use std::os::unix::fs::PermissionsExt;
             let _ = file.set_permissions(fs::Permissions::from_mode(mode & 0o777));
         }
-        Ok(())
+        // Without this, files can be empty when the computer goes off after
+        // the old version is deleted.
+        file.sync_all().map_err(written)
     })
 }
 

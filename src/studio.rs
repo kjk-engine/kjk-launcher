@@ -5,14 +5,12 @@
 
 use crate::config::Paths;
 use crate::github::{self, compare, Release};
-use crate::install::{self, Installed, Progress, PARTIAL, REMOVING};
+use crate::install::{self, Installed, Progress};
 use crate::launch::Programs;
-use crate::lock::lock;
-use crate::log;
+use crate::place::{self, Place};
 use crate::versions::title;
 use std::cmp::Ordering;
-use std::fs::{self, File, TryLockError};
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,21 +18,13 @@ pub const NAME: &str = "kjk Studio";
 
 /// The folder of kjk Studio in the folder of its version.
 const FOLDER: &str = "studio";
-/// The kjk Studio of before, until the new one is in its place.
-const OLD: &str = "studio.old";
-/// The file that a launcher locks while it changes the kjk Studio of a
-/// version.
-const LOCK: &str = "studio.lock";
-/// How long the launcher waits for that lock. A program that a launcher
-/// starts at that moment keeps the lock for some milliseconds.
-const LOCKED: Duration = Duration::from_millis(500);
 
 fn folder(version: &Installed) -> PathBuf {
     version.dir.join(FOLDER)
 }
 
-fn staging(version: &Installed) -> PathBuf {
-    version.dir.join(format!("{FOLDER}{PARTIAL}"))
+fn place(version: &Installed) -> Place {
+    Place::inside(&version.dir, FOLDER)
 }
 
 /// kjk Studio of one version, as it is on the disk.
@@ -170,93 +160,43 @@ fn has_studio(release: &Release) -> bool {
     release.studio_package().is_some() && release.sums().is_some()
 }
 
-/// Downloads the kjk Studio of `release`, checks it, unpacks it beside the
-/// folder `studio` of `version`, and gives it that name. An install that
-/// fails leaves nothing behind. An error is a sentence for the player, or
-/// `CANCELLED`.
+/// Downloads the kjk Studio of `release`, checks it, and puts it into the
+/// folder `studio` of `version`. The one of before stays until the new one is
+/// complete. An error is a sentence for the player, or `CANCELLED`.
 pub fn install(
     version: &Installed,
     release: &Release,
     downloads: &Path,
     progress: &Progress,
 ) -> Result<(), String> {
-    there(version)?;
     let package = release.studio_package().ok_or(install::NO_PACKAGE)?;
-    let _alone = alone(version)?;
-    not_open(version)?;
-    let staged = staging(version);
-    let done = install::fetch_package(release, package, downloads, &staged, progress)
-        .and_then(|()| place(version, &staged, progress));
-    if done.is_err() {
-        let _ = fs::remove_dir_all(&staged);
-        // The download made the folder of a version again that the player
-        // uninstalled meanwhile. A folder with files in it stays.
-        let _ = fs::remove_dir(&version.dir);
-    }
-    done
-}
-
-/// Moves the unpacked kjk Studio in `staged` to its folder.
-fn place(version: &Installed, staged: &Path, progress: &Progress) -> Result<(), String> {
-    there(version)?;
-    if program_in(staged).is_none() {
-        return Err(format!("The package has no {NAME} in it."));
-    }
-    progress.lock()?;
-    // The player can have opened it during the download.
-    not_open(version)?;
-    replace(&version.dir, staged).map_err(|e| {
-        let folder = folder(version);
-        format!("The launcher could not replace {}: {e}.", folder.display())
+    install_from(version, progress, |new| {
+        install::fetch_package(release, package, downloads, new, progress)
     })
 }
 
-/// Lets the folder `staged` take the place of the kjk Studio in `dir`. The
-/// old one is deleted only after that. It comes back when the new one cannot
-/// take its place.
-fn replace(dir: &Path, staged: &Path) -> io::Result<()> {
-    settle(dir);
-    let (folder, old) = (dir.join(FOLDER), dir.join(OLD));
-    if folder.exists() {
-        fs::rename(&folder, &old)?;
-    }
-    let replaced = fs::rename(staged, &folder);
-    settle(dir);
-    replaced
-}
-
-/// Deletes the old kjk Studio in `dir` when there is a new one, and puts it
-/// back when there is none.
-fn settle(dir: &Path) {
-    let (folder, old) = (dir.join(FOLDER), dir.join(OLD));
-    if !old.exists() {
-        return;
-    }
-    let settled = if folder.exists() {
-        install::delete_folder(&old)
-    } else {
-        fs::rename(&old, &folder)
-    };
-    if let Err(e) = settled {
-        log::line(format!("studio: {}: {e}", old.display()));
-    }
-}
-
-/// The lock on the kjk Studio of `version`, or the sentence that another
-/// launcher has it. On a disk without locks there is none, and the launcher
-/// goes on.
-fn alone(version: &Installed) -> Result<Option<File>, String> {
-    match lock(&version.dir.join(LOCK), LOCKED) {
-        Ok(file) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "Another launcher installs or removes the {NAME} of {} now. Wait until it is done, then try again.",
-            title(&version.tag)
-        )),
-        Err(TryLockError::Error(e)) => {
-            log::line(format!("studio: no lock in {}: {e}", version.dir.display()));
-            Ok(None)
+/// As `install`, with the files that `fetch` puts into a new folder.
+fn install_from(
+    version: &Installed,
+    progress: &Progress,
+    fetch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    there(version)?;
+    let free = || not_open(version);
+    let done = place(version).install(&version.tag, progress, free, |new| {
+        fetch(new)?;
+        there(version)?;
+        match program_in(new) {
+            Some(_) => Ok(()),
+            None => Err(format!("The package has no {NAME} in it.")),
         }
+    });
+    if done.is_err() {
+        // The download made the folder of a version again that the player
+        // deleted meanwhile. A folder with files in it stays.
+        let _ = fs::remove_dir(&version.dir);
     }
+    done
 }
 
 /// Removes the kjk Studio that the launcher installed for `version`.
@@ -267,10 +207,10 @@ pub fn remove(version: &Installed) -> Result<(), String> {
             title(&version.tag)
         ));
     }
-    let _alone = alone(version)?;
+    let _alone = place(version).alone(&version.tag)?;
     not_open(version)?;
     let folder = folder(version);
-    install::delete_folder(&folder)
+    place::delete_folder(&folder)
         .map_err(|e| format!("The launcher could not delete {}: {e}.", folder.display()))
 }
 
@@ -299,9 +239,8 @@ fn there(version: &Installed) -> Result<(), String> {
 /// a newer one.
 const LEFT: Duration = Duration::from_secs(60 * 60);
 
-/// Deletes what an install or a removal left that did not end, as when the
-/// computer went off. An old kjk Studio comes back when the new one did not
-/// take its place.
+/// Deletes what installs, removals and downloads of kjk Studio left that did
+/// not end.
 pub fn clean_leftovers(paths: &Paths) {
     let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     let named = |entry: &fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
@@ -311,21 +250,7 @@ pub fn clean_leftovers(paths: &Paths) {
     };
     for version in entries(&paths.versions) {
         let dir = version.path();
-        for entry in entries(&dir) {
-            let name = named(&entry);
-            if name.starts_with(FOLDER) && name.ends_with(REMOVING) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-        let partial = dir.join(format!("{FOLDER}{PARTIAL}"));
-        if !partial.exists() && !dir.join(OLD).exists() {
-            continue;
-        }
-        // Another launcher that installs kjk Studio now has the lock.
-        if let Ok(_alone) = lock(&dir.join(LOCK), LOCKED) {
-            settle(&dir);
-            let _ = fs::remove_dir_all(partial);
-        }
+        place::clean(&dir, FOLDER, |name| Place::inside(&dir, name));
     }
     for entry in entries(&paths.downloads) {
         if named(&entry).starts_with(github::STUDIO) && old(&entry) {
@@ -422,15 +347,6 @@ pub(crate) mod tests {
         tar.into_inner().unwrap().finish().unwrap()
     }
 
-    /// The package of kjk Studio with the words `words` in its program.
-    fn studio_package(zipped: bool, words: &str) -> Vec<u8> {
-        let files = [
-            (packed_program(), words.as_bytes()),
-            ("data/lights/fittings.toml", b""),
-        ];
-        package(zipped, &files)
-    }
-
     /// Answers the requests of the launcher as GitHub does, on this computer
     /// only: `sums` for the checksums and `package` for every other file. A
     /// server that stops says so through the channel, and once more when the
@@ -487,7 +403,7 @@ pub(crate) mod tests {
         NoSums,
         /// The server needs a long time for each file, and sends all of it.
         Slow,
-        /// The package has no kjk Studio.
+        /// The package has no program.
         Empty,
     }
 
@@ -500,14 +416,27 @@ pub(crate) mod tests {
     /// As `served`, with the channel of `serve`.
     fn served_by(wrong: Wrong, zipped: bool) -> (Release, mpsc::Receiver<()>) {
         let mut release = with_studio(release(TAG, "2027-01-10T10:00:00Z", false));
-        let asset = release.assets.last_mut().unwrap();
         if zipped {
+            let asset = release.assets.last_mut().unwrap();
             asset.name = asset.name.replace(".tar.gz", ".zip");
         }
-        let bytes = match wrong {
-            Wrong::Empty => package(zipped, &[("README.txt", b"no program")]),
-            _ => studio_package(zipped, "new"),
+        let stopped = serve_last(&mut release, packed_program(), wrong);
+        (release, stopped)
+    }
+
+    /// Lets a server on this computer send the last package of `release`. It
+    /// has `program`, whose words are "new".
+    pub(crate) fn serve_last(
+        release: &mut Release,
+        program: &str,
+        wrong: Wrong,
+    ) -> mpsc::Receiver<()> {
+        let asset = release.assets.last_mut().unwrap();
+        let files: [(&str, &[u8]); 2] = match wrong {
+            Wrong::Empty => [("README.txt", b"no program"), ("data/a.txt", b"")],
+            _ => [(program, b"new"), ("data/lights/fittings.toml", b"")],
         };
+        let bytes = package(asset.name.ends_with(".zip"), &files);
         let hash: String = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -525,18 +454,18 @@ pub(crate) mod tests {
             browser_download_url: format!("{address}/SHA256SUMS"),
             size: 0,
         });
-        (release, stopped)
+        stopped
     }
 
-    /// The names in `dir`, sorted. The empty file `LOCK` stays for good, so
-    /// it is left out.
+    /// The names in `dir`, sorted. The empty lock files stay for good, so they
+    /// are left out.
     pub(crate) fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name != LOCK)
+            .filter(|name| !name.ends_with(".lock"))
             .collect();
         names.sort();
         names
@@ -608,6 +537,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// A download that ended, in the folder `new`.
+    fn unpacked(new: &Path) -> Result<(), String> {
+        studio_in(new, "new");
+        Ok(())
+    }
+
     #[test]
     fn cancel_ends_a_download_that_the_server_stopped() {
         for wrong in [Wrong::Stops, Wrong::NoSums] {
@@ -630,9 +565,7 @@ pub(crate) mod tests {
             assert_eq!(names(&paths.downloads), [""; 0]);
 
             // Cancel right before the last step stops it too.
-            let staged = staging(&version);
-            studio_in(&staged, "new");
-            let stopped = place(&version, &staged, &progress);
+            let stopped = install_from(&version, &progress, unpacked);
             assert_eq!(stopped, Err(install::CANCELLED.to_string()));
             assert_eq!(find(&version), None);
             let _ = fs::remove_dir_all(&paths.root);
@@ -645,8 +578,8 @@ pub(crate) mod tests {
         let program = studio_in(&folder(&version), "old");
         let release = served(Wrong::Nothing, false);
         let again = || install(&version, &release, &paths.downloads, &Progress::default());
-        let other = alone(&version).unwrap().unwrap();
-        let words = "Another launcher installs or removes the kjk Studio of kjk 0.27.0 now.";
+        let other = place(&version).alone(TAG).unwrap().unwrap();
+        let words = "Another launcher changes the files of kjk 0.27.0 now.";
         for refused in [again(), remove(&version)] {
             let refused = refused.unwrap_err();
             assert!(refused.starts_with(words), "{refused}");
@@ -659,48 +592,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_old_studio_comes_back_when_the_new_one_cannot_take_its_place() {
-        let (paths, version) = scratch("back");
-        studio_in(&folder(&version), "old");
-        let files = names(&version.dir);
-        let of = |version| fs::read_to_string(find(version).unwrap().program).unwrap();
-        // The new one is not there.
-        assert!(replace(&version.dir, &staging(&version)).is_err());
-        assert_eq!(
-            (of(&version), names(&version.dir)),
-            ("old".into(), files.clone())
-        );
-
-        // The computer went off before the new one had its place, and then
-        // after it had it.
-        for (new, stays) in [(None, "old"), (Some("new"), "new")] {
-            fs::rename(folder(&version), version.dir.join(OLD)).unwrap();
-            if let Some(words) = new {
-                studio_in(&folder(&version), words);
-            }
-            clean_leftovers(&paths);
-            assert_eq!(
-                (of(&version), names(&version.dir)),
-                (stays.into(), files.clone())
-            );
-        }
-        let _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
     fn a_version_that_goes_away_during_the_download_does_not_come_back() {
         let (paths, version) = scratch("gone");
-        let staged = staging(&version);
-        fs::remove_dir_all(&version.dir).unwrap();
+        let goes_away = |new: &Path| {
+            fs::remove_dir_all(&version.dir).unwrap();
+            unpacked(new)
+        };
+        let refused = install_from(&version, &Progress::default(), goes_away);
         let release = served(Wrong::Nothing, false);
-        let refused = install(&version, &release, &paths.downloads, &Progress::default());
-        let why = "kjk 0.27.0 is not installed.";
-        assert_eq!(refused.unwrap_err(), why);
+        let again = install(&version, &release, &paths.downloads, &Progress::default());
+        for refused in [refused, again] {
+            assert_eq!(refused.unwrap_err(), "kjk 0.27.0 is not installed.");
+        }
         assert!(!version.dir.exists());
-
-        studio_in(&staged, "new");
-        let refused = place(&version, &staged, &Progress::default());
-        assert_eq!(refused.unwrap_err(), why);
         let _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -827,15 +731,15 @@ pub(crate) mod tests {
             ..Config::default()
         };
         // A kjk that Studio started has its files there too.
-        let mut running = game_at(&folder(&version));
+        let mut running = None;
+        let during = install_from(&version, &Progress::default(), |new| {
+            running = Some(game_at(&folder(&version)));
+            unpacked(new)
+        });
+        let mut running = running.unwrap();
         let open = "The kjk Studio of kjk 0.27.0 is open.";
         let again = install(&version, &release, &paths.downloads, &Progress::default());
-        // This one opened during the download.
-        let staged = staging(&version);
-        studio_in(&staged, "new");
-        let placed = place(&version, &staged, &Progress::default());
-        fs::remove_dir_all(&staged).unwrap();
-        for refused in [remove(&version), again, placed] {
+        for refused in [remove(&version), again, during] {
             let refused = refused.unwrap_err();
             assert!(refused.contains(open), "{refused}");
         }
@@ -869,7 +773,7 @@ pub(crate) mod tests {
         let old = std::time::SystemTime::now() - 2 * LEFT;
         let (now, before) = (None, Some(old));
         // Another launcher installs kjk Studio.
-        let other = alone(&version).unwrap();
+        let other = place(&version).alone(TAG).unwrap();
         let mut cases = Vec::new();
         for (place, name, changed, stays) in [
             (&version.dir, "studio.removing", now, false),
@@ -897,7 +801,7 @@ pub(crate) mod tests {
         }
         drop(other);
         clean_leftovers(&paths);
-        assert!(!staging(&version).exists());
+        assert!(!version.dir.join("studio.partial").exists());
         assert!(find(&version).is_some());
         let _ = fs::remove_dir_all(&paths.root);
     }

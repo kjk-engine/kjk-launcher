@@ -37,6 +37,9 @@ Version 0.1.0 cannot update itself. Replace it with 0.2.0 by hand once.
   installed version except the selected one.
 - A version stays while kjk, its save editor or its kjk Studio is open. The
   launcher asks you to close the program first.
+- When an install stops, for example because the computer goes off, the files
+  that were there before stay. The launcher puts them back the next time it
+  starts. Two launchers never change the same version at the same time.
 - Before a version starts for the first time, the launcher makes a backup of
   kjk's saves and settings. A newer version can change a save so that an
   older version cannot read it. The Saves page of Settings lists the backups

@@ -1,11 +1,12 @@
 //! Installed versions, each in its own folder under `versions/`, and
-//! installing one: download, check against `SHA256SUMS`, unpack into a
-//! `.partial` folder, then rename it into place.
+//! installing one: download, check against `SHA256SUMS`, unpack into a folder
+//! beside the old one, then let it take the place (`place.rs`).
 
-use crate::config::{file_safe, write_atomic, Config, Paths};
+use crate::config::{file_safe, Config, Paths};
 use crate::folders::not_while_drawing;
 use crate::github::{self, compare, Asset, Release};
 use crate::launch::Programs;
+use crate::place::{self, Place};
 use crate::unpack;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +18,6 @@ use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 const META: &str = "kjk-launcher.json";
-pub(crate) const PARTIAL: &str = ".partial";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installed {
@@ -82,8 +82,6 @@ pub fn is_app(program: &Path) -> bool {
     program.extension().is_some_and(|ext| ext == "app")
 }
 
-pub(crate) const REMOVING: &str = ".removing";
-
 /// A version's folder name: `0.19.0` for `v0.19.0`; other tags as they are.
 pub fn folder_for(tag: &str) -> String {
     let bare = tag
@@ -111,10 +109,7 @@ pub fn installed(paths: &Paths) -> Vec<Installed> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            !name.ends_with(PARTIAL) && !name.ends_with(REMOVING)
-        })
+        .filter(|entry| !place::is_helper(&entry.file_name().to_string_lossy()))
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| {
             let dir = entry.path();
@@ -164,21 +159,13 @@ pub fn entry_size(entry: &fs::DirEntry) -> u64 {
     }
 }
 
-/// Deletes what is left of earlier uninstalls that could not finish, of
-/// installs of kjk Studio, and of downloads of the new lighting that never
-/// ended.
+/// Deletes what is left of installs, uninstalls and downloads that never
+/// ended. A version comes back when the new one did not take its place.
 pub fn clean_leftovers(paths: &Paths) {
     crate::lighting::clean_downloads(&paths.downloads);
+    let version = |name: &str| Place::of_version(&paths.versions.join(name));
+    place::clean(&paths.versions, "", version);
     crate::studio::clean_leftovers(paths);
-    for entry in fs::read_dir(&paths.versions)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if entry.file_name().to_string_lossy().ends_with(REMOVING) {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 /// The installed version or the build the player added with this tag.
@@ -383,42 +370,52 @@ pub(crate) fn not_open(programs: &Programs, folder: &Path, tag: &str) -> Result<
     }
 }
 
+/// Installs the kjk of `release`. A version with its name stays until the new
+/// one is complete.
 pub fn install(paths: &Paths, release: &Release, progress: &Progress) -> Result<Installed, String> {
-    let name = folder_for(&release.tag_name);
-    let staging = paths.versions.join(format!("{name}{PARTIAL}"));
-    let target = paths.versions.join(&name);
     let package = release.package().ok_or(NO_PACKAGE)?;
-    let fetched = fetch_package(release, package, &paths.downloads, &staging, progress);
-    let unpacked = fetched.and_then(|()| {
-        if !game_exe(&staging).exists() {
+    install_from(paths, release, progress, |new| {
+        fetch_package(release, package, &paths.downloads, new, progress)
+    })
+}
+
+/// As `install`, with the files that `fetch` puts into a new folder.
+fn install_from(
+    paths: &Paths,
+    release: &Release,
+    progress: &Progress,
+    fetch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Installed, String> {
+    let tag = &release.tag_name;
+    let version = Installed {
+        tag: tag.clone(),
+        published_at: release.published_at.clone(),
+        prerelease: release.prerelease,
+        installed_at: chrono::Local::now().to_rfc3339(),
+        dir: paths.versions.join(folder_for(tag)),
+        adopted: false,
+        program: None,
+    };
+    let free = || not_open(&Programs::now(), &version.dir, tag);
+    let installed = Place::of_version(&version.dir).install(tag, progress, free, |new| {
+        fetch(new)?;
+        if !game_exe(new).exists() {
             return Err("The package has no kjk in it.".to_string());
         }
-        progress.lock()?;
-        let meta = Installed {
-            tag: release.tag_name.clone(),
-            published_at: release.published_at.clone(),
-            prerelease: release.prerelease,
-            installed_at: chrono::Local::now().to_rfc3339(),
-            dir: target.clone(),
-            adopted: false,
-            program: None,
-        };
-        let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
-        write_atomic(&staging.join(META), &json)?;
-        if target.exists() {
-            not_open(&Programs::now(), &target, &release.tag_name)?;
-            delete_folder(&target).map_err(|e| {
-                format!("The launcher could not replace {}: {e}.", target.display())
-            })?;
-        }
-        fs::rename(&staging, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        Ok(meta)
+        let about = serde_json::to_vec_pretty(&version).map_err(|e| e.to_string())?;
+        let meta = new.join(META);
+        write_to_disk(&meta, &about).map_err(|e| format!("{}: {e}", meta.display()))
     });
-    if unpacked.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
     progress.stage("Installed");
-    unpacked
+    installed.map(|()| version)
+}
+
+/// Writes the new file `file`, and waits until the disk has it. Without that,
+/// the file can be empty when the computer goes off soon after.
+fn write_to_disk(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(file)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 pub(crate) fn expected_hash(sums: &str, file: &str) -> Option<String> {
@@ -616,9 +613,16 @@ pub fn uninstall(paths: &Paths, tag: &str) -> Result<(), String> {
         return crate::own::remove(paths, tag);
     }
     let version = find(paths, tag).ok_or_else(|| format!("{tag} is not installed"))?;
-    not_open(&Programs::now(), &version.dir, tag)?;
-    delete_folder(&version.dir)
-        .map_err(|e| format!("could not uninstall {tag} (is it running?): {e}"))
+    delete(&Programs::now(), &version)
+}
+
+/// Deletes the folder of `version`, unless one of its `programs` is open or
+/// another launcher changes its files now.
+fn delete(programs: &Programs, version: &Installed) -> Result<(), String> {
+    let _alone = Place::of_version(&version.dir).alone(&version.tag)?;
+    not_open(programs, &version.dir, &version.tag)?;
+    place::delete_folder(&version.dir)
+        .map_err(|e| format!("could not uninstall {} (is it running?): {e}", version.tag))
 }
 
 /// As `uninstall`. When it was the current version, the newest one left
@@ -631,32 +635,6 @@ pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Renames `dir` to a name that ends in `.removing`, and then deletes it.
-/// What cannot be deleted now goes when the launcher starts again.
-pub(crate) fn delete_folder(dir: &Path) -> io::Result<()> {
-    let doomed = removing_name(dir);
-    fs::rename(dir, &doomed)?;
-    let _ = fs::remove_dir_all(&doomed);
-    Ok(())
-}
-
-/// `<dir>.removing`, or `<dir>.<n>.removing` while an earlier folder with
-/// that name cannot be deleted. Windows keeps the files that a program has
-/// open.
-fn removing_name(dir: &Path) -> PathBuf {
-    let named = |more: String| {
-        let mut name = dir.as_os_str().to_owned();
-        name.push(more + REMOVING);
-        PathBuf::from(name)
-    };
-    let mut names = std::iter::once(String::new())
-        .chain((1..).map(|n| format!(".{n}")))
-        .map(named);
-    names
-        .find(|name| !name.exists() || fs::remove_dir_all(name).is_ok())
-        .expect("there is always one more name")
-}
-
 /// The installed versions other than the selected one, which "Delete older
 /// versions" removes. A version unzipped by hand is never one of them.
 pub fn older<'a>(installed: &'a [Installed], config: &Config) -> Vec<&'a Installed> {
@@ -667,14 +645,14 @@ pub fn older<'a>(installed: &'a [Installed], config: &Config) -> Vec<&'a Install
 }
 
 /// Uninstalls every version `older` lists. Answers how many it deleted, and
-/// how many stay because one of their programs is open.
+/// how many stay because one of their programs is open, or because another
+/// launcher changes their files.
 pub fn delete_older(paths: &Paths, config: &Config) -> (usize, usize) {
     let programs = Programs::now();
     let installed = installed(paths);
     let older = older(&installed, config);
     let deleted = (older.iter())
-        .filter(|version| not_open(&programs, &version.dir, &version.tag).is_ok())
-        .filter(|version| delete_folder(&version.dir).is_ok())
+        .filter(|version| delete(&programs, version).is_ok())
         .count();
     (deleted, older.len() - deleted)
 }
@@ -687,7 +665,8 @@ pub struct Moved {
 
 /// Moves each installed version's folder into `to` (renamed when on the
 /// same drive, else copied and then deleted). A version already in `to`
-/// is left where it is, and so is one while its programs are open.
+/// is left where it is, and so is one while its programs are open or another
+/// launcher changes its files.
 pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> Moved {
     let mut result = Moved {
         moved: 0,
@@ -713,7 +692,14 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
         };
         let target = to.join(name);
         let title = crate::versions::title(&version.tag);
-        let stays = if target.exists() {
+        let places = [&version.dir, &target].map(|folder| Place::of_version(folder));
+        let locks: Result<Vec<_>, _> =
+            (places.iter().map(|place| place.alone(&version.tag))).collect();
+        let stays = if locks.is_err() {
+            Some(format!(
+                "Another launcher changes the files of {title} now, so {title} stays in the old folder"
+            ))
+        } else if target.exists() {
             Some(format!(
                 "{title} is already in the new folder, so the old copy stays where it was"
             ))
@@ -730,15 +716,13 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
             continue;
         }
         let moved = fs::rename(&version.dir, &target).or_else(|_| {
-            let mut staging = target.as_os_str().to_owned();
-            staging.push(PARTIAL);
-            let staging = PathBuf::from(staging);
+            let staging = Place::of_version(&target).partial();
             copy_dir(&version.dir, &staging, progress)
                 .and_then(|()| fs::rename(&staging, &target))
                 .inspect_err(|_| {
                     let _ = fs::remove_dir_all(&staging);
                 })?;
-            delete_folder(&version.dir)
+            place::delete_folder(&version.dir)
         });
         match moved {
             Ok(()) => result.moved += 1,
@@ -772,6 +756,8 @@ fn copy_dir(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::tests::{names, serve_last, version_in, Wrong};
+    use std::slice;
 
     #[test]
     fn reads_sha256sums() {
@@ -798,26 +784,114 @@ mod tests {
         }
     }
 
-    /// Windows keeps a file that a program has open, and then the folder of
-    /// the first removal is still there.
+    const TAG: &str = "v0.27.0";
+
+    /// The launcher's folders in a fresh temporary folder, with a version
+    /// `TAG` whose program has the words "kjk".
+    fn scratch(name: &str) -> (Paths, Installed) {
+        let root = std::env::temp_dir().join(format!(
+            "kjk-launcher-install-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root);
+        let version = version_in(&paths, TAG);
+        (paths, version)
+    }
+
+    /// What a server on this computer sends as the kjk of `TAG`.
+    fn served(wrong: Wrong) -> Release {
+        let mut release = github::tests::release(TAG, "2027-01-10T10:00:00Z", false);
+        let program = game_binary(Path::new(""));
+        serve_last(&mut release, program.to_str().unwrap(), wrong);
+        release
+    }
+
+    #[test]
+    fn a_new_kjk_takes_the_place_of_the_old_one_only_when_it_is_complete() {
+        for (wrong, why) in [
+            (Wrong::Checksum, Some("does not match its checksum")),
+            (Wrong::Empty, Some("The package has no kjk in it.")),
+            (Wrong::Nothing, None),
+        ] {
+            let (paths, version) = scratch("complete");
+            let installed = install(&paths, &served(wrong), &Progress::default());
+            assert_eq!(names(&paths.versions), ["0.27.0"]);
+            assert_eq!(names(&paths.downloads), [""; 0]);
+            let words = fs::read_to_string(version.binary()).unwrap();
+            let Some(why) = why else {
+                assert_eq!(installed.unwrap().dir, version.dir);
+                assert_eq!(words, "new");
+                let found = find(&paths, TAG).unwrap();
+                assert_eq!(found.date(), "2027-01-10");
+                continue;
+            };
+            let failed = installed.unwrap_err();
+            assert!(failed.contains(why), "{failed}");
+            assert_eq!(words, "kjk", "the old one stays");
+            let _ = fs::remove_dir_all(&paths.root);
+        }
+    }
+
+    #[test]
+    fn only_one_launcher_at_a_time_changes_the_files_of_a_version() {
+        let (paths, version) = scratch("two");
+        let other = Place::of_version(&version.dir).alone(TAG).unwrap().unwrap();
+        let to = paths.root.join("moved");
+        let studio = crate::studio::tests::served(Wrong::Nothing, false);
+        let (now, downloads) = (Progress::default(), &paths.downloads);
+        let words = "Another launcher changes the files of kjk 0.27.0 now";
+        let moved = move_installs(slice::from_ref(&version), &to, &now);
+        for refused in [
+            install(&paths, &served(Wrong::Nothing), &now).unwrap_err(),
+            uninstall(&paths, TAG).unwrap_err(),
+            crate::studio::install(&version, &studio, downloads, &now).unwrap_err(),
+            moved.problems[0].clone(),
+        ] {
+            assert!(refused.starts_with(words), "{refused}");
+        }
+        assert_eq!(delete_older(&paths, &Config::default()), (0, 1));
+        assert_eq!(fs::read(version.binary()).unwrap(), b"kjk");
+
+        // Another version has a lock of its own.
+        version_in(&paths, "v0.26.0");
+        uninstall(&paths, "v0.26.0").unwrap();
+        drop(other);
+        install(&paths, &served(Wrong::Nothing), &now).unwrap();
+        assert_eq!(fs::read(version.binary()).unwrap(), b"new");
+        let moved = move_installs(slice::from_ref(&version), &to, &now);
+        assert_eq!(moved.moved, 1);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    /// The program opens during the download.
     #[cfg(unix)]
     #[test]
-    fn a_removal_that_did_not_end_does_not_stop_the_next_one() {
-        use std::os::unix::fs::PermissionsExt;
-        let root =
-            std::env::temp_dir().join(format!("kjk-launcher-removing-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (dir, stuck) = (root.join("studio"), root.join("studio.removing/locked"));
-        for folder in [&dir, &stuck] {
-            fs::create_dir_all(folder).unwrap();
-            fs::write(folder.join("file"), "").unwrap();
+    fn a_kjk_that_runs_keeps_its_files() {
+        let (paths, version) = scratch("runs");
+        let release = github::tests::release(TAG, "2027-01-10T10:00:00Z", false);
+        let mut running = None;
+        let mut again = || {
+            install_from(&paths, &release, &Progress::default(), |new| {
+                assert!(
+                    running.is_none(),
+                    "the launcher says so before the download"
+                );
+                running = Some(crate::launch::tests::game_at(&version.dir));
+                fs::create_dir_all(game_binary(new).parent().unwrap()).unwrap();
+                fs::write(game_binary(new), "new").map_err(|e| e.to_string())
+            })
+        };
+        for refused in [again(), again()] {
+            let refused = refused.unwrap_err();
+            assert!(
+                refused.contains("A program of kjk 0.27.0 is open."),
+                "{refused}"
+            );
         }
-        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
-        let deleted = delete_folder(&dir);
-        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(deleted.is_ok(), "{deleted:?}");
-        assert!(!dir.exists() && stuck.exists());
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(names(&paths.versions), ["0.27.0"]);
+        running.unwrap().end();
+        let _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]
