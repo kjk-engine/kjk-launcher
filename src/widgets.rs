@@ -610,10 +610,30 @@ pub fn checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Respo
     add(ui, egui::Checkbox::new(value, label))
 }
 
-/// A web link in the mono style, with the focus outline.
-pub fn link(ui: &mut egui::Ui, url: &str) -> egui::Response {
-    let words = text(url, Text::Mono, theme::INK);
+/// A link to the web page `url`, with the focus outline. The words get a line
+/// under them below the pointer.
+pub fn link(ui: &mut egui::Ui, words: &str, url: &str) -> egui::Response {
+    let words = text(words, Text::Label, theme::INK_MUTED);
     add(ui, egui::Hyperlink::from_label_and_url(words, url))
+}
+
+/// A command on one line, in a dark box that fills the rest of the line. A
+/// command that is too long is cut with "…", and the pointer shows all of it.
+pub fn command_line(ui: &mut egui::Ui, command: &str) {
+    let size = egui::vec2(ui.available_width(), theme::COMPACT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    ui.painter().rect_filled(rect, radius, theme::GROUND);
+    let (left, room) = (
+        rect.left() + theme::SPACE_2,
+        rect.width() - 2.0 * theme::SPACE_2,
+    );
+    let (ink, middle) = (theme::INK_MUTED, rect.center().y);
+    let (_, cut) = paint_centred_within(ui, command, Text::Mono, ink, left, middle, room);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, command));
+    if cut {
+        response.on_hover_text(command);
+    }
 }
 
 /// Mono text, such as a path or a command line, that wraps only after a
@@ -731,10 +751,23 @@ pub fn section_label(ui: &mut egui::Ui, words: &str) {
 
 /// A `SURFACE` panel with `RADIUS_LG` corners, such as the update notice.
 pub fn panel<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    panel_with(ui, egui::Margin::same(theme::SPACE_4 as i8), add)
+}
+
+/// A panel for one line of controls, `COMPACT` high.
+pub fn bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    panel_with(ui, theme::BAR_PAD, |ui| line(ui, add))
+}
+
+fn panel_with<R>(
+    ui: &mut egui::Ui,
+    margin: egui::Margin,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     egui::Frame::new()
         .fill(theme::SURFACE)
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(egui::Margin::same(theme::SPACE_4 as i8))
+        .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)

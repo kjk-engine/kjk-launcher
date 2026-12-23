@@ -22,6 +22,10 @@ fn two_mods(name: &str, modes: &[(&str, &str)]) -> Window {
     window
 }
 
+/// The end of the description of a card whose mod kjk packs. A link to a guide
+/// has the word too.
+const PACKING: &str = " · Packing";
+
 /// The words of the notice, or nothing without one.
 fn notice(window: &mut Window) -> String {
     match &window.ready().notice {
@@ -222,8 +226,8 @@ fn try_and_pack_do_not_work_where_they_cannot() {
 fn pack_says_where_the_file_is() {
     let mut window = two_mods("pack", &[("pack", "wait")]);
     window.click("Pack @2");
-    window.wait_for("Packing");
-    assert!(window.about("Second Mod").ends_with(" · Packing"));
+    window.wait_for(PACKING);
+    assert!(window.about("Second Mod").ends_with(PACKING));
     // One pack runs at a time, and the player can go on with the rest.
     assert!(!window.works("First Mod", "Pack") && !window.works("Second Mod", "Pack"));
     assert!(window.works("Second Mod", "Try"));
@@ -234,7 +238,7 @@ fn pack_says_where_the_file_is() {
     assert_eq!(window.commands("pack"), [line]);
     window.click("Show file");
     assert_eq!(opened(window.folder("two").parent().unwrap()), 1);
-    assert!(!window.shows("Packing") && window.works("First Mod", "Pack"));
+    assert!(!window.shows(PACKING) && window.works("First Mod", "Pack"));
 }
 
 #[test]

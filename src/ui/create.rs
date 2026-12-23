@@ -187,6 +187,7 @@ impl Ready {
     fn create_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
         self.my_mods_section(ui, ctx);
+        self.create_help(ui, ctx);
     }
 
     /// The player's own mods, under one header row.

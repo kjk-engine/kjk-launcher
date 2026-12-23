@@ -164,6 +164,8 @@ pub const CARD_LINE: f32 = 16.0;
 pub const PICTURE: Color32 = Color32::from_rgb(0x16, 0x17, 0x16);
 /// The room between the buttons of a card.
 pub const CARD_BUTTONS: f32 = 6.0;
+/// The space around the line of controls in a bar.
+pub const BAR_PAD: egui::Margin = egui::Margin::symmetric(14, 10);
 /// The height of the controller hint bar under the footer.
 pub const HINT_ROW: f32 = 28.0;
 /// Face button badge diameter and painter stroke width for PlayStation shapes.

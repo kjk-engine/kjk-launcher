@@ -142,6 +142,26 @@ impl Window {
         self.settle();
     }
 
+    /// Clicks `words`, and returns what the launcher asks the system for, such
+    /// as a page in the browser. A real window does it. A test only reads the
+    /// request, which is there for one frame.
+    fn asks_for(&mut self, words: &str) -> Vec<egui::OutputCommand> {
+        let at = find(&self.harness, words);
+        click(&mut self.harness, at, egui::PointerButton::Primary);
+        self.harness.step();
+        self.harness.output().platform_output.commands.clone()
+    }
+
+    /// The page that a click on `words` opens in the browser.
+    fn page_of(&mut self, words: &str) -> String {
+        let asked = self.asks_for(words);
+        let page = asked.iter().find_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        });
+        page.unwrap_or_else(|| panic!("{words}: {asked:?}"))
+    }
+
     fn key(&mut self, key: egui::Key) {
         self.harness.key_press(key);
         self.settle();
@@ -304,6 +324,7 @@ fn stub(dir: &Path, mode: &str) -> PathBuf {
 
 mod controller;
 mod create;
+mod create_help;
 mod gamescope;
 mod leaving;
 mod library;

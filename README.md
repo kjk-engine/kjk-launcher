@@ -100,11 +100,17 @@ Create says which version it needs.
 - A card shows a picture of the mod. While Create is open, kjk makes one by
   itself for an item, a lightsaber, armour, a look or a texture. Other mods show
   a drawing of what they change.
-- Right-click a card for the same buttons and more. `Show in Mods` selects the mod in the Mods tab.
-  `Add to` adds a mod to the active profile of its game, and you can undo it.
+- Right-click a card for the same buttons and more. `Show in Mods` selects the
+  mod in the Mods tab. `Add to` adds a mod to the active profile of its game, and
+  you can undo it.
 - When kjk cannot read a mod, its card says so. The reason is in the menu and
   in the text that shows when you point at the card.
 - The list follows changes by itself. You never need to load it again.
+- The links after `Guides` open kjk's modding guide on GitHub, for the version of
+  kjk that you selected.
+- `AI tools` shows the command that connects Claude Code to kjk, and `Copy` copies
+  it. `Other tools` opens the AI page of Settings, which has the setup of the
+  other AI tools.
 
 ## New lighting
 

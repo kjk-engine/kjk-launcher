@@ -68,10 +68,7 @@ impl Ready {
         let shim = match &self.shim {
             Some(Ok(shim)) => shim.clone(),
             Some(Err(why)) => {
-                widgets::muted(
-                    ui,
-                    "The launcher could not write the kjk command for AI tools.",
-                );
+                widgets::muted(ui, NO_COMMAND);
                 widgets::wrapped_mono(ui, why, theme::ERROR);
                 return;
             }
@@ -142,11 +139,19 @@ impl Ready {
             "An AI tool that is already running keeps the version of kjk it started with. Restart the tool after you select another version.",
         );
         if let Some(text) = copied {
-            ui.ctx().copy_text(text);
-            self.notice = Some(Notice::Info("Copied.".into()));
+            self.copy(ui.ctx(), text);
         }
     }
+
+    /// Puts `text` on the clipboard.
+    pub(super) fn copy(&mut self, ctx: &egui::Context, text: String) {
+        ctx.copy_text(text);
+        self.notice = Some(Notice::Info("Copied.".into()));
+    }
 }
+
+/// The words for the player when no AI tool can start kjk.
+pub(super) const NO_COMMAND: &str = "The launcher could not write the kjk command for AI tools.";
 
 /// The name of a kind of AI tool, and what to do with the line below it.
 fn tool(ui: &mut egui::Ui, name: &str, what: &str) {

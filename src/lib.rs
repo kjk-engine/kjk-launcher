@@ -14,6 +14,7 @@ pub mod couch;
 pub mod folders;
 pub mod game_setup;
 pub mod github;
+pub mod guides;
 pub mod install;
 pub mod kept;
 pub mod kjk_report;

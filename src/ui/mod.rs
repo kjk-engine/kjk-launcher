@@ -6,6 +6,7 @@ mod add_sheet;
 mod ai;
 mod ask;
 mod create;
+mod create_help;
 mod dialogs;
 mod drawings;
 mod frame;

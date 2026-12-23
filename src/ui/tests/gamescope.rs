@@ -94,7 +94,7 @@ fn no_control_opens_the_window_of_another_program() {
                 window.click("Pack");
                 window.wait_for("Packed \"Red Saber\".");
             },
-            &["Show file"],
+            &["Show file", "Guides", "First mod"],
         ),
         (
             "play",

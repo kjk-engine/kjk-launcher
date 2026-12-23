@@ -199,21 +199,8 @@ fn the_handle_of_a_workshop_item_keeps_the_focus_when_the_item_moves() {
 fn the_menu_opens_the_page_of_a_workshop_item() {
     let mut window = items("setup-page");
     window.right_click(SECOND);
-    let at = find(&window.harness, "Open Steam page");
-    // A real window opens the page in the browser. The test only reads the
-    // request for it, which is there for one frame.
-    click(&mut window.harness, at, egui::PointerButton::Primary);
-    window.harness.step();
     let page = "https://steamcommunity.com/sharedfiles/filedetails/?id=1834631667";
-    let output = &window.harness.output().platform_output;
-    assert!(
-        (output.commands.iter()).any(|command| matches!(
-            command,
-            egui::OutputCommand::OpenUrl(open) if open.url == page
-        )),
-        "{:?}",
-        output.commands
-    );
+    assert_eq!(window.page_of("Open Steam page"), page);
 }
 
 #[test]
