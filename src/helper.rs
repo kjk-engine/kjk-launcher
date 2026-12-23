@@ -540,6 +540,9 @@ pub(crate) mod tests {
         let Some(file) = std::env::var_os(AS_LAUNCHER) else {
             return;
         };
+        // A program that ignores this signal passes that on to the programs that
+        // it starts. `nohup` and some CI runners do so.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
         end_on_signals();
         let helper = Program::start(family(FAMILIES[0].1, Path::new(&file)), Kind::Helper);
         std::thread::sleep(Duration::from_secs(60));

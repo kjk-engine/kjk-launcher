@@ -398,10 +398,14 @@ fn the_line_about_the_running_game_promises_nothing_for_another_profile() {
 
 #[test]
 fn the_line_shows_all_of_it_under_the_pointer_and_fits_in_every_width() {
-    let mut window = open_default("opened-narrow");
-    // A window so narrow that the two buttons already need all of its width.
-    window.harness.set_size(egui::vec2(240.0, 520.0));
-    window.harness.step();
+    // A window so narrow that the two buttons already need all of its width. The
+    // header of Mods does not fit there, so the window does not settle.
+    let mut narrow = open_default("opened-narrow");
+    narrow.harness.set_size(egui::vec2(300.0, 520.0));
+    for _ in 0..3 {
+        narrow.harness.step();
+    }
+    let mut window = open_default("opened-hover");
     window.harness.set_size(egui::vec2(560.0, 520.0));
     window.settle();
     let at = find(&window.harness, LINE);

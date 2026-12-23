@@ -7,7 +7,7 @@ use super::*;
 /// cannot make a mod.
 type Choice = (&'static str, &'static str, Option<&'static str>);
 
-const CHOICES: [Choice; 6] = [
+const CHOICES: [Choice; 8] = [
     ("Ask first", "Your AI asks before changing mods.", None),
     (
         "Off",
@@ -25,12 +25,18 @@ const CHOICES: [Choice; 6] = [
         "AI is paused. Your AI reads mods only.",
         Some("Your AI cannot make one, because AI is paused."),
     ),
-    // Off stays the reason after the player ends the pause.
     (
         "Off",
         "Your AI reads mods only.",
         Some("Your AI cannot make one, because AI access is off."),
     ),
+    // Off stays the reason after a second click ends the pause.
+    (
+        "Pause AI",
+        "Your AI reads mods only.",
+        Some("Your AI cannot make one, because AI access is off."),
+    ),
+    ("Allow", "Your AI changes mods and tells you.", None),
 ];
 
 #[test]

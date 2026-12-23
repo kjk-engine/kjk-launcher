@@ -59,7 +59,7 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a service that the launcher stops may take to end before it
 /// is killed.
-const STOP_GRACE: Duration = Duration::from_secs(2);
+const STOP_GRACE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 2 });
 
 /// How long a service that is killed can take until it is gone.
 const END_WAIT: Duration = Duration::from_secs(1);

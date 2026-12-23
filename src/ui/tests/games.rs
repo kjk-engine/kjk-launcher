@@ -279,11 +279,6 @@ fn closing_the_window_waits_for_the_service() {
     let mut window = Window::create_with("close-service", "slow_end", Vec::new());
     window.wait_for_my_mods();
     window.answered();
-    let began = Instant::now();
     eframe::App::on_exit(window.harness.state_mut());
-    // On a very busy computer the service can need longer than the launcher
-    // waits for it.
-    let waited = began.elapsed() >= Duration::from_secs(2);
-    let stopped = window.log().ends_with("stopped\n");
-    assert!(stopped || waited, "{}", window.log());
+    assert!(window.log().ends_with("stopped\n"), "{}", window.log());
 }
