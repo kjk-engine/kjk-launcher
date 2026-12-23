@@ -282,6 +282,13 @@ impl Window {
         done.expect("the file that holds the requests");
     }
 
+    /// Stops the service. The launcher starts the next one by itself, which
+    /// is not ready before `hold_back(None)`.
+    fn stop_service(&mut self) {
+        self.hold_back(Some(r#""op":"hello""#));
+        self.ready().service.shut_down();
+    }
+
     fn sent(&mut self, part: &str) {
         self.wait_until(part, |window| window.log().contains(part));
     }

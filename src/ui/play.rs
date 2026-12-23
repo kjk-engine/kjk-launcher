@@ -72,19 +72,14 @@ impl Ready {
                 }
                 // A click on the pill of problems and warnings opens Mods.
                 if let Some((parts, about)) = issues {
-                    health = widgets::health_pill(ui, &parts).tip(about).clicked();
+                    let pill = steady(ui, "pill", |ui| widgets::health_pill(ui, &parts));
+                    health = pill.tip(about).clicked();
                 }
                 // Play closes or hides the launcher, which would stop a
                 // download or a move half way, so it waits for the job to end.
                 let label = if running { "Running" } else { "Play" };
-                // The pill comes and goes. With an ID of its own, Play stays the
-                // same button then, and a click that began before counts.
-                let own = egui::UiBuilder::new().scope_id(egui::Id::unique("play"));
-                let play = ui.scope_builder(own, |ui| {
-                    ui.add_enabled_ui(can_play, |ui| widgets::primary_button(ui, label))
-                        .inner
-                });
-                let play = play.inner;
+                let button = |ui: &mut egui::Ui| widgets::primary_button(ui, label);
+                let play = steady(ui, "play", |ui| ui.add_enabled_ui(can_play, button).inner);
                 nav::register(ui, &play, nav::Role::Landing, false);
                 if focus {
                     play.request_focus();
@@ -682,6 +677,14 @@ pub(super) fn scrolling(
             nav::apply_scroll(ui, scroll_delta);
             add(ui);
         });
+}
+
+/// Adds a control with an ID of its own. Other parts of the page come and go
+/// while kjk answers. The control stays the same one then, and a click that
+/// began before counts.
+fn steady<R>(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let own = egui::UiBuilder::new().scope_id(egui::Id::unique(id));
+    ui.scope_builder(own, add).inner
 }
 
 /// Release notes: headings in the heading style, the rest in the body style.

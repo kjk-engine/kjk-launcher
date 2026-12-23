@@ -122,11 +122,12 @@ fn a_click_on_play_counts_when_the_words_beside_it_change() {
         .options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
     window.harness.event(egui::Event::PointerMoved(play));
     button(&mut window, true);
-    window.ready().service.shut_down();
+    window.stop_service();
     window.harness.step();
     assert!(!window.shows(WARNINGS));
     button(&mut window, false);
     assert!(window.ready().game_running());
+    window.hold_back(None);
 }
 
 /// With the settings of a new player, the launcher closes after the start.

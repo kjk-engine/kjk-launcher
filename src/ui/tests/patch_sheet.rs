@@ -428,9 +428,11 @@ fn the_sheet_waits_for_a_service_that_stopped() {
     let mut window = sheet("patch-crash", "patch_crash", numbered(3));
     window.wait_until("the button", |window| window.has_button(MAKE));
     assert_eq!(window.log().matches(READ).count(), 2, "it asked again");
-    window.ready().service.shut_down();
+    window.stop_service();
     window.settle();
     assert!(window.has_sheet() && !window.has_button(MAKE));
+    window.hold_back(None);
+    window.wait_until("the button again", |window| window.has_button(MAKE));
 }
 
 #[test]
