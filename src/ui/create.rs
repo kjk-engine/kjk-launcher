@@ -16,7 +16,7 @@ use serde_json::json;
 use std::path::Path;
 
 /// The feature of a mod service that lists the player's own mods.
-const MY_MODS: &str = "my_mods";
+pub(super) const MY_MODS: &str = "my_mods";
 
 /// How often the launcher asks for the mods while Create is on the screen
 /// and the window has the focus. The service says nothing when a file of a
@@ -38,6 +38,9 @@ pub(super) struct CreateView {
     seen: Seen,
     /// The open right-click menu, and the folder of its mod.
     pub(super) menu: Option<(MenuPlace, PathBuf)>,
+    /// The folder of the mod that the player asked for on Mods. Its card gets
+    /// the focus.
+    find: Option<PathBuf>,
     pub(super) pictures: Pictures,
     pub(super) tools: Tools,
 }
@@ -92,6 +95,10 @@ impl Ready {
             Some(Ok(answer)) => {
                 let mods = my_mods::read(&answer);
                 self.create.refused = None;
+                if self.create.mods.is_none() && self.create.find.is_none() {
+                    // The page opened without its cards.
+                    self.nav.want_landing |= self.tab == Tab::Create;
+                }
                 if self.create.mods.as_deref() != Some(&mods) {
                     self.create.mods = Some(Arc::new(mods));
                 }
@@ -209,6 +216,7 @@ impl Ready {
             });
             return;
         }
+        self.find_card(ctx, &mods);
         let filter = self.create.filter;
         let shown: Vec<&MyMod> = mods.iter().filter(|one| one.shows_for(filter)).collect();
         if let Some(game) = filter.filter(|_| shown.is_empty()) {
@@ -224,6 +232,38 @@ impl Ready {
                 CardEvent::Act(act) => self.card_act(ctx, one, act),
             }
         }
+    }
+
+    /// Opens Create with the focus on the card of the mod in `folder`.
+    pub(super) fn show_in_create(&mut self, folder: PathBuf) {
+        self.open_tab(Tab::Create);
+        self.create.find = Some(folder);
+    }
+
+    /// Puts the focus on the card that the player asked for on Mods, with no
+    /// filter that hides it. The page scrolls to the card.
+    fn find_card(&mut self, ctx: &egui::Context, mods: &[MyMod]) {
+        let Some(folder) = self.create.find.take() else {
+            return;
+        };
+        let Some(one) = (mods.iter()).find(|one| my_mods::same_folder(&one.folder, &folder)) else {
+            // The mod can be newer than the list, which is on its way then.
+            if self.create.due || self.service.asking(Query::MyMods) {
+                self.create.find = Some(folder);
+            }
+            return;
+        };
+        if !one.shows_for(self.create.filter) {
+            self.create.filter = None;
+        }
+        ctx.memory_mut(|m| m.request_focus(card_id(one)));
+    }
+
+    /// Whether the control `id` is a card, whose menu opens with every button
+    /// that presses a control.
+    pub(super) fn is_card(&self, id: egui::Id) -> bool {
+        let mods = self.create.mods.iter().flat_map(|mods| mods.iter());
+        self.tab == Tab::Create && mods.into_iter().any(|one| card_id(one) == id)
     }
 
     /// The row with the section's name, the filter by game and `Open folder`.
@@ -279,7 +319,9 @@ impl Ready {
                     egui::pos2(left, space.top()),
                     egui::vec2(card, theme::CARD),
                 );
-                events.extend(page.card(ui, rect, one).map(|event| (*one, event)));
+                let first = at == 0 && column == 0;
+                let event = page.card(ui, rect, one, first);
+                events.extend(event.map(|event| (*one, event)));
             }
         }
         events
@@ -406,6 +448,10 @@ enum InMods {
     CanAdd(String),
 }
 
+fn card_id(one: &MyMod) -> egui::Id {
+    egui::Id::unique("create card").with(&one.folder)
+}
+
 /// How many cards of the least width go beside each other in `width`.
 fn columns(width: f32) -> usize {
     let gap = theme::SPACE_3;
@@ -426,9 +472,16 @@ struct Page<'a> {
 
 impl Page<'_> {
     /// The card of `one` in `rect`: its picture with the tag of the game, its
-    /// name, one line about it, and its buttons.
-    fn card(&self, ui: &mut egui::Ui, rect: egui::Rect, one: &MyMod) -> Option<CardEvent> {
-        let id = egui::Id::unique("create card").with(&one.folder);
+    /// name, one line about it, and its buttons. `first` is whether it is the
+    /// first card of the page.
+    fn card(
+        &self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        one: &MyMod,
+        first: bool,
+    ) -> Option<CardEvent> {
+        let id = card_id(one);
         let card = ui.interact(rect, id, egui::Sense::click());
         let radius = theme::RADIUS_LG;
         (ui.painter()).rect_filled(rect, egui::CornerRadius::same(radius), theme::SURFACE);
@@ -458,7 +511,7 @@ impl Page<'_> {
         widgets::describe(ui, &card, &about);
         let mut above = rect;
         above.max.y = text.bottom();
-        widgets::focus_outline_card(ui, &card, above);
+        widgets::focus_outline_card(ui, &card, above, first);
         // The keyboard and a controller open the menu of a card with the
         // button that presses a control. A click of the mouse does nothing.
         let pressed = card.clicked() && card.interact_pointer_pos().is_none();
@@ -502,6 +555,11 @@ impl Page<'_> {
                 button = button.on_disabled_hover_text(why);
             }
             if button.clicked() {
+                if button.has_focus() && act != Act::OpenFolder {
+                    // The button stops working until kjk is done, so the
+                    // focus goes to the card.
+                    ui.memory_mut(|m| m.request_focus(card_id(one)));
+                }
                 event = Some(CardEvent::Act(act));
             } else if let Some(place) = menu::opens(ui, &button, self.ready.mods.menu_of) {
                 event = Some(CardEvent::Menu(place));

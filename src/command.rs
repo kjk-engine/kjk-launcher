@@ -269,7 +269,13 @@ mod tests {
             assert!(runs(&file), "{name}");
             stop(&running);
             assert_eq!(wait(&running), end, "{name}");
-            assert!(!runs(&file), "{name}: the game goes on");
+            // The system forgets a program a moment after its end.
+            let stopped = Instant::now();
+            while runs(&file) {
+                let early = stopped.elapsed() < PATIENCE;
+                assert!(early, "{name}: the game goes on");
+                std::thread::sleep(TICK);
+            }
             let _ = std::fs::remove_file(&file);
         }
     }

@@ -24,6 +24,9 @@ const MAKERS: usize = 20;
 /// The maker of a mod that the player made without an AI.
 const YOU: &str = "You";
 
+/// The maker of a mod that an AI made without its name.
+const AN_AI: &str = "An AI";
+
 /// One folder of My mods.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -136,6 +139,7 @@ impl MyMod {
         (self.untrusted_metadata.authors.iter())
             .map(|author| match author.as_str() {
                 YOU => "you",
+                AN_AI => "an AI",
                 other => actor_name(other),
             })
             .collect()
@@ -340,6 +344,13 @@ mod tests {
                 Some("By you"),
                 "In no profile",
                 "By you · In no profile",
+            ),
+            (
+                json!(["An AI"]),
+                json!([]),
+                Some("By an AI"),
+                "In no profile",
+                "By an AI · In no profile",
             ),
             (
                 json!(["You", "Claude", " "]),

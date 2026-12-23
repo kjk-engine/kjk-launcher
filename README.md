@@ -103,9 +103,12 @@ Create says which version it needs.
 - Right-click a card for the same buttons and more. `Show in Mods` selects the
   mod in the Mods tab. `Add to` adds a mod to the active profile of its game, and
   you can undo it.
+- In the Mods tab, the details of one of your own mods have the link `Show in
+  Create`, which goes to the card of that mod.
 - When kjk cannot read a mod, its card says so. The reason is in the menu and
   in the text that shows when you point at the card.
-- The list follows changes by itself. You never need to load it again.
+- The list follows changes by itself. A mod that an AI makes appears within a
+  second. You never need to load the list again.
 - The links after `Guides` open kjk's modding guide on GitHub, for the version of
   kjk that you selected.
 - `AI tools` shows the command that connects Claude Code to kjk, and `Copy` copies
@@ -211,6 +214,7 @@ on Steam Deck and PlayStation) badges appear around the tabs.
 
 - **D-pad / Left stick:** move between controls.
 - **A (Cross / South):** press a button, toggle a setting, or pick a version.
+  On a card of the Create page it opens the menu of that mod.
 - **B (Circle / East):** close the open dialog or version menu, collapse
   Setup details, or go back to Play.
 - **LB / RB (L1 / R1):** switch between Play, Mods, Create and Settings.

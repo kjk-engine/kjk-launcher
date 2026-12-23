@@ -60,6 +60,7 @@ enum Act {
     Fix(Vec<String>),
     Select(String),
     OpenFolder(std::path::PathBuf),
+    ShowInCreate,
     MoreCards,
 }
 
@@ -209,6 +210,8 @@ impl Ready {
         let options = entry.map(LibraryEntry::options).unwrap_or_default();
         let warnings = (layout.marks.get(&row.name)).map_or(0, |marks| marks.warnings);
         let folder = self.mod_folder(&row);
+        // Without the player's own mods in the service, Create has no cards.
+        let card = row.mine() && self.service.has(create::MY_MODS);
         if self.mods.cards.0 != row.name {
             self.mods.cards = (row.name.clone(), CARDS);
         }
@@ -252,7 +255,9 @@ impl Ready {
             .show(ui, |ui| {
                 nav::apply_scroll(ui, scroll);
                 pad(ui, |ui| match open {
-                    InspectorTab::Overview => overview(ui, layout, &row, entry, folder, &mut acts),
+                    InspectorTab::Overview => {
+                        overview(ui, layout, &row, entry, folder, card, &mut acts);
+                    }
                     InspectorTab::Options => options_tab(ui, &row, &options, &mut acts),
                     InspectorTab::Conflicts => conflicts_tab(ui, layout, &row, cards, &mut acts),
                     InspectorTab::Details => self.details(ui, &row, entry),
@@ -341,6 +346,11 @@ impl Ready {
                 self.mods.scroll_to = Some(other);
             }
             Act::OpenFolder(folder) => crate::launch::open_folder(&folder),
+            Act::ShowInCreate => {
+                if let Some(folder) = self.folder_path(row) {
+                    self.show_in_create(folder);
+                }
+            }
             Act::MoreCards => self.mods.cards.1 += CARDS,
         }
     }
@@ -364,12 +374,14 @@ impl Ready {
 }
 
 /// What the mod is, what it needs and where it came from, then its buttons.
+/// `card` is whether Create has a card for the mod.
 fn overview(
     ui: &mut egui::Ui,
     layout: &Layout,
     row: &ModRow,
     entry: Option<&LibraryEntry>,
     folder: Option<PathBuf>,
+    card: bool,
     acts: &mut Vec<Act>,
 ) {
     if let Some(entry) = entry {
@@ -387,7 +399,11 @@ fn overview(
         None if row.mine() => "This is one of your mods in My mods.".into(),
         _ => unknown.into(),
     };
-    fact(ui, "Source", &[source]);
+    fact_with(ui, "Source", &[source], |ui| {
+        if card && widgets::text_button(ui, "Show in Create").clicked() {
+            acts.push(Act::ShowInCreate);
+        }
+    });
     let added = (entry.filter(|entry| entry.added > 0))
         .and_then(|entry| chrono::DateTime::from_timestamp(entry.added as i64, 0));
     if let Some(added) = added {
@@ -654,10 +670,16 @@ pub(super) fn pad_to(ui: &mut egui::Ui, right: f32, add: impl FnOnce(&mut egui::
 /// A fact: a label in `INK_FAINT`, its sentences, each one on a line of its
 /// own, and a hairline below them.
 pub(super) fn fact(ui: &mut egui::Ui, label: &str, lines: &[String]) {
+    fact_with(ui, label, lines, |_| {});
+}
+
+/// A fact with the controls of `add` below its lines.
+fn fact_with(ui: &mut egui::Ui, label: &str, lines: &[String], add: impl FnOnce(&mut egui::Ui)) {
     ui.label(widgets::text(label, Text::Label, theme::INK_FAINT));
     for line in lines {
         body(ui, line);
     }
+    add(ui);
     ui.add_space(6.0);
     widgets::hairline(ui);
     ui.add_space(6.0);

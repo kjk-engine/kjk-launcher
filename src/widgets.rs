@@ -570,11 +570,17 @@ pub fn focus_outline_unregistered(ui: &egui::Ui, response: &egui::Response) {
 
 /// The focus outline of a card, which has controls of its own below `stop`.
 /// The focus ring has the card at `stop`, so that a controller goes from the
-/// cards of one row down to the controls of the same cards.
-pub fn focus_outline_card(ui: &egui::Ui, card: &egui::Response, stop: egui::Rect) {
+/// cards of one row down to the controls of the same cards. A page with cards
+/// opens with the focus on the `first` one.
+pub fn focus_outline_card(ui: &egui::Ui, card: &egui::Response, stop: egui::Rect, first: bool) {
+    let role = if first {
+        crate::ui::nav::Role::Landing
+    } else {
+        crate::ui::nav::Role::Normal
+    };
     let mut place = card.clone();
     place.rect = stop;
-    crate::ui::nav::register(ui, &place, crate::ui::nav::Role::Normal, false);
+    crate::ui::nav::register(ui, &place, role, false);
     paint_focus_outline(ui, card, theme::RADIUS_LG);
 }
 

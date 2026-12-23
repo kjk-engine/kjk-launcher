@@ -40,3 +40,23 @@ fn the_inspector_shows_only_the_issues_of_the_selected_mod() {
         }
     }
 }
+
+#[test]
+fn the_list_stays_at_a_mod_that_an_ai_adds_to_its_end() {
+    let mut window = Window::mods("ai-adds", "ai_adds", K1);
+    window.click("Game setup");
+    window.click("Robes");
+    window.harness.set_size(egui::vec2(800.0, 360.0));
+    window.settle();
+    // The stand-in adds the mod after a change of the player.
+    window.key(egui::Key::Space);
+    window.wait_for("Quick Steps");
+    // The list needs less time than this to spring away from the mod.
+    run_for(&mut window.harness, QUIET);
+    let row = find(&window.harness, "Quick Steps");
+    let mods = &window.ready().mods;
+    let (offset, height) = mods.scrolled;
+    let view = egui::Rangef::new(offset, offset + height);
+    let place = row.y - mods.list_top;
+    assert!(view.contains(place), "{place} is not in {view:?}");
+}

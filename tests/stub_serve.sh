@@ -10,7 +10,8 @@
 #   newer       says hello with protocol 2
 #   plain       as ok, and is a kjk whose hello names no features
 #   m3          as ok, and is a kjk whose hello does not name `game_setup`
-#   m4          as ok, and is a kjk whose hello does not name `my_mods`
+#   m4          as mine, and is a kjk whose hello does not name `my_mods`
+#   mine        as ok, but Bigger Blasters is one of the player's own mods
 #   ja_off      as ok, but the profile of KOTOR II has Jedi Academy off
 #   ja_missing  as ok, but kjk cannot find Jedi Academy
 #   no_library  as ok, but the library folder is missing, so a move of the
@@ -39,6 +40,8 @@
 #   stuck_end   as ok, but does not stop by itself
 #   no_mods     as ok, but it cannot list the player's own mods
 #   slow_mods   as ok, but needs half a second to list the player's own mods
+#   ai_adds     as ok, and after an edit of the player, Claude Code adds the
+#               mod Quick Steps to the end of KOTOR's list
 # `list` answers for the game that it names. The profile of KOTOR II has 60
 # Override files, three Steam Workshop items, and two mods that need Jedi
 # Academy. An edit of these parts shows in the next `list`, and the mods that
@@ -100,6 +103,8 @@ broken=""
 target=restored
 # Whether the files of the mod hk-voice are there.
 voice_there=false
+# Whether Claude Code added the mod quick-steps.
+ai_added=false
 
 # The mods of KOTOR's profile that are off, between spaces.
 mods_off=" robes "
@@ -136,6 +141,13 @@ edit() {
     rev=$((rev + 1))
     reply "$1" "{\"rev\":$rev,\"profile\":\"$target\",\"changed\":true,\"applies_on_next_start\":false$2}"
   fi
+}
+
+# Tells the launcher that Claude Code changed the mod $1.
+ai_change() {
+  rev=$((rev + 1))
+  newest='"actor":"Claude Code","ai":true'
+  echo "{\"type\":\"change\",\"rev\":$rev,\"time\":1,$newest,\"profiles\":[\"restored\"],\"mods\":[\"$1\"],\"untrusted_metadata\":$(theirs "\"summary\":\"$2\"")}"
 }
 
 progress() {
@@ -287,14 +299,19 @@ mod_of_k1() {
 }
 
 list_k1() {
+  blasters=/kjk/mods/library/bigger-blasters/1.0
+  case "$mode" in mine|m4) blasters=../studio/projects/bigger-blasters ;; esac
   mods="$(layer install install true "" '"path":"/games/kotor"')"
   mods="$mods,$(layer override override true "" '"path":"/games/kotor/Override"')"
   mods="$mods,$(mod_of_k1 k1cp tsl_patch ',"pinned":true,"library":"k1cp@1.10.0"' '"title":"K1 Community Patch","path":"/kjk/mods/library/k1cp/1.10.0","option":"Full install"')"
-  mods="$mods,$(mod_of_k1 bigger-blasters mod_folder "" '"title":"Bigger Blasters","path":"/kjk/mods/library/bigger-blasters/1.0"')"
+  mods="$mods,$(mod_of_k1 bigger-blasters mod_folder "" '"title":"Bigger Blasters","path":"'"$blasters"'"')"
   paused=',"paused":"M109"'
   if [ "$voice_there" = true ]; then paused=; fi
   mods="$mods,$(mod_of_k1 hk-voice mod_folder "$paused" '"title":"HK Voice","path":"/kjk/mods/library/hk-voice/1.0"')"
   mods="$mods,$(mod_of_k1 robes mod_folder "" '"title":"Robes","path":"/kjk/mods/library/robes/2"')"
+  if [ "$ai_added" = true ]; then
+    mods="$mods,$(mod_of_k1 quick-steps mod_folder "" '"title":"Quick Steps","path":"/kjk/mods/library/quick-steps/1.0"')"
+  fi
   missing=
   if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
   pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
@@ -388,9 +405,7 @@ while IFS= read -r line; do
     *:hello)
       reply "$id" '{"protocol":1,"person":true,"session":"serve-1"}'
       if [ "$mode" = "change" ]; then
-        rev=4
-        newest='"actor":"Claude Code","ai":true'
-        echo "{\"type\":\"change\",\"rev\":4,\"time\":1,$newest,\"profiles\":[\"restored\"],\"mods\":[\"k1cp\"],\"untrusted_metadata\":$(theirs '"summary":"Turned off k1cp."')}"
+        ai_change k1cp "Turned off k1cp."
       fi
       if [ "$mode" = "live" ]; then
         echo "{\"type\":\"state\",\"running\":true,\"playing\":[$playing],\"access\":{\"mode\":\"ask\",\"paused\":false},\"waiting\":[\"plan-1\"],\"clients\":[{\"id\":\"c1\",\"kind\":\"launcher\",\"name\":\"launcher\",\"since\":1},{\"id\":\"c2\",\"kind\":\"ai\",\"name\":\"Claude Code\",\"session\":\"mcp-1\",\"since\":1}],\"folders\":{$(folders)}}"
@@ -451,7 +466,11 @@ while IFS= read -r line; do
           edit "$id" ',"results":[{"changed":true,"profile":"imported","name":"Imported","game":"k1","matched":[{"layer":"k1cp","library":"k1cp@1.10.0"}],"missing":[]}]' ;;
         *)
           make_changes "$line"
-          edit "$id" "$effects" ;;
+          edit "$id" "$effects"
+          if [ "$mode" = "ai_adds" ]; then
+            ai_added=true
+            ai_change quick-steps "Added quick-steps."
+          fi ;;
       esac ;;
     *:library)
       reply "$id" "[{\"id\":\"k1cp\",\"version\":\"1.10.0\",\"layer_kind\":\"tsl_patch\",\"game\":\"k1\",\"files\":214,\"bytes\":52428800,\"added\":1,\"used_by\":[\"restored\"],\"untrusted_metadata\":$(theirs '"name":"K1 Community Patch","source":"k1cp-1.10.0.zip","options":[{"name":"Full install","description":"Every fix"},{"name":"Minimal","description":"Bug fixes only"}]')},{\"id\":\"robes\",\"version\":\"2\",\"layer_kind\":\"mod_folder\",\"game\":\"k1\",\"files\":12,\"bytes\":1048576,\"added\":2,\"used_by\":[],\"untrusted_metadata\":$(theirs '"name":"Robes","source":"robes.zip"')}]" ;;

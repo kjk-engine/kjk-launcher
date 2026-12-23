@@ -19,6 +19,9 @@ pub enum Role {
     Normal,
     /// Primary landing action of a page or dialog (Play, Install, dialog main button).
     Landing,
+    /// Exit in the footer. A page that still loads can have no other control
+    /// yet, and then the focus waits for one.
+    Exit,
     /// Active job's Cancel button (highest priority while a download/install runs).
     CancelJob,
     /// Update button in the offer box (landing control when `--play` opens for an update).
@@ -283,11 +286,10 @@ impl FocusNav {
         if rows.is_empty() {
             return None;
         }
-        let Some(cur_id) = current else {
-            return pick_landing(&self.prev, self.prefer_update);
-        };
-        let Some((row_idx, col_idx)) = find_in_rows(&rows, cur_id) else {
-            return pick_landing(&self.prev, self.prefer_update);
+        let Some((row_idx, col_idx)) = current.and_then(|id| find_in_rows(&rows, id)) else {
+            // The player asked for the focus, so Exit will do.
+            return pick_landing(&self.prev, self.prefer_update)
+                .or_else(|| self.prev.first().map(|entry| entry.id));
         };
         let cur_entry = rows[row_idx][col_idx];
         match dir {
@@ -426,7 +428,7 @@ pub fn pick_landing(entries: &[Entry], prefer_update: bool) -> Option<egui::Id> 
     if let Some(id) = find_role(Role::Landing) {
         return Some(id);
     }
-    entries.first().map(|e| e.id)
+    entries.iter().find(|e| e.role != Role::Exit).map(|e| e.id)
 }
 
 /// Groups entries into visual rows ordered top-to-bottom, each row ordered
@@ -580,5 +582,21 @@ mod tests {
             pick_landing(&with_cancel, true),
             Some(egui::Id::unique("cancel"))
         );
+    }
+
+    #[test]
+    fn a_page_never_opens_on_exit_but_the_player_can_go_there() {
+        let mut nav = FocusNav {
+            prev: vec![entry("exit", 700.0, 400.0, 60.0, 24.0, Role::Exit)],
+            ..FocusNav::default()
+        };
+        assert_eq!(pick_landing(&nav.prev, false), None);
+        let exit = Some(egui::Id::unique("exit"));
+        assert_eq!(nav.step(None, NavDir::Down), exit);
+        nav.prev
+            .push(entry("all", 32.0, 60.0, 40.0, 24.0, Role::Normal));
+        let all = Some(egui::Id::unique("all"));
+        assert_eq!(pick_landing(&nav.prev, false), all);
+        assert_eq!(nav.step(None, NavDir::Down), all);
     }
 }

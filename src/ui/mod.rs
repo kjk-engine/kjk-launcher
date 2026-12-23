@@ -1345,10 +1345,12 @@ impl Ready {
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     self.status_line(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.couch && widgets::compact_button(ui, "Exit").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
                         if self.couch {
+                            let exit = widgets::compact_button(ui, "Exit");
+                            nav::register(ui, &exit, nav::Role::Exit, false);
+                            if exit.clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
                             ui.add_space(theme::SPACE_3);
                         }
                         self.launcher_line(ui, ctx);
@@ -1507,16 +1509,19 @@ impl Ready {
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
             } else {
-                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                let focused = self.nav.focused(ui.ctx());
+                let card = focused.is_some_and(|entry| self.is_card(entry.id));
+                let press = if card { "Menu" } else { "Select" };
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, press);
                 if let Some((names, on)) = self.pad_switch(ui.ctx()) {
                     let words = mods_list::switch_words(names.len(), on);
                     glyphs::hint(ui, kind, glyphs::Glyph::ActionY, &words);
                 }
-                match self.nav.focused(ui.ctx()) {
+                match focused {
                     Some(entry) if entry.is_text_edit => {
                         glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
                     }
-                    Some(entry) if entry.has_menu => {
+                    Some(entry) if entry.has_menu && !card => {
                         glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Menu");
                     }
                     _ => {}

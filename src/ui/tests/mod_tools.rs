@@ -1,6 +1,8 @@
 //! `Try` and `Pack` on the cards of Create.
 
+use super::controller::{focus_on, DOWN};
 use super::create::{every_kind, mine, opened};
+use super::create_focus::{LEFT, RIGHT};
 use super::pictures::runs;
 use super::*;
 use serde_json::Value;
@@ -79,6 +81,31 @@ fn try_starts_the_mod_like_play_and_the_launcher_stays_open() {
     assert!(window.ready().create.due || window.ready().create.asked() != asked);
     assert!(window.works("First Mod", "Try") && window.works("Second Mod", "Try"));
     assert_eq!(notice(&mut window), "");
+}
+
+#[test]
+fn the_focus_goes_to_the_card_when_its_button_stops_working() {
+    let mut window = two_mods("tools-focus", &[("pack", "wait"), ("try", "wait")]);
+    window.ready().couch = true;
+    window.settle();
+    for (button, way, command) in [
+        ("Pack", [DOWN, RIGHT], "pack"),
+        ("Try", [DOWN, LEFT], "try"),
+    ] {
+        window.ready().nav.reset_column();
+        focus_on(&mut window, "Second Mod");
+        for press in way {
+            window.pad(press);
+        }
+        let there = (button.to_string(), "Second Mod".to_string());
+        assert_eq!(window.focused(), there);
+        window.pad(PadAction::Confirm);
+        assert!(!window.works("Second Mod", button));
+        assert_eq!(window.focused().0, "Second Mod", "{button}");
+        window.go(command);
+        window.wait_until("the end", |window| window.works("Second Mod", button));
+        assert_eq!(window.focused().0, "Second Mod", "{button}");
+    }
 }
 
 #[test]

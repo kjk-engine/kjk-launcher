@@ -87,9 +87,9 @@ pub(super) struct ModsView {
     /// The mod whose row has the focus of a controller.
     pad_row: Option<String>,
     /// The list's scroll offset and height on the last frame.
-    scrolled: (f32, f32),
+    pub(super) scrolled: (f32, f32),
     /// The top of the list's first line on the last frame, on the screen.
-    list_top: f32,
+    pub(super) list_top: f32,
     /// The scroll offset that a drag at the list's edge asks for.
     drag_scroll: Option<f32>,
     /// Opens the profile menu on the next frame.
@@ -920,7 +920,7 @@ impl Ready {
                     // scrolls past its last row.
                     let end = frame.layout.lines.lines.len() as f32 * theme::MOD_ROW - height;
                     let middle = top - (height - theme::MOD_ROW) / 2.0;
-                    area = area.vertical_scroll_offset(middle.min(end).max(0.0));
+                    area = jump(ui, area, middle.min(end).max(0.0));
                 }
             }
         }
@@ -2127,6 +2127,15 @@ fn list_area() -> egui::ScrollArea {
     egui::ScrollArea::vertical()
         .id_salt("mod list")
         .auto_shrink([false, false])
+}
+
+/// The list `area` at `offset`. When a mod is added, egui knows the new end
+/// of the list only after this frame. Until then it takes an offset past the
+/// old end for a pull past the edge, and the list would spring back and away
+/// from the new mod.
+fn jump(ui: &mut egui::Ui, area: egui::ScrollArea, offset: f32) -> egui::ScrollArea {
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    area.vertical_scroll_offset(offset)
 }
 
 /// What Y on a controller does to the selected mods, for the hint line.

@@ -102,7 +102,7 @@ fn locked(name: &str) -> Window {
 }
 
 /// The words of the hint bar, from the left.
-fn hints(window: &Window) -> Vec<String> {
+pub(super) fn hints(window: &Window) -> Vec<String> {
     let bottom = window.harness.ctx.content_rect().bottom();
     let top = bottom - theme::HINT_ROW - 2.0 * theme::SPACE_2;
     (labels(&window.harness).into_iter())

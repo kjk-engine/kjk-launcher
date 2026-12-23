@@ -603,20 +603,3 @@ fn seven_cards_are_equal_in_three_two_or_one_columns() {
         }
     }
 }
-
-#[test]
-fn a_controller_reaches_every_card_and_button() {
-    let mut window = Window::cards("pad-cards", every_kind());
-    window.ready().couch = true;
-    window.harness.set_size(egui::vec2(960.0, 900.0));
-    window.settle();
-    let reached = super::controller::reachable(&mut window);
-    for words in ["All", "KOTOR", "KOTOR II", "Red Saber", "broken-one"] {
-        assert!(
-            reached.iter().any(|one| one == words),
-            "{words}: {reached:#?}"
-        );
-    }
-    let folders = reached.iter().filter(|one| *one == "Open folder").count();
-    assert_eq!(folders, 1 + every_kind().len(), "{reached:#?}");
-}
