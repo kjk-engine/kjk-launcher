@@ -100,6 +100,28 @@ fn one_way_to_start_a_game_stops_the_others() {
     });
 }
 
+/// With the settings of a new player, the launcher closes after the start.
+#[test]
+fn a_second_press_of_play_starts_nothing_while_the_launcher_closes() {
+    let mut window = Window::with_games("games-close", &[]);
+    assert!(!window.ready().config.keep_open_after_play);
+    let play = window.starts(Tab::Play, "Play")[0].0;
+    let press = |window: &mut Window| {
+        click(&mut window.harness, play, egui::PointerButton::Primary);
+        window.harness.step();
+    };
+    press(&mut window);
+    press(&mut window);
+    window.wait_until("the start", |window| window.ready().starting.is_none());
+    // The window can draw some more frames before it closes.
+    press(&mut window);
+    assert_eq!(window.startable(), [false; 3]);
+    let games = window.dir.join("games");
+    window.wait_until("the game", |_| games.exists());
+    run_for(&mut window.harness, QUIET);
+    assert_eq!(fs::read_to_string(&games).unwrap().lines().count(), 1);
+}
+
 #[test]
 fn a_game_from_another_launcher_counts_until_it_ends() {
     let mut window = Window::with_games("games-elsewhere", &[]);
