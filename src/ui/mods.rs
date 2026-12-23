@@ -239,6 +239,7 @@ impl Ready {
     pub(super) fn mods_dialogs(&mut self, ctx: &egui::Context) {
         self.delete_dialog(ctx);
         self.sheet_window(ctx);
+        self.patch_window(ctx);
         self.name_dialog(ctx);
         self.undo_dialog(ctx);
         self.locked_dialog(ctx);

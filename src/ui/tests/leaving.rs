@@ -102,6 +102,15 @@ fn locked(name: &str) -> Window {
     window
 }
 
+/// The Mods tab with two mods that set three fields to different values.
+fn patch(name: &str) -> Window {
+    let fields = patch_sheet::numbered(3);
+    let mut window = patch_sheet::two_mods(name, "patch", fields);
+    window.ready().couch = true;
+    window.pad(PadAction::Back);
+    window
+}
+
 /// The words of the hint bar, from the left.
 pub(super) fn hints(window: &Window) -> Vec<String> {
     let bottom = window.harness.ctx.content_rect().bottom();
@@ -294,6 +303,12 @@ const OPENINGS: &[Opening] = &[
         open: &[("Load position", "Cancel")],
     },
     Opening {
+        name: "patch",
+        start: patch,
+        steps: &[A("1 of 2 · Show"), A("›"), A(patch_sheet::CHOOSE)],
+        open: &[("Patch for", "Cancel"), ("Warning", "Hide")],
+    },
+    Opening {
         name: "locked-profile",
         start: locked,
         steps: &[X("Bigger Blasters"), A("Turn off")],
@@ -421,6 +436,7 @@ fn a_view_and_a_dialog_close_with_their_own_button_too() {
         ("new-profile", "Cancel"),
         ("library-delete", "Cancel"),
         ("add-sheet", "Cancel"),
+        ("patch", "Cancel"),
         ("settings-add-build", "Cancel"),
     ];
     at_once(&buttons, |(name, button)| {
@@ -487,6 +503,7 @@ fn x_opens_the_keyboard_in_the_dialogs_with_a_text_field() {
         ("delete-profile", false),
         ("library-delete", false),
         ("locked-profile", false),
+        ("patch", false),
     ];
     at_once(&dialogs, |(name, keyboard)| {
         let (_, window) = opened("keyboard", name);

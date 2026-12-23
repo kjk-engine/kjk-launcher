@@ -644,33 +644,25 @@ impl Ready {
                 widgets::progress(ui, progress.map_or(0.0, fraction));
             }
             ui.add_space(theme::SPACE_6);
-            // The row of a dialog is as high as its buttons. The buttons keep
-            // their ids, and so the focus, when the words above them change.
-            let id = egui::Id::unique("add sheet buttons");
-            ui.horizontal(|ui| {
-                widgets::at_end_as(ui, id, egui::Align::Center, |ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                    let cancel = ui.add_enabled_ui(!sheet.adding(), |ui| {
-                        widgets::ghost_button(ui, "Cancel", None)
-                    });
-                    if cancel.inner.clicked() {
-                        acts.push(Act::Cancel);
-                    }
-                    if let Some(words) = &buttons.skip {
-                        let skip =
-                            ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, words));
-                        if skip.inner.clicked() {
-                            acts.push(Act::Skip);
-                        }
-                    }
-                    let focus = came_to_work && (first || !moved);
-                    let main = ui.add_enabled_ui(!waits, |ui| {
-                        dialogs::main_button(ui, &buttons.main, focus)
-                    });
-                    if main.inner.clicked() {
-                        acts.extend(act);
-                    }
+            dialogs::sheet_buttons(ui, "add sheet", None, |ui| {
+                let cancel = ui.add_enabled_ui(!sheet.adding(), |ui| {
+                    widgets::ghost_button(ui, "Cancel", None)
                 });
+                if cancel.inner.clicked() {
+                    acts.push(Act::Cancel);
+                }
+                if let Some(words) = &buttons.skip {
+                    let skip = ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, words));
+                    if skip.inner.clicked() {
+                        acts.push(Act::Skip);
+                    }
+                }
+                let focus = came_to_work && (first || !moved);
+                let main =
+                    ui.add_enabled_ui(!waits, |ui| dialogs::main_button(ui, &buttons.main, focus));
+                if main.inner.clicked() {
+                    acts.extend(act);
+                }
             });
         });
         if escape && !sheet.adding() {

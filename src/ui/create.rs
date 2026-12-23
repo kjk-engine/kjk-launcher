@@ -352,51 +352,29 @@ impl Ready {
         }
     }
 
-    /// The rows of `mods`, and what the player did on them. The launcher draws
-    /// only the rows that the player can see or go to with a key or a
-    /// controller.
+    /// The rows of `mods`, and what the player did on them.
     fn rows<'a>(&mut self, ui: &mut egui::Ui, mods: &[&'a MyMod]) -> Vec<(&'a MyMod, RowEvent)> {
-        let step = theme::LIST_ROW;
-        let size = egui::vec2(ui.available_width(), step * mods.len() as f32);
-        let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        // The controls below keep their ids when other rows show, because the
-        // rows are in a `Ui` of their own.
-        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("rows").max_rect(space));
-        let near = near_rows(ui.clip_rect().y_range(), space.top(), step);
-
         let focus = (self.create.focus.as_ref())
             .and_then(|folder| mods.iter().position(|one| one.folder == *folder));
-        let mut focused = None;
         let mut events = Vec::new();
-        let ctx = ui.ctx().clone();
         let page = Page {
             ready: self,
             view: self.service.view(),
-            columns: self.columns(ui, mods, space),
+            columns: self.columns(ui, mods, ui.available_rect_before_wrap().x_range()),
         };
-        for (at, one) in mods.iter().enumerate() {
-            let next_to_focus = focus.is_some_and(|focus| focus.abs_diff(at) <= 1);
-            let an_end = at == 0 || at + 1 == mods.len();
-            if !(near.contains(&at) || next_to_focus || an_end) {
-                continue;
-            }
-            let top = space.top() + step * at as f32;
-            let rect = egui::Rect::from_x_y_ranges(space.x_range(), top..=top + step);
-            let has_focus = nav::has_focus_in(&ctx, || {
-                let event = page.row(ui, rect, one, at == 0);
-                events.extend(event.map(|event| (*one, event)));
-            });
-            if has_focus {
-                focused = Some(one.folder.clone());
-            }
+        let focused = rows::rows(ui, mods.len(), focus, |ui, rect, at| {
+            let event = page.row(ui, rect, mods[at], at == 0);
+            events.extend(event.map(|event| (mods[at], event)));
+        });
+        if let Some(at) = focused {
+            self.create.focus = Some(mods[at].folder.clone());
         }
-        self.create.focus = focused.or(self.create.focus.take());
         events
     }
 
     /// Where the parts of the rows of `mods` are, which have the width of
     /// `space`.
-    fn columns(&self, ui: &egui::Ui, mods: &[&MyMod], space: egui::Rect) -> Columns {
+    fn columns(&self, ui: &egui::Ui, mods: &[&MyMod], space: egui::Rangef) -> Columns {
         let cell = |words, style| Cell::new(words, style, theme::INK);
         let cells: Vec<Vec<Cell>> = (mods.iter())
             .map(|one| {
@@ -406,15 +384,15 @@ impl Ready {
             })
             .collect();
         let starts = widgets::columns(ui, &cells);
-        let try_it = space.right() - theme::COMPACT - widgets::ghost_width(ui, TRY);
+        let try_it = space.max - theme::COMPACT - widgets::ghost_width(ui, TRY);
         let studio = if self.can_have_studio() && mods.iter().any(|one| one.studio) {
             try_it - widgets::ghost_width(ui, studio::OPEN_STUDIO)
         } else {
             try_it
         };
         Columns {
-            game: space.left() + starts[1],
-            about: space.left() + starts[2],
+            game: space.min + starts[1],
+            about: space.min + starts[2],
             studio,
             try_it,
         }
@@ -607,14 +585,6 @@ fn how_to_make(studio: bool, stopped: Option<&str>) -> String {
 
 fn mod_id(one: &MyMod) -> egui::Id {
     egui::Id::unique("my mod").with(&one.folder)
-}
-
-/// The rows that are on the screen, with one more above and one more below.
-/// `seen` is the part of the page on the screen, `top` is where the first row
-/// starts, and a row is `step` high.
-fn near_rows(seen: egui::Rangef, top: f32, step: f32) -> std::ops::RangeInclusive<usize> {
-    let row = |y: f32| ((y - top) / step).floor().max(0.0) as usize;
-    row(seen.min).saturating_sub(1)..=row(seen.max) + 1
 }
 
 /// The name of the profile `slug`.

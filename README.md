@@ -68,6 +68,13 @@ changes an AI or the command line makes, so the window shows them at once.
   health, such as "Ready · 2 warnings". When a game has two profiles or more,
   a click on the profile's name picks another profile. A pill beside Play
   counts the problems and warnings, and a click on it opens Mods.
+- When two mods set the same fields to different values, Mods shows a warning
+  with the button `Choose the value of each field`. A sheet then lists the fields
+  with the value of each mod, and the value that the game uses now is selected.
+  A click on the name of a mod selects its value for every field in the list.
+  `Make patch` makes a small mod with the values that you chose, and Undo takes
+  it back. When one of the two mods changes later, Mods offers to make the patch
+  again with the same choices or to remove it.
 - When someone else changed the mods while the launcher was closed, Play
   says who and how many changes, such as "Claude Code made 3 changes while
   the launcher was closed." The launcher remembers the newest change it

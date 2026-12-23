@@ -490,7 +490,7 @@ fn a_held_d_pad_reaches_the_last_mod_of_a_long_list() {
 }
 
 /// The height of `words` in the window, or `None` when they scrolled away.
-fn height(window: &Window, words: &str) -> Option<f32> {
+pub(super) fn height(window: &Window, words: &str) -> Option<f32> {
     let all = labels(&window.harness);
     let found = all.into_iter().find(|(label, ..)| label == words);
     found.map(|(_, at, _)| at.y)

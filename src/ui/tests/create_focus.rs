@@ -61,7 +61,7 @@ impl Window {
 
     /// Presses the D-pad until the focus stays where it is, and returns every
     /// control on the way.
-    fn hold(&mut self, way: PadAction) -> Vec<Named> {
+    pub(super) fn hold(&mut self, way: PadAction) -> Vec<Named> {
         let mut found = vec![self.focused()];
         loop {
             self.pad(way);
@@ -92,7 +92,7 @@ fn by_d_pad(window: &mut Window) -> Vec<Named> {
 }
 
 /// Every control of the page that the Tab key reaches before it starts again.
-fn by_tab(window: &mut Window) -> Vec<Named> {
+pub(super) fn by_tab(window: &mut Window) -> Vec<Named> {
     let mut reached = Vec::new();
     loop {
         window.key(egui::Key::Tab);

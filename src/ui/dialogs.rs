@@ -436,6 +436,37 @@ pub(super) fn dialog_sized(
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
+/// How high the main button of a dialog is.
+pub(super) fn button_height(ui: &egui::Ui) -> f32 {
+    let words = widgets::galley(ui, "", Text::Body, theme::INK).size().y;
+    words + 2.0 * ui.spacing().button_padding.y
+}
+
+/// The row at the end of a sheet. `add` draws its buttons at the right side,
+/// and the main button is the last one. `status` stands at the left side. The
+/// buttons keep their ids, and so the focus, when the words above them change.
+pub(super) fn sheet_buttons(
+    ui: &mut egui::Ui,
+    kind: &str,
+    status: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let id = egui::Id::unique("sheet buttons").with(kind);
+    // The row has the height of the main button from the start, so that the
+    // lower buttons are in the middle of it.
+    let size = egui::vec2(ui.available_width(), button_height(ui));
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, line, |ui| {
+        if let Some(status) = status {
+            widgets::muted(ui, status);
+        }
+        widgets::at_end_as(ui, id, egui::Align::Center, |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            add(ui);
+        });
+    });
+}
+
 /// A dialog's main button, which has the focus when the dialog opens.
 pub(super) fn main_button(ui: &mut egui::Ui, label: &str, first: bool) -> egui::Response {
     let button = widgets::primary_button(ui, label);

@@ -9,7 +9,7 @@ use crate::adding::game_name;
 use crate::kept::Later;
 use crate::mod_list::Layout;
 use crate::service::names::{plain, quoted};
-use crate::service::view::{count, HistoryLine, Issue, LibraryEntry, Listing, ModRow};
+use crate::service::view::{count, Fix, HistoryLine, Issue, LibraryEntry, Listing, ModRow, Press};
 use serde_json::json;
 
 /// How wide the right panel is.
@@ -76,7 +76,7 @@ enum Act {
     Remove,
     Option(String),
     Prefer(String),
-    Fix(Vec<String>),
+    Fix(Press),
     Select(String),
     OpenFolder(std::path::PathBuf),
     OpenStudio(std::path::PathBuf),
@@ -364,7 +364,7 @@ impl Ready {
                     Box::new(|_| {}),
                 );
             }
-            Act::Fix(lines) => self.do_fix(lines),
+            Act::Fix(press) => self.do_fix(press),
             Act::Select(other) => {
                 self.mods.selection.click(&other);
                 self.mods.scroll_to = Some(other);
@@ -578,12 +578,12 @@ fn conflict_card(
         }
     }
     let prefer = single_file.filter(|_| can_prefer);
-    let fixes: Vec<_> = (issue.fixes.iter())
-        // The button for the one file does the same as this fix.
-        .filter(|fix| {
-            !(prefer.is_some() && fix.commands.len() == 1 && fix.commands[0].starts_with("prefer "))
-        })
-        .collect();
+    // The button for the one file does the same as this fix.
+    let same = |fix: &Fix| {
+        prefer.is_some() && fix.commands.len() == 1 && fix.commands[0].starts_with("prefer ")
+    };
+    let mut fixes = issue.presses();
+    fixes.retain(|(fix, _)| !same(fix));
     let other = (issue.mods.iter()).find(|m| **m != row.name && layout.row(m).is_some());
     if prefer.is_none() && fixes.is_empty() && other.is_none() {
         return;
@@ -595,9 +595,9 @@ fn conflict_card(
                 acts.push(Act::Prefer(file.to_string()));
             }
         }
-        for fix in fixes {
+        for (fix, press) in fixes {
             if fix_button(ui, &fix.label).clicked() {
-                acts.push(Act::Fix(fix.commands.clone()));
+                acts.push(Act::Fix(press));
             }
         }
         if let Some(other) = other {
@@ -745,9 +745,6 @@ fn sentence_of(text: &str) -> String {
     }
 }
 
-/// The rings of a radio row: how wide each one is on the outside.
-const RING: f32 = 14.0;
-
 /// A radio row: a ring, the option's name, `Recommended` after the first
 /// one, and its description below in `INK_FAINT`. Long names continue on a
 /// new line. `id` tells this row apart from the other radio rows of the
@@ -763,18 +760,9 @@ pub(super) fn radio(
     let response = ui
         .horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            let (circle, _) = ui.allocate_exact_size(egui::vec2(RING, 20.0), egui::Sense::hover());
-            let (width, color) = if on {
-                (4.0, theme::INK)
-            } else {
-                (theme::HAIRLINE, theme::CONTROL_BORDER)
-            };
-            ui.painter().circle_stroke(
-                circle.center(),
-                // The painter draws a circle's line outside its radius.
-                RING / 2.0 - width,
-                egui::Stroke::new(width, color),
-            );
+            let size = egui::vec2(widgets::RING, 20.0);
+            let (circle, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            widgets::paint_ring(ui.painter(), circle.center(), on);
             let room = egui::vec2(ui.available_width(), 0.0);
             ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(room.x);
@@ -801,7 +789,7 @@ pub(super) fn radio(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     widgets::focus_outline(ui, &response);
-    widgets::name(&response, name);
+    widgets::name_choice(&response, on, name);
     ui.add_space(theme::SPACE_1);
     response
 }

@@ -854,6 +854,25 @@ impl Issue {
         text_of(&self.untrusted_metadata, "error")
     }
 
+    /// The fixes with a button, and what a press of it does. A fix whose
+    /// choice this launcher cannot ask the player about has no button.
+    pub fn presses(&self) -> Vec<(&Fix, Press)> {
+        let press = |fix: &Fix| {
+            if !fix.choose {
+                return Some(Press::Run(fix.commands.clone()));
+            }
+            match (fix.commands.as_slice(), self.mods.as_slice()) {
+                ([command], [one, other]) if command.starts_with("patch ") => {
+                    Some(Press::Patch([one.clone(), other.clone()]))
+                }
+                _ => None,
+            }
+        };
+        (self.fixes.iter())
+            .filter_map(|fix| Some((fix, press(fix)?)))
+            .collect()
+    }
+
     /// Whether one of the issue's mods replaces files of another one.
     pub fn replaces(&self) -> bool {
         REPLACES.contains(&self.code.as_str()) && self.mods.len() >= 2
@@ -899,6 +918,19 @@ fn name_mods(
 pub struct Fix {
     pub label: String,
     pub commands: Vec<String>,
+    /// Whether the player makes a choice first. The commands do not have the
+    /// choice yet, so the launcher never runs them as they are.
+    pub choose: bool,
+}
+
+/// What a press of the button of a fix does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    /// Runs these text commands as one revision.
+    Run(Vec<String>),
+    /// Asks which value each field gets that these two mods set to different
+    /// values.
+    Patch([String; 2]),
 }
 
 /// A named group of mods (`[[manager.groups]]` in the profile).
@@ -1241,6 +1273,7 @@ pub fn catch_up_sentence(lines: &[HistoryLine]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn line(rev: u64, actor: &str, profiles: Option<&[&str]>) -> HistoryLine {
         HistoryLine {
@@ -1248,6 +1281,36 @@ mod tests {
             actor: actor.into(),
             profiles: profiles.map(|p| p.iter().map(|s| s.to_string()).collect()),
             ..HistoryLine::default()
+        }
+    }
+
+    #[test]
+    fn a_fix_that_needs_a_choice_never_runs_its_commands() {
+        let two = &["one", "two"][..];
+        let patch = Press::Patch(["one".into(), "two".into()]);
+        let run = |line: &str| Some(Press::Run(vec![line.into()]));
+        let line = "patch one two";
+        for (mods, commands, choose, press) in [
+            (two, &[line][..], true, Some(patch)),
+            (two, &[line], false, run(line)),
+            (
+                two,
+                &["move one after two"],
+                false,
+                run("move one after two"),
+            ),
+            // The launcher has no page for these choices.
+            (two, &["prefer one a.tga"], true, None),
+            (two, &[line, "disable one"], true, None),
+            (two, &[], true, None),
+            (&["one"], &[line], true, None),
+            (&["one", "two", "three"], &[line], true, None),
+        ] {
+            let fix = json!({ "label": "Fix", "commands": commands, "choose": choose });
+            let issue = json!({ "code": "M201", "mods": mods, "fixes": [fix] });
+            let issue: Issue = serde_json::from_value(issue).unwrap();
+            let found: Vec<Press> = (issue.presses().into_iter()).map(|(_, p)| p).collect();
+            assert_eq!(found, Vec::from_iter(press), "{mods:?} {commands:?}");
         }
     }
 

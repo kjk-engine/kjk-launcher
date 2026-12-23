@@ -471,20 +471,16 @@ fn a_rev_conflict_drops_the_waiting_edits_reloads_the_list_and_tells_once() {
 }
 
 #[test]
-fn a_rev_conflict_of_an_add_or_an_import_reloads_and_the_same_button_works_again() {
-    for (query, command) in [
-        (Query::Add, r#""cmd":"add""#),
-        (Query::ProfileImport, r#""cmd":"profile_import""#),
+fn a_rev_conflict_of_a_query_reloads_and_the_same_button_works_again() {
+    for (query, cmd) in [
+        (Query::Add, "add"),
+        (Query::ProfileImport, "profile_import"),
+        (Query::Patch, "patch"),
     ] {
         let (target, mut client) = listing(&format!("conflict-{query:?}"), "conflict");
         wait_until(&mut client, "the first refresh", settled);
         let lists = sent(&target, r#""op":"list""#);
         for press in 1..=2 {
-            let cmd = if query == Query::Add {
-                "add"
-            } else {
-                "profile_import"
-            };
             let commands = vec![json!({ "cmd": cmd, "path": "/mods/new.zip" })];
             client.apply_query(query, json!({ "profile": "restored" }), commands);
             let refusal = answer(&mut client, query).unwrap_err();
@@ -493,7 +489,8 @@ fn a_rev_conflict_of_an_add_or_an_import_reloads_and_the_same_button_works_again
             wait_until(&mut client, "the reload", |c| {
                 settled(c) && sent(&target, r#""op":"list""#) >= lists + press
             });
-            assert_eq!(sent(&target, command), press, "{query:?}");
+            let command = format!(r#""cmd":"{cmd}""#);
+            assert_eq!(sent(&target, &command), press, "{query:?}");
         }
     }
 }
@@ -609,7 +606,7 @@ fn a_refusal_shows_the_words_of_kjk_but_no_file_system_error() {
 fn a_fix_goes_as_one_batch_and_a_failed_batch_says_why() {
     let cases: [(&str, &[&str]); 2] = [
         ("remove hk-voice", &[]),
-        ("broken thing", &["Broken is not a command."]),
+        ("broken thing", &["\"Bigger Blasters\" cannot be broken."]),
     ];
     for (line, errors) in cases {
         let (target, mut client) = listing(&format!("batch-{}", line.len()), "ok");

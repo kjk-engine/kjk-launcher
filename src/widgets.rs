@@ -474,6 +474,21 @@ pub fn width(ui: &egui::Ui, words: &str, style: Text) -> f32 {
     galley(ui, words, style, theme::INK).size().x
 }
 
+/// How wide the ring of a choice is on the outside.
+pub const RING: f32 = 14.0;
+
+/// Paints the ring of a choice around `middle`. The ring is thick while the
+/// choice is `on`.
+pub fn paint_ring(painter: &egui::Painter, middle: egui::Pos2, on: bool) {
+    let (width, color) = if on {
+        (4.0, theme::INK)
+    } else {
+        (theme::HAIRLINE, theme::CONTROL_BORDER)
+    };
+    // The painter draws a circle's line outside its radius.
+    painter.circle_stroke(middle, RING / 2.0 - width, Stroke::new(width, color));
+}
+
 /// Paints `words` with the middle of their x-height on `middle_y`, from
 /// `left`, and returns where they are.
 pub fn paint_centred(
@@ -675,6 +690,13 @@ pub fn name(response: &egui::Response, words: &str) {
 pub fn name_check(response: &egui::Response, on: bool, words: &str) {
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, plain(words)));
+}
+
+/// Names a choice drawn by hand, of which one at a time is `on`.
+pub fn name_choice(response: &egui::Response, on: bool, words: &str) {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, plain(words))
+    });
 }
 
 /// Adds the other words of a row drawn by hand to its name, such as its tag,

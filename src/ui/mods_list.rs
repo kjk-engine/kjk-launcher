@@ -16,7 +16,7 @@ use crate::kept::Kept;
 use crate::mod_list::{self as list, Chip, KeyAction, Line, Partner};
 use crate::my_mods::MyMod;
 use crate::service::names::{plain, quoted};
-use crate::service::view::{actor_name, count, Change, Issue, Listing, ModRow};
+use crate::service::view::{actor_name, count, Change, Issue, Listing, ModRow, Press};
 use crate::service::{Edit, Query};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
@@ -133,6 +133,8 @@ pub(super) struct ModsView {
     pub(super) pane: Option<panes::Pane>,
     pub(super) library: panes::LibraryView,
     pub(super) sheet: Option<add_sheet::Sheet>,
+    /// The sheet that asks for the values of a patch.
+    pub(super) patch: Option<patch_sheet::Sheet>,
     pub(super) approval: activity_panel::Approval,
     pub(super) undo_ask: Option<ask::UndoAsk>,
     /// The profile and the revisions that Review marks in the Activity
@@ -181,21 +183,23 @@ impl ModsView {
         self.drag.is_some()
     }
 
-    /// Whether a dialog or the add sheet is open over the tab.
+    /// Whether a dialog or a sheet is open over the tab.
     pub(super) fn dialog_open(&self) -> bool {
         self.dialog.is_some()
             || self.locked.is_some()
             || self.sheet.is_some()
+            || self.patch.is_some()
             || self.undo_ask.is_some()
             || self.delete.is_some()
     }
 
     /// Closes what belongs to the profile that Mods showed before: its
-    /// dialogs, its menu, a drag and the selection. The add sheet and the
-    /// marks of Review stay when they are for the profile `next`. The marks
-    /// also stay until the launcher knows which profile is next.
+    /// dialogs, its menu, a drag and the selection. The sheets and the marks
+    /// of Review stay when they are for the profile `next`. The marks also
+    /// stay until the launcher knows which profile is next.
     fn leave_profile(&mut self, next: Option<&str>) {
         self.sheet = self.sheet.take().filter(|sheet| sheet.stays_for(next));
+        self.patch = self.patch.take().filter(|sheet| sheet.stays_for(next));
         self.dialog = None;
         self.locked = None;
         self.undo_ask = None;
@@ -431,6 +435,7 @@ impl Ready {
         };
         self.apply_list_setup(&listing);
         self.find_mod(ui.ctx(), &listing);
+        self.find_patch(&listing);
         self.update_file_search(&listing);
         let layout = self.keep_layout(&listing);
         if let Some(pane) = self.mods.pane {
@@ -477,8 +482,7 @@ impl Ready {
         self.mods.find = Some((game.to_string(), folder));
     }
 
-    /// Selects the mod that the player asked for on Create, and scrolls to
-    /// it, with no filter and no folded group that hides it.
+    /// Shows the mod that the player asked for on Create.
     fn find_mod(&mut self, ctx: &egui::Context, listing: &Listing) {
         let wanted = self.mods.find.take_if(|(game, _)| *game == listing.game);
         let Some((game, folder)) = wanted else {
@@ -497,6 +501,21 @@ impl Ready {
         let Some(name) = listing.mods.iter().find(here).map(|row| row.name.clone()) else {
             return;
         };
+        self.reveal(listing, name);
+    }
+
+    /// Selects the patch that the player made a moment ago.
+    fn find_patch(&mut self, listing: &Listing) {
+        if let Some(name) = self.service.take_made_patch(listing) {
+            if listing.mods.iter().any(|row| row.name == name) {
+                self.reveal(listing, name);
+            }
+        }
+    }
+
+    /// Selects the mod `name` and scrolls to it, with no filter and no folded
+    /// group that hides it.
+    fn reveal(&mut self, listing: &Listing, name: String) {
         self.mods.filter = list::Filter::default();
         if let Some(group) = listing.group_names().get(name.as_str()) {
             if let Some(folded) = self.config.mods_folded.get_mut(&listing.profile) {
@@ -785,8 +804,7 @@ impl Ready {
         // adds the button for its folder to the service's fixes.
         let folder = waits && game_setup::academy_missing(listing);
         let mut asked = None;
-        let mut fix = None;
-        let mut keep = None;
+        let mut pressed = None;
         let mut ignore = None;
         let can_ignore =
             self.service.has("ignore_warnings") && !issue.is_problem() && !issue.mods.is_empty();
@@ -827,7 +845,7 @@ impl Ready {
                     widgets::wrapped(ui, body, Text::Label, theme::INK_MUTED);
                 }
                 let (keeps, fixes): (Vec<_>, Vec<_>) =
-                    issue.fixes.iter().partition(|fix| is_keep(&fix.commands));
+                    (issue.presses().into_iter()).partition(|(fix, _)| is_keep(&fix.commands));
                 if fixes.is_empty() && keeps.is_empty() && !can_ignore && !folder {
                     return;
                 }
@@ -839,9 +857,9 @@ impl Ready {
                         let typed = self.types_paths();
                         asked = folder_buttons(ui, "Choose folder", idle, typed).inner;
                     }
-                    for each in fixes {
-                        if fix_button(ui, &each.label).clicked() {
-                            fix = Some(each.commands.clone());
+                    for (fix, press) in fixes {
+                        if fix_button(ui, &fix.label).clicked() {
+                            pressed = Some(press);
                         }
                     }
                     if !keeps.is_empty() || can_ignore {
@@ -850,9 +868,9 @@ impl Ready {
                             &more,
                             |menu| menu.width(menu::WIDTH),
                             |ui| {
-                                if let Some(each) = keeps.first() {
+                                if let Some((_, press)) = keeps.first() {
                                     if menu_item(ui, "Keep order", "", false, true).clicked() {
-                                        keep = Some(each.commands.clone());
+                                        pressed = Some(press.clone());
                                     }
                                 }
                                 if can_ignore
@@ -872,21 +890,24 @@ impl Ready {
         });
         if let Some(ask) = asked {
             self.ask_folder(ui.ctx(), PathFor::Game(Game::Ja), ask);
-        } else if let Some(lines) = fix.or(keep) {
-            self.do_fix(lines);
+        } else if let Some(press) = pressed {
+            self.do_fix(press);
         } else if let Some(command) = ignore {
             self.edit_commands(vec![command], |_| {});
         }
     }
 
-    /// Sends the text commands of a fix as one revision. A fix that turns
-    /// Jedi Academy on does the same as its check box, so the row shows it
-    /// at once.
-    pub(super) fn do_fix(&mut self, lines: Vec<String>) {
-        if game_setup::turns_academy_on(&lines) {
-            self.switch_part(Part::JediAcademy, true);
-        } else {
-            self.edit_mods(Edit::Lines(lines), Box::new(|_| {}));
+    /// Does what the button of a fix stands for. It sends the text commands
+    /// of the fix as one revision, or it asks for the values of a patch. A fix
+    /// that turns Jedi Academy on does the same as its check box, so the row
+    /// shows it at once.
+    pub(super) fn do_fix(&mut self, press: Press) {
+        match press {
+            Press::Patch(mods) => self.open_patch(mods),
+            Press::Run(lines) if game_setup::turns_academy_on(&lines) => {
+                self.switch_part(Part::JediAcademy, true);
+            }
+            Press::Run(lines) => self.edit_mods(Edit::Lines(lines), Box::new(|_| {})),
         }
     }
 

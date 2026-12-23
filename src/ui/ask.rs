@@ -35,6 +35,8 @@ pub(super) enum Held {
         profile: Option<String>,
         command: Value,
     },
+    /// The patch of the open sheet.
+    Patch,
     /// An undo, a redo or a restore.
     Revert(Revert),
 }
@@ -123,6 +125,7 @@ impl Ready {
                 self.service.apply_query(Query::Add, target, vec![command]);
                 self.mods.added_elsewhere = Some(to);
             }
+            Held::Patch => self.make_patch(),
             Held::Revert(revert) => {
                 if !self.service.can_undo() || self.service.view().rev != revert.rev {
                     self.notice = Some(Notice::Warn(CONFLICT.into()));

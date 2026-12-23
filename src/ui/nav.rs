@@ -367,8 +367,9 @@ impl FocusNav {
     /// focus. That row is so far inside `view` that the list does not scroll
     /// back for it. Call this after the rows are drawn.
     pub fn keep_in_view(&self, ctx: &egui::Context, view: egui::Rect) {
-        // A menu, a dialog or a view closed, and its opener gets the focus.
-        if self.return_focus.is_some() {
+        // A menu, a dialog or a view closed, and its opener gets the focus. A
+        // list in an open dialog keeps the focus as every other list does.
+        if self.return_focus.is_some() && !self.covered {
             return;
         }
         let focused = ctx.memory(|m| m.focused());

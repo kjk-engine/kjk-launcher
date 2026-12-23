@@ -46,6 +46,12 @@
 #   ai_adds     as ok, and after an edit of the player, Claude Code adds the
 #               mod Quick Steps to the end of KOTOR's list
 #   none_active as ok, but KOTOR has no active profile
+#   patch       as ok, but Bigger Blasters sets fields to other values than the
+#               K1 Community Patch, and kjk can make a patch of the two mods
+#   patch_locked   as patch, but the profile restored is locked
+#   patch_refused  as patch, but kjk cannot make the patch
+#   patch_crash    exits at the first `patch_values` of its first start, then
+#                  acts as patch
 # The files of Bigger Blasters are in the folder bigger-blasters beside the
 # log, which only a test makes.
 # `list` answers for the game that it names. The profile of KOTOR II has 60
@@ -67,6 +73,9 @@
 # applies (an `apply`, or a batch's `end`) adds one revision, and `list`,
 # `status` and `history` name the newest one. A `run` line with the word
 # "broken" in it fails, and so does the `end` of its batch.
+# `patch_values` answers with the file patch_values.json beside the log, which a
+# test writes, and is refused while there is no such file. A patch no longer
+# fits its mods while the file $STUB_SERVE_LOG.outdated is there.
 # `my_mods` answers with the file my_mods.json beside the log, which a test
 # writes, and with no mods while there is no such file.
 # After a test makes the file $STUB_SERVE_LOG.new_folder, the full check of
@@ -86,6 +95,7 @@ starts=$(wc -l < "$runs")
 case "$mode" in
   crash_once) if [ "$starts" -le 1 ]; then mode=crash; else mode=ok; fi ;;
   crash_read) if [ "$starts" -gt 1 ]; then mode=ok; fi ;;
+  patch_crash) if [ "$starts" -gt 1 ]; then mode=patch; fi ;;
 esac
 if [ "$mode" = "old" ]; then
   echo "error: unrecognized subcommand 'serve'" >&2
@@ -108,7 +118,7 @@ library=/kjk/mods/library
 library_there=true
 if [ "$mode" = "no_library" ]; then library_there=false; fi
 locked=false
-if [ "$mode" = "locked" ]; then locked=true; fi
+case "$mode" in locked|patch_locked) locked=true ;; esac
 keep_downloads=false
 turn=
 if [ "$mode" = turned ]; then turn=$(printf '\342\200\256'); fi
@@ -119,6 +129,10 @@ target=restored
 voice_there=false
 # Whether Claude Code added the mod quick-steps.
 ai_added=false
+
+# The name of the patch of KOTOR's first two mods, or nothing while there is
+# none. A patch that is made again has a new name.
+patch=
 
 # The active profile of KOTOR.
 active=restored
@@ -287,6 +301,12 @@ make_change() {
     *'"part":"workshop"'*) workshop_on=$on ;;
     *'"cmd":"enable"'*|*'"cmd":"disable"'*)
       mods_off=$(switched "$mods_off" "$(field "$1" name)") ;;
+    *'"cmd":"patch"'*|*'"patch k1cp bigger-blasters --again"'*)
+      patch=${patch:+$patch-2}
+      patch=${patch:-patch-k1cp-bigger-blasters}
+      rm -f "$log.outdated"
+      effects=",\"results\":[{\"changed\":true,\"mod\":\"$patch\",\"my_mods\":true,\"replaces\":[],\"values\":2}]" ;;
+    *'"cmd":"undo"'*|*'"remove patch-k1cp-bigger-blasters'*) patch= ;;
     *'"cmd":"profile_use"'*) active=$(field "$1" slug) ;;
     *'"cmd":"profile_new"'*|*'"cmd":"profile_copy"'*) : > "$log.test" ;;
     *'"cmd":"workshop_item"'*)
@@ -345,7 +365,20 @@ list_k1() {
   fi
   missing=
   if [ "$voice_there" = false ]; then missing="$(voice_missing),"; fi
-  pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
+  fixes=
+  case "$mode" in patch*)
+    # The launcher has no page for the choice of the last fix.
+    fixes='{"label":"Use the values of k1cp","commands":["move k1cp after bigger-blasters"]},{"label":"Choose the value of each field","commands":["patch k1cp bigger-blasters"],"choose":true},{"label":"Choose the files","commands":["prefer bigger-blasters w_blaster.mdl"],"choose":true}' ;;
+  esac
+  pair="{\"code\":\"M201\",\"severity\":\"warning\",\"mods\":[\"k1cp\",\"bigger-blasters\"],\"file_count\":2,\"fixes\":[$fixes],\"untrusted_metadata\":$(theirs '"title":"bigger-blasters replaces files of k1cp","body":"bigger-blasters loads after k1cp.","files":["w_blaster.mdl","w_blaster.mdx"]')}"
+  if [ -n "$patch" ]; then
+    mods="$mods,$(mod_of_k1 "$patch" mod_folder "" "\"title\":\"Patch for K1 Community Patch and Bigger Blasters\",\"path\":\"/kjk/mods/library/$patch/1.0\"")"
+    pair=
+    if [ -e "$log.outdated" ]; then
+      pair="{\"code\":\"M210\",\"severity\":\"warning\",\"mods\":[\"$patch\",\"k1cp\",\"bigger-blasters\"],\"fixes\":[{\"label\":\"Make the patch again with the same choices\",\"commands\":[\"patch k1cp bigger-blasters --again\"]},{\"label\":\"Remove the patch\",\"commands\":[\"remove $patch\"]}],\"untrusted_metadata\":$(theirs "\"title\":\"$patch no longer fits k1cp and bigger-blasters.\"")}"
+    fi
+  fi
+  if [ -z "$pair" ]; then missing=${missing%,}; fi
   echo "{\"profile\":\"restored\",\"name\":\"${turn}Restored and fixed\",\"game\":\"k1\",\"locked\":$locked,\"rev\":$rev,\"mods\":[$mods],\"health\":$(health),\"issues\":[$missing$pair],\"groups\":[{\"name\":\"Fixes\",\"mods\":[\"k1cp\"]}],\"setup\":$(setup k1 "" 0)}"
 }
 
@@ -452,7 +485,7 @@ while IFS= read -r line; do
   case "$mode:$op" in
     refuse:hello)
       refuse "$id" PERSON_ONLY "kjk refuses the actor You for this action when an AI coding tool runs the command." ;;
-    crash:hello|crash_read:inspect)
+    crash:hello|crash_read:inspect|patch_crash:patch_values)
       printf 'The mod \342\200\256Red Saber is damaged.\n' >&2
       exit 1 ;;
     *:hello)
@@ -527,6 +560,13 @@ while IFS= read -r line; do
       fi ;;
     *:files)
       reply "$id" "{\"profile\":\"restored\",\"query\":\"vandar\",\"matches\":[{\"mod\":\"k1cp\",\"file_count\":1,\"untrusted_metadata\":$(theirs '"files":["vandar.dlg"]')}]}" ;;
+    *:patch_values)
+      values=$(cat "$(dirname "$log")/patch_values.json" 2> /dev/null)
+      if [ -n "$values" ]; then
+        reply "$id" "$values"
+      else
+        refuse "$id" BAD_REQUEST "bigger-blasters is off, and a patch is for two mods that the game loads."
+      fi ;;
     *:profile_export)
       reply "$id" '{"profile":"restored","game":"k1","path":"/tmp/restored.kjkprofile","mods":2,"local_mods":1}' ;;
     *:apply)
@@ -535,6 +575,12 @@ while IFS= read -r line; do
           refuse "$id" MOD_NOT_FOUND "Steam has no item 485537937 on this computer." ;;
         gone:*'"cmd":"profile_import"'*)
           refuse "$id" BAD_REQUEST "The profile file is damaged." ;;
+        patch_refused:*'"cmd":"patch"'*)
+          refuse "$id" BAD_REQUEST "kjk cannot make a patch of k1cp and bigger-blasters, because the disk is full." ;;
+        # `make_changes` reads only commands that start with "cmd".
+        *'"cmd":"patch"'*)
+          make_change "$line"
+          edit "$id" "$effects" ;;
         *'"dry_run":true'*)
           reply "$id" "$(dry_run "$line")" ;;
         *'"cmd":"add"'*hk-voice*)
@@ -621,7 +667,7 @@ while IFS= read -r line; do
       case "$line" in
         *broken*)
           broken=yes
-          refuse "$id" BAD_REQUEST "broken is not a command." ;;
+          refuse "$id" BAD_REQUEST "bigger-blasters cannot be broken." ;;
         *)
           make_change "$line"
           reply "$id" '{"queued":1}' ;;

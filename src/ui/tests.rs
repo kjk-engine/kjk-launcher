@@ -352,6 +352,7 @@ mod library;
 mod list;
 mod mod_tools;
 mod override_card;
+mod patch_sheet;
 mod settings_general;
 mod setup;
 mod studio;

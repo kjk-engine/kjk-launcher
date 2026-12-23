@@ -6,7 +6,7 @@ use super::controller::Opens;
 use super::create::mine;
 use super::*;
 
-const TURN: char = '\u{202e}';
+pub(super) const TURN: char = '\u{202e}';
 
 /// Adds the words of `shape`, and of the shapes inside it, to `all`, with
 /// their places.
@@ -53,7 +53,7 @@ fn turns_nothing(what: &str, texts: Vec<String>) {
 impl Window {
     /// Waits for `words` of a mod in the view `what`, which turns no text
     /// around.
-    fn view_turns_nothing(&mut self, what: &str, words: &str) {
+    pub(super) fn view_turns_nothing(&mut self, what: &str, words: &str) {
         self.wait_until(what, |window| {
             let all = every_text(&window.harness);
             all.iter().any(|text| text.contains(words))

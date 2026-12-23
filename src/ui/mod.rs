@@ -23,8 +23,10 @@ pub mod nav;
 #[cfg(test)]
 mod offscreen;
 mod panes;
+mod patch_sheet;
 mod paths;
 mod play;
+mod rows;
 mod settings;
 mod setup_rows;
 mod studio;
@@ -539,6 +541,8 @@ struct Ready {
     /// Right-stick scroll delta (points, positive = scroll down) computed for
     /// this frame and applied inside the active ScrollArea.
     pending_scroll_delta: f32,
+    /// As `pending_scroll_delta`, for the list of an open sheet.
+    sheet_scroll_delta: f32,
     /// Double-buffered controller focus ring navigator.
     nav: nav::FocusNav,
     /// True while the version menu popup is open this frame / last frame.
@@ -677,6 +681,7 @@ impl App {
                     pending_pad_actions: Vec::new(),
                     scroll_velocity: 0.0,
                     pending_scroll_delta: 0.0,
+                    sheet_scroll_delta: 0.0,
                     nav: nav::FocusNav::new(prefer_update),
                     version_menu_open: false,
                     was_version_menu_open: false,
@@ -1479,8 +1484,10 @@ impl Ready {
         // Dispatch queued high-level gamepad actions before drawing panels.
         self.handle_pad_actions(ctx, dialog);
 
-        // Compute smooth right-stick vertical scroll delta for this frame.
-        self.pending_scroll_delta = if !dialog && self.scroll_velocity.abs() > 1.0 {
+        // Compute smooth right-stick vertical scroll delta for this frame. The
+        // stick scrolls an open sheet, and never the page behind it.
+        let scrolls = !dialog || self.patch_scrolls();
+        let delta = if scrolls && self.scroll_velocity.abs() > 1.0 {
             let dt = if self.shot.pad_kind().is_some() {
                 crate::pad::emulate::FRAME_MS as f32 / 1000.0
             } else {
@@ -1490,6 +1497,10 @@ impl Ready {
             self.scroll_velocity * dt
         } else {
             0.0
+        };
+        (self.pending_scroll_delta, self.sheet_scroll_delta) = match dialog {
+            true => (0.0, delta),
+            false => (delta, 0.0),
         };
 
         if self.busy() {
@@ -1695,6 +1706,9 @@ impl Ready {
                     glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
                 } else {
                     glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                }
+                if self.patch_scrolls() {
+                    glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
                 }
             } else if self.version_menu_open || self.was_version_menu_open {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");

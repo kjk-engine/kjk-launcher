@@ -204,13 +204,20 @@ pub enum Query {
     Check,
     /// The mods that the player and their AIs made (`my_mods`).
     MyMods,
+    /// The fields that two mods set to different values (`patch_values`).
+    PatchValues,
+    /// Making a patch of two mods (`apply` with the command `patch`).
+    Patch,
 }
 
 impl Query {
     /// Whether the request makes a revision. Such a request goes in the
     /// same line as the player's edits, one at a time.
     fn makes_revision(self) -> bool {
-        matches!(self, Query::Add | Query::Decide | Query::ProfileImport)
+        matches!(
+            self,
+            Query::Add | Query::Decide | Query::ProfileImport | Query::Patch
+        )
     }
 }
 
@@ -279,6 +286,19 @@ impl Refusal {
         } else {
             "kjk could not read or write one of its files.".into()
         }
+    }
+
+    /// As [`Refusal::sentence`], with the names of the mods in place of their
+    /// ids. `about` lists the mods that the sentence is about (see
+    /// [`Names::in_text`]).
+    pub fn sentence_with(&self, names: &Names, about: &[String]) -> String {
+        // An id at the start of the sentence gets no capital letter first.
+        let message = names.in_text(&self.message, Some(about));
+        Refusal {
+            message,
+            ..self.clone()
+        }
+        .sentence()
     }
 
     /// Whether another program changed the mods first.
@@ -418,6 +438,9 @@ pub struct Client {
     changes: Vec<Change>,
     /// The refusals of the launcher's own requests, as sentences.
     errors: Vec<String>,
+    /// The newest patch of the launcher that the window has not asked for, and
+    /// the revision that made it.
+    made_patch: Option<(u64, String)>,
     /// Whether the service refused an edit with `REV_CONFLICT` since the
     /// window last asked.
     conflict: bool,
@@ -475,6 +498,7 @@ impl Client {
             view: View::default(),
             changes: Vec::new(),
             errors: Vec::new(),
+            made_patch: None,
             conflict: false,
             list_of: None,
             list_asked: None,
@@ -837,7 +861,8 @@ impl Client {
                 }
                 // The batch's `end` fails too, and says why then.
                 Ask::Batch => {
-                    self.batch_error.get_or_insert(refusal.sentence());
+                    let why = refusal.sentence_with(&self.view.names, &[]);
+                    self.batch_error.get_or_insert(why);
                 }
                 Ask::Apply => self.edit_refused(refusal),
                 _ => self.errors.push(refusal.sentence()),
@@ -1347,6 +1372,11 @@ impl Client {
         if let Some(rev) = result.get("rev").and_then(Value::as_u64) {
             self.view.shown = self.view.shown.max(rev);
             self.view.rev = self.view.rev.max(rev);
+            // Only the result of `patch` has `replaces`.
+            let made = (result.pointer("/results/0")).filter(|made| made.get("replaces").is_some());
+            if let Some(name) = made.and_then(|made| made["mod"].as_str()) {
+                self.made_patch = Some((rev, name.to_string()));
+            }
         }
         self.go_on();
     }
@@ -1361,8 +1391,8 @@ impl Client {
         if refusal.conflict() {
             self.conflict = true;
         } else {
-            self.errors
-                .push(why_batch.unwrap_or_else(|| refusal.sentence()));
+            let why = || refusal.sentence_with(&self.view.names, &[]);
+            self.errors.push(why_batch.unwrap_or_else(why));
         }
     }
 
@@ -1387,6 +1417,13 @@ impl Client {
     /// last call.
     pub fn take_restarted(&mut self) -> bool {
         std::mem::take(&mut self.restarted)
+    }
+
+    /// The patch that a request of the launcher made since the last call, once
+    /// `listing` has it.
+    pub fn take_made_patch(&mut self, listing: &Listing) -> Option<String> {
+        let made = &mut self.made_patch;
+        Some(made.take_if(|(rev, _)| listing.rev >= *rev)?.1)
     }
 
     /// The refusals of the launcher's requests since the last call.
