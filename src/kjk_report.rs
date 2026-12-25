@@ -64,7 +64,7 @@ impl Game {
             (Game::K1, _) => "kjk needs KOTOR for the campaign.",
             (Game::Tsl, _) => "kjk needs KOTOR II for the look of its screens.",
             (Game::Ja, true) => {
-                "kjk uses Jedi Academy for real-time combat. Without it, kjk plays in Classic KOTOR mode."
+                "kjk needs Jedi Academy for real-time combat. Without it, the game uses Classic combat."
             }
             (Game::Ja, false) => "kjk needs Jedi Academy for movement, lightsabers and the Force.",
         }
@@ -120,8 +120,11 @@ pub fn ask(kjk: &Path) -> Option<Report> {
     parse(&run::kjk_output(kjk, &["installs", "--json"])?)
 }
 
-/// Runs `<kjk> installs --json --check <game> <path>`.
+/// Runs `<kjk> installs --json --check <game> <path>`. The path is a value of
+/// `--check`, so it cannot come after `--`. A whole path starts with no dash,
+/// so kjk never takes it for an option.
 pub fn check(kjk: &Path, game: Game, folder: &Path) -> Option<GameStatus> {
+    let folder = std::path::absolute(folder).ok()?;
     let folder = folder.to_str()?;
     let answer = run::kjk_output(kjk, &["installs", "--json", "--check", game.key(), folder])?;
     parse(&answer)?.status(game).cloned()
@@ -240,6 +243,12 @@ mod tests {
         assert!(matches!(good, Some(GameStatus::Found { .. })));
         let bad = check(stub, Game::Tsl, Path::new("/bad"));
         assert!(matches!(bad, Some(GameStatus::Refused { .. })));
+        // A folder whose name looks like an option.
+        let Some(GameStatus::Refused { path, .. }) = check(stub, Game::K1, Path::new("-odd"))
+        else {
+            panic!("the stub refuses every other folder")
+        };
+        assert!(path.is_absolute() && path.ends_with("-odd"), "{path:?}");
     }
 
     #[test]

@@ -1,13 +1,31 @@
-//! The Versions page: the installed versions, the builds the player added,
-//! and the releases on GitHub, one line each.
+//! The Versions page of Settings: the installed versions, the builds the
+//! player added, and the releases on GitHub, one line each.
 
 use super::*;
+use std::path::Path;
 
 impl Ready {
-    pub(super) fn versions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// Finds the sizes of the installed versions on another thread, once after
+    /// each change of them. That walks through all of their files.
+    fn measure(&mut self, ctx: &egui::Context) {
+        let folders = self.installed.iter().map(|one| one.dir.clone()).collect();
+        let key: (Vec<PathBuf>, u64) = (folders, self.refreshed);
+        self.sizes.get(ctx, key, |(folders, _)| {
+            let sizes = |dir: &PathBuf| (dir.clone(), crate::studio::sizes(dir));
+            folders.iter().map(sizes).collect()
+        });
+    }
+
+    /// The sizes of the version in `dir`, or `None` until the launcher knows
+    /// them.
+    pub(super) fn sizes_of(&self, dir: &Path) -> Option<Sizes> {
+        self.sizes.last()?.get(dir).copied()
+    }
+
+    pub(super) fn versions_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(widgets::text("Versions", Text::Title, theme::INK));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(widgets::text("Versions", Text::Heading, theme::INK_BRIGHT));
+            widgets::at_end(ui, egui::Align::Center, |ui| {
                 let check = ui.add_enabled_ui(self.checking.is_none(), |ui| {
                     widgets::compact_button(ui, "Check for updates")
                 });
@@ -17,9 +35,9 @@ impl Ready {
                 }
             });
         });
-        ui.add_space(theme::SPACE_4);
-        self.progress(ui);
+        ui.add_space(theme::SPACE_3);
 
+        self.measure(ctx);
         let installed = self.installed.clone();
         let releases: Vec<Release> = github::installable(&self.releases, self.config.prereleases)
             .into_iter()
@@ -30,10 +48,12 @@ impl Ready {
         let words: Vec<Vec<String>> = installed
             .iter()
             .map(|i| {
+                // kjk Studio has a line of its own.
+                let bytes = self.sizes_of(&i.dir).map(|sizes| sizes.kjk);
                 vec![
                     release_menu::shown_tag(&i.tag).to_string(),
                     github::long_date(i.published_at.as_deref()),
-                    size(self.sizes.get(&i.dir).copied().unwrap_or(0)),
+                    bytes.map(size).unwrap_or_default(),
                 ]
             })
             .chain(releases.iter().map(|r| {
@@ -68,25 +88,37 @@ impl Ready {
             let idle = self.job.is_none();
             ui.push_id(("installed", &version.tag), |ui| {
                 let line = widgets::list_line(ui, &starts, line, |ui| {
-                    let uninstall =
-                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
-                    if uninstall.inner.clicked() {
-                        self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
-                    }
                     if selected {
                         widgets::state_word(ui, "Selected", theme::INK);
                     } else if widgets::compact_button(ui, "Select").clicked() {
                         self.choose(version.tag.clone());
                     }
+                    let uninstall =
+                        ui.add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Uninstall"));
+                    if uninstall.inner.clicked() {
+                        self.confirm = Some(Confirm::Uninstall(version.tag.clone()));
+                    }
                 });
                 if version.adopted {
-                    line.on_hover_text(
+                    line.tip(
                         "This version was unzipped by hand. The launcher never removes it by itself.",
                     );
                 }
             });
         }
         widgets::hairline(ui);
+        ui.add_space(theme::SPACE_2);
+        let older = !install::older(&self.installed, &self.config).is_empty();
+        let delete = ui
+            .add_enabled_ui(older && self.job.is_none(), |ui| {
+                widgets::compact_button(ui, "Delete older versions")
+            })
+            .inner;
+        if delete.clicked() {
+            self.confirm = Some(Confirm::DeleteOlder);
+        }
+        ui.add_space(theme::SPACE_6);
+        self.studio_section(ui, ctx);
         ui.add_space(theme::SPACE_6);
         self.own_builds(ui);
         ui.add_space(theme::SPACE_6);
@@ -100,12 +132,10 @@ impl Ready {
             let skipped = self.config.skipped.as_deref() == Some(release.tag_name.as_str());
             ui.push_id(("available", &release.tag_name), |ui| {
                 widgets::list_line(ui, &starts, line, |ui| {
-                    let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
-                        widgets::compact_button(ui, "Install")
-                    });
-                    if install.inner.clicked() {
-                        let first = self.config.current.is_none();
-                        self.start_install(ctx, release.clone(), first);
+                    if skipped {
+                        widgets::state_word(ui, "Skipped", theme::INK_MUTED);
+                    } else if release.prerelease {
+                        widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
                     }
                     if !self.gamescope
                         && !release.html_url.is_empty()
@@ -113,10 +143,12 @@ impl Ready {
                     {
                         ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
                     }
-                    if skipped {
-                        widgets::state_word(ui, "Skipped", theme::INK_MUTED);
-                    } else if release.prerelease {
-                        widgets::state_word(ui, "Pre-release", theme::INK_MUTED);
+                    let install = ui.add_enabled_ui(self.job.is_none(), |ui| {
+                        widgets::compact_button(ui, "Install")
+                    });
+                    if install.inner.clicked() {
+                        let first = self.config.current.is_none();
+                        self.start_install(ctx, release.clone(), first);
                     }
                 });
             });
@@ -131,7 +163,7 @@ impl Ready {
     fn own_builds(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             widgets::section_label(ui, "Your builds");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::at_end(ui, egui::Align::Center, |ui| {
                 if widgets::compact_button(ui, "Add a build").clicked() {
                     self.add_build();
                 }
@@ -148,6 +180,9 @@ impl Ready {
         let current = self.config.current.clone();
         let mut removed = None;
         let mut chosen = None;
+        let programs = self.own.iter().map(Installed::exe).collect();
+        let look = |(programs, _): &(Vec<PathBuf>, u64)| folders::missing(programs);
+        let gone = (self.looked.own_gone).get(ui.ctx(), (programs, self.visit), look);
         for build in &self.own {
             widgets::hairline(ui);
             let program = build.exe();
@@ -161,28 +196,25 @@ impl Ready {
                             Text::Mono,
                             theme::INK,
                         ));
-                        let color = if program.exists() {
-                            theme::INK_MUTED
-                        } else {
-                            theme::ERROR
-                        };
+                        let gone = gone.is_some_and(|(_, gone)| gone.contains(&program));
+                        let color = if gone { theme::ERROR } else { theme::INK_MUTED };
                         widgets::wrapped_mono(ui, &program.display().to_string(), color);
-                        if !program.exists() {
+                        if gone {
                             ui.label(widgets::text(
-                                "There is no program at this path any more.",
+                                "There is no program at this path.",
                                 Text::Body,
                                 theme::ERROR,
                             ));
                         }
                     },
                     |ui| {
-                        if widgets::compact_button(ui, "Remove").clicked() {
-                            removed = Some(build.tag.clone());
-                        }
                         if selected {
                             widgets::state_word(ui, "Selected", theme::INK);
                         } else if widgets::compact_button(ui, "Select").clicked() {
                             chosen = Some(build.tag.clone());
+                        }
+                        if widgets::compact_button(ui, "Remove").clicked() {
+                            removed = Some(build.tag.clone());
                         }
                     },
                 );

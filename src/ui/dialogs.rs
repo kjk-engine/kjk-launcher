@@ -19,6 +19,33 @@ fn say(words: impl Into<String>) -> Line {
     Line::Say(words.into())
 }
 
+/// The line about what goes from the disk. It says how much space that frees
+/// once the launcher knows it.
+fn deleted(what: &str, bytes: Option<u64>) -> Line {
+    let frees = bytes.map(|bytes| format!(" This frees {}.", size(bytes)));
+    say(format!(
+        "{what} deleted from this computer.{}",
+        frees.unwrap_or_default()
+    ))
+}
+
+/// What the question about the install folder says about the `count` installed
+/// versions, and the words of its two buttons.
+fn move_words(count: usize) -> (String, &'static str, &'static str) {
+    match count {
+        1 => (
+            "The installed version can move there too. If it stays where it is, the launcher no longer lists it.".into(),
+            "Move it",
+            "Leave it",
+        ),
+        count => (
+            format!("The {count} installed versions can move there too. If they stay where they are, the launcher no longer lists them."),
+            "Move them",
+            "Leave them",
+        ),
+    }
+}
+
 fn path(at: &std::path::Path) -> Line {
     Line::Path(at.display().to_string())
 }
@@ -33,28 +60,25 @@ impl Ready {
                 vec![
                     say("The saves and settings of kjk are replaced with those in this backup."),
                     Line::Path(backup.file_name().unwrap_or_default().to_string_lossy().into()),
-                    say("The launcher backs up the present ones first."),
-                    say("Close kjk before you restore."),
+                    say("The launcher backs up your current saves and settings first."),
+                    say("Close kjk, the save editor and kjk Studio before you restore."),
                 ],
                 "Restore",
                 None,
             ),
             Confirm::Uninstall(tag) => {
-                let freed = self
-                    .installed
-                    .iter()
+                let dir = (self.installed.iter())
                     .find(|i| &i.tag == tag)
-                    .and_then(|i| self.sizes.get(&i.dir))
-                    .copied()
-                    .unwrap_or(0);
+                    .map(|i| i.dir.clone())
+                    .unwrap_or_default();
+                let what = format!("{} is", release_menu::title(tag));
                 let mut text = vec![
-                    say(format!(
-                        "{} is deleted from this computer. It frees {}.",
-                        release_menu::title(tag),
-                        size(freed)
-                    )),
-                    say("Your saves are not touched."),
+                    deleted(&what, self.sizes_of(&dir).map(Sizes::all)),
+                    say("Your saves are not deleted."),
                 ];
+                if self.studio.is_in(&dir) {
+                    text.insert(1, say("kjk Studio for this version is deleted too. Your mods are not deleted."));
+                }
                 if self.config.current.as_deref() == Some(tag.as_str()) {
                     text.push(match self.installed.iter().find(|i| &i.tag != tag) {
                         Some(next) => say(format!("Play then starts {}.", release_menu::title(&next.tag))),
@@ -63,19 +87,38 @@ impl Ready {
                 }
                 ("Uninstall a version", text, "Uninstall", None)
             }
+            Confirm::RemoveStudio(tag) => {
+                let version = self.installed.iter().find(|i| &i.tag == tag);
+                let sizes = version.and_then(|i| self.sizes_of(&i.dir));
+                let what = format!("kjk Studio for {} is", release_menu::title(tag));
+                let text = vec![
+                    deleted(&what, sizes.map(|one| one.studio)),
+                    say("Your mods are not deleted."),
+                ];
+                ("Remove kjk Studio", text, "Remove", None)
+            }
+            Confirm::InstallStudio => {
+                let mut text = vec![say(
+                    "kjk Studio opens this mod. It is the 3D editor for areas, conversations and quests.",
+                )];
+                text.extend(self.studio_download().map(say));
+                ("Install kjk Studio", text, studio::INSTALL_STUDIO, None)
+            }
             Confirm::DeleteOlder => {
-                let older = install::older(&self.paths, &self.config);
-                let freed: u64 = older.iter().filter_map(|i| self.sizes.get(&i.dir)).sum();
-                let mut text = vec![say(format!(
-                    "{} older {} deleted from this computer. This frees {}.",
-                    older.len(),
-                    if older.len() == 1 { "version is" } else { "versions are" },
-                    size(freed)
-                ))];
+                let older = install::older(&self.installed, &self.config);
+                let sizes = older.iter().map(|i| self.sizes_of(&i.dir));
+                let what = match older.len() {
+                    1 => "1 older version is".to_string(),
+                    count => format!("{count} older versions are"),
+                };
+                let mut text = vec![deleted(&what, sizes.map(|one| one.map(Sizes::all)).sum())];
                 if let Some(current) = &self.config.current {
                     text.push(say(format!("{} stays installed.", release_menu::title(current))));
                 }
-                text.push(say("Your saves are not touched."));
+                if older.iter().any(|i| self.studio.is_in(&i.dir)) {
+                    text.push(say("kjk Studio for each deleted version is deleted too."));
+                }
+                text.push(say("Your saves are not deleted."));
                 ("Delete older versions", text, "Delete", None)
             }
             Confirm::UseOlder(tag) => (
@@ -90,19 +133,19 @@ impl Ready {
                 "Select it",
                 None,
             ),
-            Confirm::ChangeFolder(dir) => (
-                "Change the install folder",
-                vec![
-                    say("New versions are installed in this folder."),
-                    path(dir),
-                    say(format!(
-                        "The {} installed versions can move there too. If they stay where they are, the launcher no longer lists them.",
-                        self.installed.len()
-                    )),
-                ],
-                "Move them",
-                Some("Leave them"),
-            ),
+            Confirm::ChangeFolder(dir) => {
+                let (words, moves, stays) = move_words(self.installed.len());
+                (
+                    "Change the install folder",
+                    vec![
+                        say("New versions are installed in this folder."),
+                        path(dir),
+                        say(words),
+                    ],
+                    moves,
+                    Some(stays),
+                )
+            }
             Confirm::MoveKjk(to) => {
                 let from = self.paths.kjk_data.clone().unwrap_or_default();
                 (
@@ -127,6 +170,19 @@ impl Ready {
                     say("This folder already has kjk files. Use it without moving anything?"),
                 ],
                 "Use this folder",
+                None,
+            ),
+            Confirm::MoveMissingLibrary { from, to } => (
+                "The library is missing",
+                vec![
+                    say("kjk cannot find the files of your mods in the library folder, so the library did not move. If the folder is on another disk, choose Cancel, connect the disk and move the library again."),
+                    Line::Label("Library folder"),
+                    path(from),
+                    Line::Label("New folder"),
+                    path(to),
+                    say("If you continue without moving files, kjk uses the new folder. The mods in your profiles are then missing their files, and kjk pauses them until you add them again."),
+                ],
+                "Continue without moving files",
                 None,
             ),
         }
@@ -174,15 +230,9 @@ impl Ready {
             self.confirm_problem = None;
             return;
         };
-        // While kjk runs, the move waits in its dialog until the player
-        // closes kjk and presses Move again.
-        if let Some(Confirm::MoveKjk(to)) = &self.confirm {
-            if let Err(why) = self.start_kjk_move(ctx, to.clone()) {
-                self.confirm_problem = Some(why);
-                return;
-            }
-        }
-        let confirm = self.confirm.take().unwrap();
+        let Some(confirm) = self.confirm.take() else {
+            return;
+        };
         self.confirm_problem = None;
         match confirm {
             Confirm::Restore(path) => {
@@ -193,29 +243,17 @@ impl Ready {
                     Err(e) => Notice::Error(e),
                 });
             }
-            Confirm::Uninstall(tag) => {
-                self.notice = Some(match install::remove(&self.paths, &mut self.config, &tag) {
-                    Ok(()) => Notice::Info(format!("Uninstalled {}.", release_menu::title(&tag))),
-                    Err(e) => Notice::Error(e),
-                });
-                self.save();
-            }
-            Confirm::DeleteOlder => {
-                let removed = install::delete_older(&self.paths, &self.config);
-                self.notice = Some(Notice::Info(match removed.len() {
-                    0 => "No version was deleted. Close kjk and try again.".to_string(),
-                    1 => "Deleted 1 older version.".to_string(),
-                    n => format!("Deleted {n} older versions."),
-                }));
-                self.save();
-            }
+            Confirm::Uninstall(tag) => self.uninstall(ctx, tag),
+            Confirm::RemoveStudio(tag) => self.remove_studio(ctx, &tag),
+            Confirm::InstallStudio => self.install_studio(ctx),
+            Confirm::DeleteOlder => self.delete_older(ctx),
             Confirm::UseOlder(tag) => {
                 self.config.current = Some(tag);
                 self.save();
             }
-            // Started above.
-            Confirm::MoveKjk(_) => {}
+            Confirm::MoveKjk(to) => self.start_kjk_move(ctx, to),
             Confirm::UseKjk(to) => self.use_kjk_folder(to),
+            Confirm::MoveMissingLibrary { to, .. } => self.move_library_to(to, true),
             Confirm::ChangeFolder(dir) => {
                 if yes {
                     self.start_move(ctx, dir);
@@ -225,57 +263,6 @@ impl Ready {
             }
         }
         self.refresh();
-    }
-
-    /// The dialog for a typed folder path: for a system without a folder
-    /// dialog, such as the Steam Deck's Gaming Mode, and always in Couch Mode.
-    pub(super) fn typed_window(&mut self, ctx: &egui::Context) {
-        let pad_ui = self.show_pad_ui();
-        let Some(typed) = &mut self.typed else { return };
-        let (mut submit, mut cancel) = (false, false);
-        let escape = dialog(ctx, &typed.folder_for.title(), |ui, first| {
-            let field = egui::TextEdit::singleline(&mut typed.text)
-                .font(theme::font(Text::Mono))
-                .desired_width(f32::INFINITY);
-            let field = widgets::add_text_edit(ui, field);
-            if first {
-                field.request_focus();
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if pad_ui {
-                widgets::muted(
-                    ui,
-                    "Type or paste the folder's full path. Press X (or STEAM + X) for the on-screen keyboard, or Down to reach the buttons.",
-                );
-            } else {
-                widgets::muted(ui, "Type or paste the folder's full path.");
-            }
-            if let Some(problem) = &typed.problem {
-                ui.label(widgets::text(problem, Text::Body, theme::ERROR));
-            }
-            ui.add_space(theme::SPACE_3);
-            ui.horizontal(|ui| {
-                submit |= widgets::primary_button(ui, "Use this folder").clicked();
-                cancel = widgets::secondary_button(ui, "Cancel").clicked();
-            });
-        });
-        if cancel || escape {
-            self.typed = None;
-            return;
-        }
-        if !submit {
-            return;
-        }
-        match folders::typed_folder(&typed.text, dirs::home_dir().as_deref()) {
-            Ok(folder) => {
-                let folder_for = typed.folder_for;
-                self.typed = None;
-                self.folder_chosen(ctx, folder_for, folder);
-            }
-            Err(why) => typed.problem = Some(why),
-        }
     }
 }
 
@@ -289,11 +276,11 @@ impl Ready {
     /// The dialog that adds a build of the player's own: its program and
     /// the name it is listed by.
     pub(super) fn add_build_window(&mut self, ctx: &egui::Context) {
-        let couch = self.couch;
+        let types_paths = self.types_paths();
         let pad_ui = self.show_pad_ui();
         let Some(add) = &mut self.adding else { return };
         let (mut submit, mut cancel, mut choose) = (false, false, false);
-        let escape = dialog(ctx, "Add your own build", |ui, first| {
+        let escape = dialog(ctx, "Add a build", |ui, first| {
             widgets::muted(
                 ui,
                 "Add a build of kjk that you made yourself or got from someone else. \
@@ -301,7 +288,7 @@ impl Ready {
             );
             ui.add_space(theme::SPACE_3);
             widgets::section_label(ui, "Program");
-            if couch || folders::type_paths() {
+            if types_paths {
                 let field = egui::TextEdit::singleline(&mut add.program)
                     .font(theme::font(Text::Mono))
                     .hint_text(PROGRAM_HINT)
@@ -430,8 +417,22 @@ pub(super) fn dialog(
     title: &str,
     add: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
-    let id = egui::Id::unique("dialog");
-    let shown_at = id.with(("shown at", title));
+    dialog_sized(ctx, title, title, theme::DIALOG_WIDTH, add)
+}
+
+/// A dialog `width` wide, such as the 560-pixel add sheet. `kind` names the
+/// dialog for egui, so that a dialog that opens over another one, or in its
+/// place, puts the focus on its own main control. It stays the same while
+/// the dialog is open, also when the title changes.
+pub(super) fn dialog_sized(
+    ctx: &egui::Context,
+    kind: &str,
+    title: &str,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui, bool),
+) -> bool {
+    let id = egui::Id::unique("dialog").with(kind);
+    let shown_at = id.with("shown at");
     let now = ctx.cumulative_pass_nr();
     let first = ctx.data_mut(|data| {
         let last = data.get_temp::<u64>(shown_at);
@@ -442,14 +443,45 @@ pub(super) fn dialog(
         .backdrop_color(theme::SCRIM)
         .frame(widgets::raised_frame().inner_margin(egui::Margin::same(theme::SPACE_6 as i8)))
         .show(ctx, |ui| {
-            ui.set_width(theme::DIALOG_WIDTH);
-            ui.label(widgets::text(title, Text::Title, theme::INK));
+            ui.set_width(width);
+            ui.add(egui::Label::new(widgets::text(title, Text::Title, theme::INK)).wrap());
             ui.add_space(theme::SPACE_3);
             add(ui, first);
         });
     nav::set_active_layer(ctx, shown.response.layer_id);
     shown.is_top_modal
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
+/// How high the main button of a dialog is.
+pub(super) fn button_height(ui: &egui::Ui) -> f32 {
+    let words = widgets::galley(ui, "", Text::Body, theme::INK).size().y;
+    words + 2.0 * ui.spacing().button_padding.y
+}
+
+/// The row at the end of a sheet. `add` draws its buttons at the right side,
+/// and the main button is the last one. `status` stands at the left side. The
+/// buttons keep their ids, and so the focus, when the words above them change.
+pub(super) fn sheet_buttons(
+    ui: &mut egui::Ui,
+    kind: &str,
+    status: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let id = egui::Id::unique("sheet buttons").with(kind);
+    // The row has the height of the main button from the start, so that the
+    // lower buttons are in the middle of it.
+    let size = egui::vec2(ui.available_width(), button_height(ui));
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, line, |ui| {
+        if let Some(status) = status {
+            widgets::muted(ui, status);
+        }
+        widgets::at_end_as(ui, id, egui::Align::Center, |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            add(ui);
+        });
+    });
 }
 
 /// A dialog's main button, which has the focus when the dialog opens.
@@ -460,4 +492,29 @@ pub(super) fn main_button(ui: &mut egui::Ui, label: &str, first: bool) -> egui::
         button.request_focus();
     }
     button
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_about_the_install_folder_counts_the_versions() {
+        for (count, sentence, buttons) in [
+            (
+                1,
+                "The installed version can move there too. If it stays where it is,",
+                ("Move it", "Leave it"),
+            ),
+            (
+                2,
+                "The 2 installed versions can move there too. If they stay where they are,",
+                ("Move them", "Leave them"),
+            ),
+        ] {
+            let (words, yes, no) = move_words(count);
+            assert!(words.starts_with(sentence), "{words}");
+            assert_eq!((yes, no), buttons);
+        }
+    }
 }

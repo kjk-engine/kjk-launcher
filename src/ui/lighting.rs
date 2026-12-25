@@ -128,9 +128,9 @@ impl Ready {
         let missing_words = if light::source().is_some() {
             "The new lighting is not available yet."
         } else if self.problem.is_some() {
-            "The launcher could not reach GitHub, so it cannot tell whether the new lighting is available. Check your internet connection, then press Check for updates now."
+            "The launcher could not reach GitHub, so it cannot tell whether the new lighting is available. Check your internet connection, then press Check for updates."
         } else if self.checked_at.is_none() {
-            "The launcher has not asked GitHub for the new lighting yet. Press Check for updates now."
+            "The launcher has not asked GitHub for the new lighting yet. Press Check for updates."
         } else {
             "The new lighting is not available yet."
         };
@@ -151,7 +151,7 @@ impl Ready {
                     ),
                     State::Broken(_) => widgets::muted(
                         ui,
-                        "The new lighting does not read, so the game does not use it. Remove it, then download it again.",
+                        "The game cannot read the new lighting files, so it does not use them. Remove them, then download them again.",
                     ),
                     State::Failed(why) => widgets::muted(ui, why.as_str()),
                     State::Missing => {}
@@ -179,13 +179,6 @@ impl Ready {
                 }
             },
             |ui| {
-                if matches!(state, State::Installed { .. } | State::Broken(_)) {
-                    remove = ui
-                        .add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Remove"))
-                        .inner
-                        .clicked();
-                    ui.add_space(theme::SPACE_4);
-                }
                 let (dot, word) = match state {
                     State::Installed { .. } if newer => (Status::Warn, "Update available"),
                     State::Installed { .. } => (Status::Ok, "Installed"),
@@ -193,6 +186,13 @@ impl Ready {
                     State::Missing => (Status::Warn, "Not installed"),
                 };
                 widgets::status(ui, dot, word);
+                if matches!(state, State::Installed { .. } | State::Broken(_)) {
+                    ui.add_space(theme::SPACE_4);
+                    remove = ui
+                        .add_enabled_ui(idle, |ui| widgets::compact_button(ui, "Remove"))
+                        .inner
+                        .clicked();
+                }
             },
         );
         if toggle {
@@ -259,25 +259,12 @@ impl Ready {
         if self.job.is_some() {
             return;
         }
-        self.clear_error();
         self.lighting_done.remove(game.key());
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let kjk = current.binary();
-        let downloads = self.paths.downloads.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = light::download(&kjk, &offers, &downloads, &worker);
-            let _ = tx.send(Outcome::Lighting { game, result });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title: format!("Downloading the new lighting for {}", game.name()),
-            progress,
-            cancellable: true,
-            items: false,
-            done: rx,
+        let (kjk, downloads) = (current.binary(), self.paths.downloads.clone());
+        let title = format!("Downloading the new lighting for {}", game.name());
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            let result = light::download(&kjk, &offers, &downloads, progress);
+            Outcome::Lighting { game, result }
         });
     }
 
@@ -286,24 +273,13 @@ impl Ready {
         if self.job.is_some() {
             return;
         }
-        self.clear_error();
         self.lighting_done.remove(game.key());
-        let progress = Arc::new(Progress::default());
-        progress.stage("Removing");
-        let (tx, rx) = mpsc::channel();
         let kjk = current.binary();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let title = format!("Removing the new lighting for {}", game.name());
+        self.start_job(ctx, title, JobKind::Files, move |progress| {
+            progress.stage("Removing");
             let result = light::remove(&kjk, game);
-            let _ = tx.send(Outcome::LightingRemoved { game, result });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title: format!("Removing the new lighting for {}", game.name()),
-            progress,
-            cancellable: false,
-            items: false,
-            done: rx,
+            Outcome::LightingRemoved { game, result }
         });
     }
 

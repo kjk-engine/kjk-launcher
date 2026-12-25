@@ -5,7 +5,8 @@
 # STUB_KJK_READY=1 every game is found. `installs --json --check k1 /good`
 # reports that folder as found, and any other check as refused. Anything
 # else exits with 2. With STUB_KJK_SECONDS=n, anything else waits n seconds
-# first and then exits with 0, as a game would.
+# first and then exits with 0, as a game would. `mod serve` refuses the
+# command as every kjk before 0.26.0 does.
 if [ "$1" = "installs" ] && [ "$2" = "--json" ]; then
   if [ "$3" = "--check" ]; then
     if [ "$4" = "k1" ] && [ "$5" = "/good" ]; then
@@ -19,6 +20,10 @@ if [ "$1" = "installs" ] && [ "$2" = "--json" ]; then
     echo '{"games":[{"game":"k1","status":"found","path":"/Games/Steam/steamapps/common/swkotor","source":"steam"},{"game":"tsl","status":"refused","path":"/Games/wrong","source":"settings","why":"no swkotor2.exe in this folder"},{"game":"ja","status":"missing"}],"ffmpeg":{"status":"missing"}}'
   fi
   exit 0
+fi
+if [ "$1" = "mod" ]; then
+  echo "error: unrecognized subcommand '$2'" >&2
+  exit 2
 fi
 if [ -n "$STUB_KJK_SECONDS" ]; then
   sleep "$STUB_KJK_SECONDS"

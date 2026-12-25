@@ -106,7 +106,9 @@ pub enum PadAction {
     Back,
     PrevTab,
     NextTab,
-    VersionMenu,
+    /// Y: the version menu on Play, and turning the selected mods on or off
+    /// on Mods.
+    ActionY,
     Keyboard,
 }
 
@@ -210,7 +212,7 @@ impl PadState {
                 RawButton::South if pressed => actions.push(PadAction::Confirm),
                 RawButton::East if pressed => actions.push(PadAction::Back),
                 RawButton::West if pressed => actions.push(PadAction::Keyboard),
-                RawButton::North if pressed => actions.push(PadAction::VersionMenu),
+                RawButton::North if pressed => actions.push(PadAction::ActionY),
                 RawButton::LeftShoulder if pressed => actions.push(PadAction::PrevTab),
                 RawButton::RightShoulder if pressed => actions.push(PadAction::NextTab),
                 _ => {}

@@ -29,9 +29,7 @@ pub fn open(root: &Path) {
     if let Some(dir) = file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if fs::metadata(&file).is_ok_and(|m| m.len() > KEEP) {
-        let _ = fs::rename(&file, file.with_file_name("launcher.old.log"));
-    }
+    start_again(&file);
     let mut slot = FILE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -47,6 +45,14 @@ pub fn open(root: &Path) {
     }
 }
 
+/// Renames the log `file` when it is over `KEEP` bytes, such as
+/// `launcher.log` to `launcher.old.log`.
+pub fn start_again(file: &Path) {
+    if fs::metadata(file).is_ok_and(|m| m.len() > KEEP) {
+        let _ = fs::rename(file, file.with_extension("old.log"));
+    }
+}
+
 /// Where the log is written, once it is open.
 pub fn path() -> Option<PathBuf> {
     FILE.lock()
@@ -54,27 +60,32 @@ pub fn path() -> Option<PathBuf> {
         .clone()
 }
 
-/// Adds `text` to the log with the time. Each further line of `text` is
-/// indented under the first. Nothing is written before `open`, and a log
-/// that cannot be written is skipped.
+/// Adds `text` to the log, as [`entry`] writes it. Nothing is written before
+/// `open`, and a log that cannot be written is skipped.
 pub fn line(text: impl AsRef<str>) {
     let slot = FILE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(file) = slot.as_ref() else { return };
+    if text.as_ref().is_empty() {
+        return;
+    }
+    if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(file) {
+        let _ = entry(&mut out, text.as_ref());
+    }
+}
+
+/// Writes `text` with the time into the log `out`. Each further line of
+/// `text` is indented under the first.
+pub fn entry(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
     let mut entry = String::new();
-    for (i, part) in text.as_ref().lines().enumerate() {
+    for (i, part) in text.lines().enumerate() {
         if i == 0 {
             entry.push_str(&format!("{time} {part}\n"));
         } else {
             entry.push_str(&format!("    {part}\n"));
         }
     }
-    if entry.is_empty() {
-        return;
-    }
-    if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(file) {
-        let _ = out.write_all(entry.as_bytes());
-    }
+    out.write_all(entry.as_bytes())
 }

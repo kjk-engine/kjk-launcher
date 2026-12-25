@@ -28,6 +28,7 @@
 //! resumed: the next try starts again from the beginning.
 
 use crate::github::{Asset, Release};
+use crate::helper::{Kind, Program};
 use crate::install::{self, Progress};
 use crate::kjk_report::Game;
 use serde::Deserialize;
@@ -457,7 +458,7 @@ pub fn wants_refresh(state: &State, offer: &Offer) -> bool {
 }
 
 /// What a cancelled download returns as its error.
-pub const CANCELLED: &str = "cancelled";
+pub use crate::install::CANCELLED;
 
 /// The sentence that sends the player to the log for the details.
 pub fn log_hint() -> String {
@@ -501,13 +502,13 @@ fn download_failed(failure: install::Failure, offer: &Offer, dir: &Path) -> Stri
         Failure::Unreachable(_) => unreachable(offer),
         Failure::Interrupted(_) => "The download stopped before it was complete. Check your internet connection, then try again.".into(),
         Failure::Write(_, error) => write_failed(error, dir, offer.zip.size),
+        Failure::Package(_) => DAMAGED.into(),
     };
     failed(player, failure.to_string())
 }
 
-/// The player's sentence for a file that could not be written into `dir`,
-/// for a download of about `bytes`.
-fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
+/// Whether a file was not written because the disk is full.
+pub(crate) fn no_space(error: &std::io::Error) -> bool {
     // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL on Windows, ENOSPC elsewhere.
     let code = error.raw_os_error();
     let full = if cfg!(windows) {
@@ -515,7 +516,13 @@ fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
     } else {
         code == Some(28)
     };
-    if full || error.kind() == std::io::ErrorKind::StorageFull {
+    full || error.kind() == std::io::ErrorKind::StorageFull
+}
+
+/// The player's sentence for a file that could not be written into `dir`,
+/// for a download of about `bytes`.
+fn write_failed(error: &std::io::Error, dir: &Path, bytes: u64) -> String {
+    if no_space(error) {
         format!(
             "There is not enough free space to download the new lighting into {}. It needs about {}. Free some space, then try again.",
             dir.display(),
@@ -581,11 +588,11 @@ fn kind_words(line: &GameLine, asked: Asked, game: Game, bytes: u64) -> Option<S
         ),
         "in_use" => "Another program is using the files of the new lighting. Close kjk if it is running, then try again.".to_string(),
         "game_not_found" => format!(
-            "kjk did not find {}. Choose the game's folder on the Play page, then try again.",
+            "kjk did not find {}. Choose the game's folder in Settings → Games, then try again.",
             game.name()
         ),
         "game_unreadable" => format!(
-            "kjk could not read the files of {}. Check the game's folder on the Play page, then try again.",
+            "kjk could not read the files of {}. Check the game's folder in Settings → Games, then try again.",
             game.name()
         ),
         "list_unreadable" => {
@@ -675,15 +682,14 @@ fn run_kjk(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::run::no_window(&mut command);
-    let mut child = command.spawn().map_err(|e| {
+    let mut program = Program::start(command, Kind::Helper).map_err(|e| {
         failed(
             "kjk could not be started. Install this version of kjk again on the Versions page, then try again.",
             format!("{command_line}: {e}"),
         )
     })?;
-    let stdout = child.stdout.take().ok_or("kjk could not start")?;
-    let stderr = child.stderr.take();
+    let stdout = program.child.stdout.take().ok_or("kjk could not start")?;
+    let stderr = program.child.stderr.take();
     let errors = std::thread::spawn(move || {
         let mut text = String::new();
         if let Some(mut stderr) = stderr {
@@ -723,19 +729,22 @@ fn run_kjk(
                     p.cancel.load(Ordering::Relaxed) && !p.locked.load(Ordering::Relaxed)
                 });
                 if stopped {
-                    let _ = child.kill();
+                    program.end();
                     break;
                 }
+                // A program that kjk started can still have the output open.
+                // It ends together with kjk, and then the output ends too.
+                program.ended();
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let status = child.wait();
+    let status = program.wait(Duration::MAX);
     let errors = errors.join().unwrap_or_default();
     let ended = match (&status, stopped) {
         (_, true) => "was stopped by a cancel".to_string(),
-        (Ok(status), _) => format!("ended with {status}"),
-        (Err(e), _) => format!("could not be waited for ({e})"),
+        (Some(status), _) => format!("ended with {status}"),
+        (None, _) => "did not end".to_string(),
     };
     let mut entry = format!(
         "lighting: kjk {ended} after {:.1} s, with {steps} progress lines",
@@ -755,6 +764,21 @@ fn run_kjk(
         return Err(CANCELLED.into());
     }
     Ok(answer)
+}
+
+/// The arguments of `kjk lighting <what>` for `files`, with the options
+/// `more`. The files come after `--`, so that kjk takes no name of a file for
+/// an option.
+fn about_files<'a>(
+    what: &'a str,
+    more: &[&'a str],
+    files: &[&'a Path],
+) -> Vec<&'a std::ffi::OsStr> {
+    let words = ["lighting", what].into_iter().chain(more.iter().copied());
+    let words = words.chain(["--json", "--"]).map(std::ffi::OsStr::new);
+    words
+        .chain(files.iter().map(|file| file.as_os_str()))
+        .collect()
 }
 
 /// `kjk lighting status --json`.
@@ -1088,12 +1112,7 @@ fn fresh_dir(downloads: &Path, offer: &Offer) -> Result<PathBuf, String> {
 /// way. `dir` is the folder the missing file is named in.
 pub fn reads_manifest_2(kjk: &Path, dir: &Path) -> bool {
     let missing = dir.join(format!("probe{MANIFEST_2_SUFFIX}"));
-    let args = [
-        "lighting".as_ref(),
-        "refresh".as_ref(),
-        missing.as_os_str(),
-        "--json".as_ref(),
-    ];
+    let args = about_files("refresh", &[], &[&missing]);
     let reads = matches!(run_kjk(kjk, &args, None, &mut |_| {}), Ok(Some(_)));
     crate::log::line(format!(
         "lighting: this kjk {} the second manifest",
@@ -1204,13 +1223,7 @@ fn download_into(
     progress.total.store(0, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     progress.stage("Installing");
-    let args = [
-        "lighting".as_ref(),
-        "install".as_ref(),
-        manifest.as_os_str(),
-        zip.as_os_str(),
-        "--json".as_ref(),
-    ];
+    let args = about_files("install", &[], &[&manifest, &zip]);
     let answer = run_kjk(kjk, &args, Some(progress), &mut |step| show(progress, step))?
         .ok_or_else(|| {
             failed(
@@ -1279,12 +1292,7 @@ fn refresh_in(kjk: &Path, offer: &Offer, dir: &Path) -> Result<bool, String> {
     }
     let sums = sums_text(offer)?;
     let manifest = fetch(offer, second, &sums, dir, &Progress::default())?;
-    let args = [
-        "lighting".as_ref(),
-        "refresh".as_ref(),
-        manifest.as_os_str(),
-        "--json".as_ref(),
-    ];
+    let args = about_files("refresh", &[], &[&manifest]);
     let answer = run_kjk(kjk, &args, None, &mut |_| {})?.ok_or_else(|| {
         failed(
             "This version of kjk cannot update the new lighting. Update kjk, then try again.",
@@ -1342,14 +1350,7 @@ fn run_check(
     progress.total.store(0, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     progress.stage("Checking your game files");
-    let args = [
-        "lighting".as_ref(),
-        "check".as_ref(),
-        manifest.as_os_str(),
-        "--game".as_ref(),
-        game.key().as_ref(),
-        "--json".as_ref(),
-    ];
+    let args = about_files("check", &["--game", game.key()], &[manifest]);
     let answer = run_kjk(kjk, &args, Some(progress), &mut |step| show(progress, step))?
         .ok_or_else(|| {
             failed(
@@ -1797,12 +1798,13 @@ mod tests {
         let refresh_arm = match kjk {
             Kjk::Old => "echo \"error: unrecognized subcommand 'refresh'\" >&2; exit 2".to_string(),
             Kjk::New => format!(
-                r#"if [ -f "$3" ]; then echo '{refresh}'; else echo '{{"games":[{{"game":null,"status":"failed","why":"no file","kind":"list_unreadable"}}]}}'; exit 1; fi"#
+                r#"if [ -f "$file" ]; then echo '{refresh}'; else echo '{{"games":[{{"game":null,"status":"failed","why":"no file","kind":"list_unreadable"}}]}}'; exit 1; fi"#
             ),
         };
         let script = format!(
             r#"#!/bin/sh
 echo "$*" >> "{log}"
+for file; do :; done
 case "$2" in
   check) echo '{{"check":{check}}}' ;;
   install) echo '{{"games":[{{"game":"k1","status":"installed","areas":4}}],"check":{check}}}' ;;
@@ -1819,7 +1821,8 @@ esac
     }
 
     /// The file name of the manifest that the stub in `dir` was given for
-    /// each run of `verb`, and how many runs of `verb` there were.
+    /// each run of `verb`, and how many runs of `verb` there were. It is the
+    /// first file after `--`.
     #[cfg(unix)]
     fn manifests_given(dir: &Path, verb: &str) -> Vec<String> {
         let log = fs::read_to_string(dir.join("args.log")).unwrap_or_default();
@@ -1827,11 +1830,22 @@ esac
             .filter_map(|line| {
                 let words: Vec<&str> = line.split_whitespace().collect();
                 (words.get(1) == Some(&verb)).then(|| {
-                    let path = Path::new(words[2]);
+                    let files = words.iter().position(|word| *word == "--").unwrap();
+                    let path = Path::new(words[files + 1]);
                     path.file_name().unwrap().to_string_lossy().into_owned()
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn no_file_name_reads_as_an_option_of_kjk() {
+        let (manifest, zip) = (Path::new("--game"), Path::new("-x.zip"));
+        let args = about_files("check", &["--game", "k1"], &[manifest, zip]);
+        let expected = [
+            "lighting", "check", "--game", "k1", "--json", "--", "--game", "-x.zip",
+        ];
+        assert_eq!(args, expected);
     }
 
     #[cfg(unix)]

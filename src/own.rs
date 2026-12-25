@@ -158,7 +158,10 @@ pub fn remove(paths: &Paths, tag: &str) -> Result<(), String> {
     let before = builds.len();
     builds.retain(|b| Some(b.name.as_str()) != name(tag));
     if builds.len() == before {
-        return Err(format!("{} is not in the list", name(tag).unwrap_or(tag)));
+        return Err(format!(
+            "{} is not in the list of builds.",
+            name(tag).unwrap_or(tag)
+        ));
     }
     write(paths, &builds)
 }

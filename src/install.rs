@@ -1,19 +1,24 @@
 //! Installed versions, each in its own folder under `versions/`, and
-//! installing one: download, check against `SHA256SUMS`, unpack into a
-//! `.partial` folder, then rename it into place.
+//! installing one: download, check against `SHA256SUMS`, unpack into a folder
+//! beside the old one, then let it take the place (`place.rs`).
 
-use crate::config::{file_safe, write_atomic, Config, Paths};
-use crate::github::{self, compare, Release};
+use crate::config::{file_safe, Config, Paths};
+use crate::folders::not_while_drawing;
+use crate::github::{self, compare, Asset, Release};
+use crate::launch::Programs;
+use crate::place::{self, Place};
+use crate::unpack;
+use crate::versions::title;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 
 const META: &str = "kjk-launcher.json";
-const PARTIAL: &str = ".partial";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installed {
@@ -78,8 +83,6 @@ pub fn is_app(program: &Path) -> bool {
     program.extension().is_some_and(|ext| ext == "app")
 }
 
-const REMOVING: &str = ".removing";
-
 /// A version's folder name: `0.19.0` for `v0.19.0`; other tags as they are.
 pub fn folder_for(tag: &str) -> String {
     let bare = tag
@@ -107,10 +110,7 @@ pub fn installed(paths: &Paths) -> Vec<Installed> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            !name.ends_with(PARTIAL) && !name.ends_with(REMOVING)
-        })
+        .filter(|entry| !place::is_helper(&entry.file_name().to_string_lossy()))
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| {
             let dir = entry.path();
@@ -147,30 +147,26 @@ pub fn installed(paths: &Paths) -> Vec<Installed> {
 
 /// Bytes in a folder and everything under it.
 pub fn dir_size(dir: &Path) -> u64 {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(t) if t.is_dir() => dir_size(&entry.path()),
-            _ => entry.metadata().map_or(0, |m| m.len()),
-        })
-        .sum()
+    not_while_drawing();
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.map(|entry| entry_size(&entry)).sum()
 }
 
-/// Deletes what is left of earlier uninstalls that could not finish, and
-/// of downloads of the new lighting that never ended.
+/// Bytes in a file, or in a folder and everything under it.
+pub fn entry_size(entry: &fs::DirEntry) -> u64 {
+    match entry.file_type() {
+        Ok(kind) if kind.is_dir() => dir_size(&entry.path()),
+        _ => entry.metadata().map_or(0, |about| about.len()),
+    }
+}
+
+/// Deletes what is left of installs, uninstalls and downloads that never
+/// ended. A version comes back when the new one did not take its place.
 pub fn clean_leftovers(paths: &Paths) {
     crate::lighting::clean_downloads(&paths.downloads);
-    for entry in fs::read_dir(&paths.versions)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if entry.file_name().to_string_lossy().ends_with(REMOVING) {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
+    let version = |name: &str| Place::of_version(&paths.versions.join(name));
+    place::clean(&paths.versions, "", version);
+    crate::studio::clean_leftovers(paths);
 }
 
 /// The installed version or the build the player added with this tag.
@@ -238,6 +234,22 @@ impl Progress {
         *self.stage.lock().unwrap() = text.into();
     }
 
+    /// An error once the player pressed Cancel.
+    pub(crate) fn go_on(&self) -> Result<(), Failure> {
+        if self.cancel.load(Ordering::Relaxed) {
+            Err(Failure::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Begins the step that cannot be stopped any more, unless the player
+    /// pressed Cancel before it.
+    pub(crate) fn lock(&self) -> Result<(), String> {
+        self.locked.store(true, Ordering::Relaxed);
+        self.go_on().map_err(|cancelled| cancelled.to_string())
+    }
+
     pub fn snapshot(&self) -> (String, u64, u64) {
         (
             self.stage.lock().unwrap().clone(),
@@ -247,26 +259,77 @@ impl Progress {
     }
 }
 
-/// Downloads the package of `release` for this computer into `downloads`,
-/// checks it against the release's `SHA256SUMS`, and unpacks it into
-/// `into`, a fresh folder. The download is deleted afterwards.
+/// Why a release without a package of kjk for this computer is not installed.
+pub const NO_PACKAGE: &str = "This release has no package for this computer.";
+
+/// Why a package is not installed that the launcher cannot check.
+const CANNOT_CHECK: &str =
+    "The release has no checksum for this download, so the launcher cannot check it.";
+
+/// Why a package is not installed whose name leads to another folder.
+const BAD_NAME: &str = "The launcher does not accept the name of this download.";
+
+/// Writes `detail` to the log, and answers `player`, what the player reads.
+fn failed(player: impl Into<String>, detail: impl std::fmt::Display) -> String {
+    let player = player.into();
+    crate::log::line(format!("install: {detail}\nthe player reads: {player}"));
+    player
+}
+
+impl Failure {
+    /// What the player reads about a download that failed. It needs `bytes` of
+    /// free space.
+    pub(crate) fn sentence(&self, bytes: u64) -> String {
+        let player = match self {
+            Failure::Cancelled => return CANCELLED.into(),
+            Failure::Unreachable(_) => {
+                "GitHub did not send the download. Check your internet connection, then try again."
+                    .into()
+            }
+            Failure::Interrupted(_) => {
+                "The download stopped before it was complete. Check your internet connection, then try again."
+                    .into()
+            }
+            Failure::Write(path, error) if crate::lighting::no_space(error) => format!(
+                "There is not enough free space for the download in {}. It needs about {}.",
+                path.parent().unwrap_or(path).display(),
+                crate::size::size(bytes)
+            ),
+            Failure::Write(path, error) => {
+                format!("The launcher could not write {}: {error}.", path.display())
+            }
+            Failure::Package(_) => "The launcher cannot unpack this download.".into(),
+        };
+        failed(player, self)
+    }
+}
+
+/// Downloads `package` of `release` into `downloads`, checks it against the
+/// release's `SHA256SUMS`, and unpacks it into `into`, a fresh folder. The
+/// download is deleted afterwards. An error is a sentence for the player, or
+/// `CANCELLED`.
 pub fn fetch_package(
     release: &Release,
+    package: &Asset,
     downloads: &Path,
     into: &Path,
     progress: &Progress,
 ) -> Result<(), String> {
-    let package = release
-        .package()
-        .ok_or("this release has no package for this computer")?;
-    let sums = release
-        .sums()
-        .ok_or("this release has no SHA256SUMS, so its download cannot be checked")?;
+    if !github::is_file_name(&package.name) {
+        return Err(failed(BAD_NAME, format!("refuses {:?}", package.name)));
+    }
+    let sums = release.sums().ok_or(CANNOT_CHECK)?;
 
     progress.stage("Reading checksums");
-    let sums_text = get_text(&sums.browser_download_url)?;
+    let (tell, text) = mpsc::sync_channel(1);
+    let url = sums.browser_download_url.clone();
+    let requests = Requests::new(Some(TEXT));
+    let agent = requests.0.clone();
+    std::thread::spawn(move || tell.send(text_from(&agent, &url).map_err(Failure::Unreachable)));
+    let sums_text = (next_from(&text, progress).and_then(|text| text))
+        .map_err(|failure| failure.sentence(package.size))?;
     let expected = expected_hash(&sums_text, &package.name)
-        .ok_or_else(|| format!("SHA256SUMS does not list {}", package.name))?;
+        .ok_or_else(|| failed(CANNOT_CHECK, format!("no {} in SHA256SUMS", package.name)))?;
 
     progress.stage(format!("Downloading {}", package.name));
     fs::create_dir_all(downloads).map_err(|e| format!("{}: {e}", downloads.display()))?;
@@ -277,68 +340,83 @@ pub fn fetch_package(
         Ok(hash) => hash,
         Err(e) => {
             let _ = fs::remove_file(&part);
-            return Err(e.to_string());
+            return Err(e.sentence(package.size));
         }
     };
     if actual != expected {
         let _ = fs::remove_file(&part);
-        return Err(format!(
-            "the download does not match SHA256SUMS (expected {expected}, got {actual}); nothing was installed"
+        return Err(failed(
+            "The download does not match its checksum, so the launcher deleted it. Try again later.",
+            format!("{}: expected {expected}, got {actual}", package.name),
         ));
     }
     fs::rename(&part, &archive).map_err(|e| format!("{}: {e}", archive.display()))?;
 
     progress.stage("Unpacking");
-    let unpacked = (|| {
-        if into.exists() {
-            fs::remove_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-        }
-        fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-        if package.name.ends_with(".zip") {
-            unzip(&archive, into)
-        } else {
-            untar_gz(&archive, into)
-        }
-    })();
+    let unpacked = unpack::unpack(&archive, into, progress);
     let _ = fs::remove_file(&archive);
-    unpacked
+    unpacked.map_err(|failure| failure.sentence(progress.total.load(Ordering::Relaxed)))
 }
 
-pub fn install(paths: &Paths, release: &Release, progress: &Progress) -> Result<Installed, String> {
-    let name = folder_for(&release.tag_name);
-    let staging = paths.versions.join(format!("{name}{PARTIAL}"));
-    let target = paths.versions.join(&name);
-    let unpacked = fetch_package(release, &paths.downloads, &staging, progress).and_then(|()| {
-        if !game_exe(&staging).exists() {
-            return Err("the package has no kjk program in it".to_string());
-        }
-        let meta = Installed {
-            tag: release.tag_name.clone(),
-            published_at: release.published_at.clone(),
-            prerelease: release.prerelease,
-            installed_at: chrono::Local::now().to_rfc3339(),
-            dir: target.clone(),
-            adopted: false,
-            program: None,
-        };
-        let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
-        write_atomic(&staging.join(META), &json)?;
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| {
-                format!(
-                    "could not replace {} (is it running?): {e}",
-                    target.display()
-                )
-            })?;
-        }
-        fs::rename(&staging, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        Ok(meta)
-    });
-    if unpacked.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+/// An error while a program from `folder`, which has the version `tag` or
+/// its kjk Studio, is open. A program that runs keeps its files.
+pub(crate) fn not_open(programs: &Programs, folder: &Path, tag: &str) -> Result<(), String> {
+    if programs.game_or_editor_in(folder) {
+        Err(format!(
+            "A program of {} is open. Close kjk, the save editor and kjk Studio, then try again.",
+            title(tag)
+        ))
+    } else {
+        Ok(())
     }
+}
+
+/// Installs the kjk of `release`. A version with its name stays until the new
+/// one is complete.
+pub fn install(paths: &Paths, release: &Release, progress: &Progress) -> Result<Installed, String> {
+    let package = release.package().ok_or(NO_PACKAGE)?;
+    install_from(paths, release, progress, |new| {
+        fetch_package(release, package, &paths.downloads, new, progress)
+    })
+}
+
+/// As `install`, with the files that `fetch` puts into a new folder.
+fn install_from(
+    paths: &Paths,
+    release: &Release,
+    progress: &Progress,
+    fetch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Installed, String> {
+    let tag = &release.tag_name;
+    let version = Installed {
+        tag: tag.clone(),
+        published_at: release.published_at.clone(),
+        prerelease: release.prerelease,
+        installed_at: chrono::Local::now().to_rfc3339(),
+        dir: paths.versions.join(folder_for(tag)),
+        adopted: false,
+        program: None,
+    };
+    let free = || not_open(&Programs::now(), &version.dir, tag);
+    let installed = Place::of_version(&version.dir).install(tag, progress, free, |new| {
+        fetch(new)?;
+        if !game_exe(new).exists() {
+            return Err("The package has no kjk in it.".to_string());
+        }
+        let about = serde_json::to_vec_pretty(&version).map_err(|e| e.to_string())?;
+        let meta = new.join(META);
+        write_to_disk(&meta, &about).map_err(|e| format!("{}: {e}", meta.display()))
+    });
     progress.stage("Installed");
-    unpacked
+    installed.map(|()| version)
+}
+
+/// Writes the new file `file`, and waits until the disk has it. Without that,
+/// the file can be empty when the computer goes off soon after.
+fn write_to_disk(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(file)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 pub(crate) fn expected_hash(sums: &str, file: &str) -> Option<String> {
@@ -350,8 +428,15 @@ pub(crate) fn expected_hash(sums: &str, file: &str) -> Option<String> {
     })
 }
 
+/// How long the launcher waits for a short text, such as the checksums.
+const TEXT: Duration = Duration::from_secs(30);
+
 pub(crate) fn get_text(url: &str) -> Result<String, String> {
-    let mut response = github::agent(Some(std::time::Duration::from_secs(30)))
+    text_from(&github::agent(Some(TEXT)), url)
+}
+
+fn text_from(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let mut response = agent
         .get(url)
         .call()
         .map_err(|e| format!("could not download {url} ({e})"))?;
@@ -364,6 +449,9 @@ pub(crate) fn get_text(url: &str) -> Result<String, String> {
         .map_err(|e| format!("{url}: {e}"))
 }
 
+/// The error of a download that the player stopped.
+pub const CANCELLED: &str = "cancelled";
+
 /// Why a download failed.
 #[derive(Debug)]
 pub enum Failure {
@@ -375,14 +463,94 @@ pub enum Failure {
     Interrupted(String),
     /// The file at this path could not be written.
     Write(PathBuf, io::Error),
+    /// The package is damaged, or something is in it that the launcher does
+    /// not accept.
+    Package(String),
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::Cancelled => write!(f, "cancelled"),
-            Failure::Unreachable(why) | Failure::Interrupted(why) => write!(f, "{why}"),
+            Failure::Cancelled => write!(f, "{CANCELLED}"),
+            Failure::Unreachable(why) | Failure::Interrupted(why) | Failure::Package(why) => {
+                write!(f, "{why}")
+            }
             Failure::Write(path, e) => write!(f, "{}: {e}", path.display()),
+        }
+    }
+}
+
+/// The requests of one download. Their connections close as soon as the
+/// download is over. A thread that waits for a server that stopped sending
+/// ends then too.
+struct Requests(ureq::Agent);
+
+impl Requests {
+    fn new(limit: Option<Duration>) -> Requests {
+        Requests(github::agent(limit))
+    }
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        self.0.clone().shutdown();
+    }
+}
+
+/// A piece of a file that comes from a server.
+enum Piece {
+    /// How long the file is, when the server says it.
+    Length(Option<u64>),
+    Bytes(Vec<u8>),
+    End,
+}
+
+/// Reads the file at `url` and sends its pieces until nobody takes them.
+fn send_pieces(
+    agent: &ureq::Agent,
+    url: &str,
+    to: &mpsc::SyncSender<Result<Piece, Failure>>,
+) -> Result<(), Failure> {
+    // The other side is gone once the player pressed Cancel.
+    let send = |piece| to.send(Ok(piece)).map_err(|_| Failure::Cancelled);
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|e| Failure::Unreachable(format!("could not download {url} ({e})")))?;
+    if response.status().as_u16() != 200 {
+        return Err(Failure::Unreachable(format!(
+            "{url} answered {}",
+            response.status()
+        )));
+    }
+    let length = response.headers().get("content-length");
+    send(Piece::Length(
+        length.and_then(|v| v.to_str().ok()?.parse().ok()),
+    ))?;
+    let mut reader = response.body_mut().as_reader();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|e| Failure::Interrupted(format!("download interrupted ({e})")))?;
+        if n == 0 {
+            return send(Piece::End);
+        }
+        send(Piece::Bytes(buffer[..n].to_vec()))?;
+    }
+}
+
+/// What another thread sends next. A server can stop sending without an
+/// end, so this does not wait any more once the player pressed Cancel.
+fn next_from<T>(from: &mpsc::Receiver<T>, progress: &Progress) -> Result<T, Failure> {
+    loop {
+        progress.go_on()?;
+        match from.recv_timeout(Duration::from_millis(50)) {
+            Ok(value) => return Ok(value),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Failure::Interrupted("the download ended early".into()))
+            }
         }
     }
 }
@@ -394,44 +562,40 @@ pub(crate) fn download(
     size: u64,
     progress: &Progress,
 ) -> Result<String, Failure> {
-    let mut response = github::agent(None)
-        .get(url)
-        .call()
-        .map_err(|e| Failure::Unreachable(format!("could not download {url} ({e})")))?;
-    if response.status().as_u16() != 200 {
-        return Err(Failure::Unreachable(format!(
-            "{url} answered {}",
-            response.status()
-        )));
-    }
-    let total = response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok()?.parse().ok())
-        .unwrap_or(size);
-    progress.total.store(total, Ordering::Relaxed);
-    progress.done.store(0, Ordering::Relaxed);
-
-    let mut reader = response.body_mut().as_reader();
-    let file = File::create(to).map_err(|e| Failure::Write(to.to_path_buf(), e))?;
-    let mut file = BufWriter::new(file);
+    let (tell, pieces) = mpsc::sync_channel(8);
+    // A slow server can need hours, so this has no time limit.
+    let requests = Requests::new(None);
+    let (agent, from) = (requests.0.clone(), url.to_string());
+    std::thread::spawn(move || {
+        if let Err(failure) = send_pieces(&agent, &from, &tell) {
+            let _ = tell.send(Err(failure));
+        }
+    });
+    let mut file = None;
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 256 * 1024];
+    let written = |e| Failure::Write(to.to_path_buf(), e);
     loop {
-        if progress.cancel.load(Ordering::Relaxed) {
-            return Err(Failure::Cancelled);
+        match next_from(&pieces, progress)?? {
+            Piece::Length(length) => {
+                progress
+                    .total
+                    .store(length.unwrap_or(size), Ordering::Relaxed);
+                progress.done.store(0, Ordering::Relaxed);
+                file = Some(BufWriter::new(File::create(to).map_err(written)?));
+            }
+            Piece::Bytes(bytes) => {
+                hasher.update(&bytes);
+                if let Some(file) = &mut file {
+                    file.write_all(&bytes).map_err(written)?;
+                }
+                progress
+                    .done
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            }
+            Piece::End => break,
         }
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|e| Failure::Interrupted(format!("download interrupted ({e})")))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-        file.write_all(&buffer[..n])
-            .map_err(|e| Failure::Write(to.to_path_buf(), e))?;
-        progress.done.fetch_add(n as u64, Ordering::Relaxed);
     }
+    let mut file = file.ok_or_else(|| Failure::Interrupted("nothing came".into()))?;
     file.flush()
         .map_err(|e| Failure::Write(to.to_path_buf(), e))?;
     Ok(hasher
@@ -441,151 +605,60 @@ pub(crate) fn download(
         .collect())
 }
 
-/// Whether every path sits in one top folder (kjk's packages do:
-/// `kjk-v0.19.0-windows-x86_64/kjk.exe`), which is then left out.
-fn single_top(paths: &[PathBuf]) -> bool {
-    let mut tops = paths.iter().filter_map(|p| p.components().next());
-    let Some(first) = tops.next() else {
-        return false;
-    };
-    tops.all(|top| top == first) && paths.iter().any(|p| p.components().count() > 1)
-}
-
-fn strip_top(path: &Path) -> Option<PathBuf> {
-    let mut components = path.components();
-    components.next()?;
-    let rest: PathBuf = components.collect();
-    (!rest.as_os_str().is_empty()).then_some(rest)
-}
-
-/// A relative path with no `..`, root or drive in it.
-fn safe(path: &Path) -> bool {
-    path.components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-}
-
-fn unzip(archive: &Path, dest: &Path) -> Result<(), String> {
-    let open = || -> Result<zip::ZipArchive<File>, String> {
-        let file = File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-        zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", archive.display()))
-    };
-    let mut zip = open()?;
-    let names: Vec<PathBuf> = (0..zip.len())
-        .filter_map(|i| zip.by_index(i).ok()?.enclosed_name())
-        .collect();
-    let strip = single_top(&names);
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.enclosed_name().ok_or_else(|| {
-            format!(
-                "the package has an unsafe path: {}",
-                entry.name().unwrap_or_default()
-            )
-        })?;
-        let relative = if strip { strip_top(&name) } else { Some(name) };
-        let Some(relative) = relative else { continue };
-        let out = dest.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-            continue;
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let mut file = File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        io::copy(&mut entry, &mut file).map_err(|e| format!("{}: {e}", out.display()))?;
-        #[cfg(unix)]
-        if let Some(mode) = entry.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode));
-        }
-    }
-    Ok(())
-}
-
-fn untar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
-    let open = || -> Result<tar::Archive<flate2::read::GzDecoder<File>>, String> {
-        let file = File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-        Ok(tar::Archive::new(flate2::read::GzDecoder::new(file)))
-    };
-    let names: Vec<PathBuf> = open()?
-        .entries()
-        .map_err(|e| e.to_string())?
-        .filter_map(|entry| Some(entry.ok()?.path().ok()?.into_owned()))
-        .collect();
-    let strip = single_top(&names);
-    let mut tar = open()?;
-    for entry in tar.entries().map_err(|e| e.to_string())? {
-        let mut entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.path().map_err(|e| e.to_string())?.into_owned();
-        if !safe(&name) {
-            return Err(format!(
-                "the package has an unsafe path: {}",
-                name.display()
-            ));
-        }
-        let relative = if strip { strip_top(&name) } else { Some(name) };
-        let Some(relative) = relative else { continue };
-        let out = dest.join(relative);
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        entry
-            .unpack(&out)
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-    }
-    Ok(())
-}
-
-/// Uninstalls a version. The folder is renamed first, which Windows
-/// refuses while the version runs, so a running kjk is never half deleted.
-/// When it was the current version, the newest one left becomes current.
+/// Uninstalls a version and its kjk Studio. It stays while one of its
+/// programs is open. The folder is renamed first, which Windows refuses for
+/// a program that runs, so a running kjk is never half deleted.
 /// A build the player added is only taken off the list; its files stay.
-pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), String> {
+pub fn uninstall(paths: &Paths, tag: &str) -> Result<(), String> {
     if crate::own::is_own(tag) {
-        crate::own::remove(paths, tag)?;
-        if config.current.as_deref() == Some(tag) {
-            config.current = installed(paths).first().map(|i| i.tag.clone());
-        }
-        return Ok(());
+        return crate::own::remove(paths, tag);
     }
-    let version = find(paths, tag).ok_or_else(|| format!("{tag} is not installed"))?;
-    delete_folder(&version.dir)
-        .map_err(|e| format!("could not uninstall {tag} (is it running?): {e}"))?;
+    let version = find(paths, tag).ok_or_else(|| format!("{} is not installed.", title(tag)))?;
+    delete(&Programs::now(), &version)
+}
+
+/// Deletes the folder of `version`, unless one of its `programs` is open or
+/// another launcher changes its files now.
+fn delete(programs: &Programs, version: &Installed) -> Result<(), String> {
+    let _alone = Place::of_version(&version.dir).alone(&version.tag)?;
+    not_open(programs, &version.dir, &version.tag)?;
+    place::delete_folder(&version.dir)
+        .map_err(|e| {
+            let title = title(&version.tag);
+            format!("The launcher could not uninstall {title}: {e}. Close {title} if it is running, then try again.")
+        })
+}
+
+/// As `uninstall`. When it was the current version, the newest one left
+/// becomes current.
+pub fn remove(paths: &Paths, config: &mut Config, tag: &str) -> Result<(), String> {
+    uninstall(paths, tag)?;
     if config.current.as_deref() == Some(tag) {
         config.current = installed(paths).first().map(|i| i.tag.clone());
     }
     Ok(())
 }
 
-fn delete_folder(dir: &Path) -> io::Result<()> {
-    let mut doomed = dir.as_os_str().to_owned();
-    doomed.push(REMOVING);
-    let doomed = PathBuf::from(doomed);
-    fs::rename(dir, &doomed)?;
-    let _ = fs::remove_dir_all(&doomed);
-    Ok(())
-}
-
 /// The installed versions other than the selected one, which "Delete older
 /// versions" removes. A version unzipped by hand is never one of them.
-pub fn older(paths: &Paths, config: &Config) -> Vec<Installed> {
-    installed(paths)
-        .into_iter()
-        .filter(|version| {
-            !version.adopted && config.current.as_deref() != Some(version.tag.as_str())
-        })
+pub fn older<'a>(installed: &'a [Installed], config: &Config) -> Vec<&'a Installed> {
+    let current = config.current.as_deref();
+    (installed.iter())
+        .filter(|version| !version.adopted && current != Some(version.tag.as_str()))
         .collect()
 }
 
-/// Uninstalls every version `older` lists and returns the tags it removed.
-/// A version that is running stays, because its folder cannot be renamed.
-pub fn delete_older(paths: &Paths, config: &Config) -> Vec<String> {
-    older(paths, config)
-        .into_iter()
-        .filter(|version| delete_folder(&version.dir).is_ok())
-        .map(|version| version.tag)
-        .collect()
+/// Uninstalls every version `older` lists. Answers how many it deleted, and
+/// how many stay because one of their programs is open, or because another
+/// launcher changes their files.
+pub fn delete_older(paths: &Paths, config: &Config) -> (usize, usize) {
+    let programs = Programs::now();
+    let installed = installed(paths);
+    let older = older(&installed, config);
+    let deleted = (older.iter())
+        .filter(|version| delete(&programs, version).is_ok())
+        .count();
+    (deleted, older.len() - deleted)
 }
 
 /// What moving the installs to another folder did.
@@ -596,7 +669,8 @@ pub struct Moved {
 
 /// Moves each installed version's folder into `to` (renamed when on the
 /// same drive, else copied and then deleted). A version already in `to`
-/// is left where it is.
+/// is left where it is, and so is one while its programs are open or another
+/// launcher changes its files.
 pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> Moved {
     let mut result = Moved {
         moved: 0,
@@ -606,13 +680,14 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
         result.problems.push(format!("{}: {e}", to.display()));
         return result;
     }
+    let programs = Programs::now();
     let sizes: Vec<u64> = versions.iter().map(|v| dir_size(&v.dir)).collect();
     progress.total.store(sizes.iter().sum(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     for (i, (version, size)) in versions.iter().zip(&sizes).enumerate() {
         progress.stage(format!(
             "Moving {} ({} of {})",
-            crate::versions::title(&version.tag),
+            title(&version.tag),
             i + 1,
             versions.len()
         ));
@@ -620,30 +695,43 @@ pub fn move_installs(versions: &[Installed], to: &Path, progress: &Progress) -> 
             continue;
         };
         let target = to.join(name);
-        if target.exists() {
-            result.problems.push(format!(
-                "{} is already in the new folder, so the old copy stays where it was",
-                crate::versions::title(&version.tag)
-            ));
+        let title = title(&version.tag);
+        let places = [&version.dir, &target].map(|folder| Place::of_version(folder));
+        let locks: Result<Vec<_>, _> =
+            (places.iter().map(|place| place.alone(&version.tag))).collect();
+        let stays = if locks.is_err() {
+            Some(format!(
+                "Another launcher changes the files of {title} now, so {title} stays in the old folder"
+            ))
+        } else if target.exists() {
+            Some(format!(
+                "{title} is already in the new folder, so the old copy stays where it was"
+            ))
+        } else if not_open(&programs, &version.dir, &version.tag).is_err() {
+            Some(format!(
+                "One of the programs of {title} is open, so {title} stays in the old folder"
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = stays {
+            result.problems.push(why);
             progress.done.fetch_add(*size, Ordering::Relaxed);
             continue;
         }
         let moved = fs::rename(&version.dir, &target).or_else(|_| {
-            let mut staging = target.as_os_str().to_owned();
-            staging.push(PARTIAL);
-            let staging = PathBuf::from(staging);
+            let staging = Place::of_version(&target).partial();
             copy_dir(&version.dir, &staging, progress)
                 .and_then(|()| fs::rename(&staging, &target))
                 .inspect_err(|_| {
                     let _ = fs::remove_dir_all(&staging);
                 })?;
-            delete_folder(&version.dir)
+            place::delete_folder(&version.dir)
         });
         match moved {
             Ok(()) => result.moved += 1,
             Err(e) => result.problems.push(format!(
-                "could not move {} (is it running?): {e}",
-                version.tag
+                "The launcher could not move {title}: {e}. Close {title} if it is running, then try again"
             )),
         }
         progress
@@ -671,6 +759,8 @@ fn copy_dir(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::tests::{names, serve_last, version_in, Wrong};
+    use std::slice;
 
     #[test]
     fn reads_sha256sums() {
@@ -683,18 +773,128 @@ mod tests {
     }
 
     #[test]
-    fn strips_one_top_folder() {
-        let names = vec![PathBuf::from("kjk-v1/"), PathBuf::from("kjk-v1/kjk.exe")];
-        assert!(single_top(&names));
-        assert!(!single_top(&[
-            PathBuf::from("kjk.exe"),
-            PathBuf::from("README.txt")
-        ]));
-        assert_eq!(
-            strip_top(Path::new("kjk-v1/kjk.exe")),
-            Some(PathBuf::from("kjk.exe"))
-        );
-        assert!(!safe(Path::new("../evil")));
+    fn a_package_whose_name_leads_to_another_folder_is_refused() {
+        let root = std::env::temp_dir().join(format!("kjk-launcher-name-{}", std::process::id()));
+        let release = github::tests::release("v0.27.0", "2027-01-10T10:00:00Z", false);
+        let mut package = release.package().unwrap().clone();
+        for name in ["../kjk.zip", "in/kjk.zip", r"in\kjk.zip", "C:kjk.zip", ""] {
+            package.name = name.into();
+            let (downloads, into) = (root.join("downloads"), root.join("into"));
+            let progress = Progress::default();
+            let refused = fetch_package(&release, &package, &downloads, &into, &progress);
+            assert_eq!(refused.unwrap_err(), BAD_NAME, "{name}");
+            assert!(!root.exists(), "{name}");
+        }
+    }
+
+    const TAG: &str = "v0.27.0";
+
+    /// The launcher's folders in a fresh temporary folder, with a version
+    /// `TAG` whose program has the words "kjk".
+    fn scratch(name: &str) -> (Paths, Installed) {
+        let root = std::env::temp_dir().join(format!(
+            "kjk-launcher-install-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root);
+        let version = version_in(&paths, TAG);
+        (paths, version)
+    }
+
+    /// What a server on this computer sends as the kjk of `TAG`.
+    fn served(wrong: Wrong) -> Release {
+        let mut release = github::tests::release(TAG, "2027-01-10T10:00:00Z", false);
+        let program = game_binary(Path::new(""));
+        serve_last(&mut release, program.to_str().unwrap(), wrong);
+        release
+    }
+
+    #[test]
+    fn a_new_kjk_takes_the_place_of_the_old_one_only_when_it_is_complete() {
+        for (wrong, why) in [
+            (Wrong::Checksum, Some("does not match its checksum")),
+            (Wrong::Empty, Some("The package has no kjk in it.")),
+            (Wrong::Nothing, None),
+        ] {
+            let (paths, version) = scratch("complete");
+            let installed = install(&paths, &served(wrong), &Progress::default());
+            assert_eq!(names(&paths.versions), ["0.27.0"]);
+            assert_eq!(names(&paths.downloads), [""; 0]);
+            let words = fs::read_to_string(version.binary()).unwrap();
+            let Some(why) = why else {
+                assert_eq!(installed.unwrap().dir, version.dir);
+                assert_eq!(words, "new");
+                let found = find(&paths, TAG).unwrap();
+                assert_eq!(found.date(), "2027-01-10");
+                continue;
+            };
+            let failed = installed.unwrap_err();
+            assert!(failed.contains(why), "{failed}");
+            assert_eq!(words, "kjk", "the old one stays");
+            let _ = fs::remove_dir_all(&paths.root);
+        }
+    }
+
+    #[test]
+    fn only_one_launcher_at_a_time_changes_the_files_of_a_version() {
+        let (paths, version) = scratch("two");
+        let other = Place::of_version(&version.dir).alone(TAG).unwrap().unwrap();
+        let to = paths.root.join("moved");
+        let studio = crate::studio::tests::served(Wrong::Nothing, false);
+        let (now, downloads) = (Progress::default(), &paths.downloads);
+        let words = "Another launcher changes the files of kjk 0.27.0 now";
+        let moved = move_installs(slice::from_ref(&version), &to, &now);
+        for refused in [
+            install(&paths, &served(Wrong::Nothing), &now).unwrap_err(),
+            uninstall(&paths, TAG).unwrap_err(),
+            crate::studio::install(&version, &studio, downloads, &now).unwrap_err(),
+            moved.problems[0].clone(),
+        ] {
+            assert!(refused.starts_with(words), "{refused}");
+        }
+        assert_eq!(delete_older(&paths, &Config::default()), (0, 1));
+        assert_eq!(fs::read(version.binary()).unwrap(), b"kjk");
+
+        // Another version has a lock of its own.
+        version_in(&paths, "v0.26.0");
+        uninstall(&paths, "v0.26.0").unwrap();
+        drop(other);
+        install(&paths, &served(Wrong::Nothing), &now).unwrap();
+        assert_eq!(fs::read(version.binary()).unwrap(), b"new");
+        let moved = move_installs(slice::from_ref(&version), &to, &now);
+        assert_eq!(moved.moved, 1);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    /// The program opens during the download.
+    #[cfg(unix)]
+    #[test]
+    fn a_kjk_that_runs_keeps_its_files() {
+        let (paths, version) = scratch("runs");
+        let release = github::tests::release(TAG, "2027-01-10T10:00:00Z", false);
+        let mut running = None;
+        let mut again = || {
+            install_from(&paths, &release, &Progress::default(), |new| {
+                assert!(
+                    running.is_none(),
+                    "the launcher says so before the download"
+                );
+                running = Some(crate::launch::tests::game_at(&version.dir));
+                fs::create_dir_all(game_binary(new).parent().unwrap()).unwrap();
+                fs::write(game_binary(new), "new").map_err(|e| e.to_string())
+            })
+        };
+        for refused in [again(), again()] {
+            let refused = refused.unwrap_err();
+            assert!(
+                refused.contains("A program of kjk 0.27.0 is open."),
+                "{refused}"
+            );
+        }
+        assert_eq!(names(&paths.versions), ["0.27.0"]);
+        running.unwrap().end();
+        let _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]

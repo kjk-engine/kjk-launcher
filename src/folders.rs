@@ -4,9 +4,87 @@
 
 use crate::config::{Config, MOVED_TO};
 use crate::install::Progress;
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// `path` in the form in which the launcher compares it with another path.
+/// It has no `.` and no `..`. On Windows it also has no `\\?\` before the
+/// drive and only small letters, because Windows takes `C:\Kjk` and
+/// `c:\kjk` for one folder. This does not look at the disk.
+pub fn comparable(path: &Path) -> PathBuf {
+    comparable_on(path, cfg!(windows))
+}
+
+fn comparable_on(path: &Path, windows: bool) -> PathBuf {
+    let text;
+    let path = if windows {
+        let words = path.to_string_lossy();
+        let words = match words.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => words.strip_prefix(r"\\?\").unwrap_or(&words).to_string(),
+        };
+        text = words.replace('\\', "/").to_lowercase();
+        Path::new(&text)
+    } else {
+        path
+    };
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Whether `path` is `folder` or something in it, by their names.
+pub fn inside(path: &Path, folder: &Path) -> bool {
+    comparable(path).starts_with(comparable(folder))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread draws a window in a test.
+    pub static DRAWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fails a test in which the thread that draws the window looks for something
+/// on the disk. A slow or disconnected drive can take seconds to answer.
+pub fn not_while_drawing() {
+    #[cfg(test)]
+    assert!(!DRAWS.get(), "the window waits for the disk");
+}
+
+/// Whether the folder `path` is on the disk.
+pub fn is_there(path: &Path) -> bool {
+    not_while_drawing();
+    path.is_dir()
+}
+
+/// The files of `files` that are not on the disk.
+pub fn missing(files: &[PathBuf]) -> HashSet<PathBuf> {
+    not_while_drawing();
+    let gone = files.iter().filter(|file| !file.exists());
+    gone.cloned().collect()
+}
+
+/// The one of `folders` that is the folder `wanted`. This follows the links in
+/// their names.
+pub fn same_on_disk(wanted: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    not_while_drawing();
+    let real = |path: &Path| path.canonicalize().ok();
+    let wanted = real(wanted)?;
+    let mut folders = folders.iter();
+    folders
+        .find(|one| real(one).as_ref() == Some(&wanted))
+        .cloned()
+}
 
 /// Moves `from` to `to`: a rename, or a copy and then a delete when the
 /// two are on different drives. A file or folder that already exists at
@@ -117,16 +195,28 @@ pub fn refuse_move(from: &Path, to: &Path) -> Option<String> {
     None
 }
 
-/// Whether `KJK_LAUNCHER_TYPE_PATHS=1` asks for folders to be typed in the
-/// launcher instead of chosen in the system's folder dialog.
+/// Whether `KJK_LAUNCHER_TYPE_PATHS=1` asks for paths to be typed in the
+/// launcher instead of chosen in the system's dialog.
 pub fn type_paths() -> bool {
     std::env::var("KJK_LAUNCHER_TYPE_PATHS").is_ok_and(|v| v == "1")
 }
 
-/// The folder a player typed or pasted: surrounding spaces and quotes are
-/// dropped, and a leading `~` stands for `home`. It must be a full path to
-/// a folder that exists, as a folder picked in the system's dialog is.
-pub fn typed_folder(typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+/// What a typed path has to name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Takes {
+    Folder,
+    File,
+    FileOrFolder,
+    /// A new file in a folder that exists. A file may already be there. The
+    /// caller says whether it is replaced.
+    NewFile,
+}
+
+/// The path a player typed or pasted: surrounding spaces and quotes are
+/// dropped, and a leading `~` stands for `home`. It must be a full path, and
+/// it must name what the launcher `takes`, as a path picked in the system's
+/// dialog does.
+pub fn typed_path(typed: &str, home: Option<&Path>, takes: Takes) -> Result<PathBuf, String> {
     let typed = typed.trim().trim_matches(|c| c == '"' || c == '\'');
     let path = match (typed.strip_prefix('~'), home) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
@@ -135,12 +225,23 @@ pub fn typed_folder(typed: &str, home: Option<&Path>) -> Result<PathBuf, String>
         _ => PathBuf::from(typed),
     };
     if typed.is_empty() || !path.is_absolute() {
-        return Err("Type the folder's full path.".into());
+        return Err("Type the full path.".into());
     }
-    if !path.is_dir() {
-        return Err(format!("There is no folder at {}.", path.display()));
+    let nothing = |what: &str, at: &Path| Err(format!("There is no {what} at {}.", at.display()));
+    match takes {
+        Takes::Folder if !path.is_dir() => nothing("folder", &path),
+        Takes::File if !path.is_file() => nothing("file", &path),
+        Takes::FileOrFolder if !path.exists() => nothing("file or folder", &path),
+        Takes::NewFile if path.is_dir() => Err(format!(
+            "{} is a folder. Add a name for the file to the path.",
+            path.display()
+        )),
+        Takes::NewFile => match path.parent() {
+            Some(folder) if !folder.is_dir() => nothing("folder", folder),
+            _ => Ok(path),
+        },
+        _ => Ok(path),
     }
-    Ok(path)
 }
 
 /// Whether `dir` already is a kjk folder: it has kjk's settings or saves.
@@ -229,6 +330,46 @@ pub fn point_to(default: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_found_through_a_link_in_its_name() {
+        let dir = std::env::temp_dir().join(format!("kjk-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        fs::create_dir_all(real.join("one")).unwrap();
+        fs::create_dir_all(real.join("two")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+        let folders = [dir.join("gone"), real.join("two"), real.join("one")];
+        for (wanted, found) in [
+            ("link/one", Some(&folders[2])),
+            ("link/../real/two", Some(&folders[1])),
+            ("link", None),
+            // Two folders that are not there are not the same one.
+            ("also-gone", None),
+        ] {
+            let same = same_on_disk(&dir.join(wanted), &folders);
+            assert_eq!(same.as_ref(), found, "{wanted}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_ways_to_write_one_path_compare_as_equal() {
+        for (one, other, windows) in [
+            (r"\\?\C:\Games\kjk", r"c:\games\kjk", true),
+            (r"C:/Games/kjk/", r"C:\Games\kjk", true),
+            (r"\\?\UNC\nas\kjk", r"\\nas\kjk", true),
+            ("/home/p/./kjk/../kjk", "/home/p/kjk", false),
+        ] {
+            let comparable = |path: &str| comparable_on(Path::new(path), windows);
+            assert_eq!(comparable(one), comparable(other), "{one}");
+        }
+        let comparable = |path: &str| comparable_on(Path::new(path), false);
+        assert_ne!(comparable("/home/p/kjk"), comparable("/home/p/KJK"));
+        assert!(inside(Path::new("/a/b/c"), Path::new("/a/x/../b")));
+        assert!(!inside(Path::new("/a/bc"), Path::new("/a/b")));
+    }
 
     /// A fresh temporary folder for one test.
     fn scratch(name: &str) -> PathBuf {
@@ -383,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_folders() {
+    fn typed_paths() {
         let dir = scratch("typed");
         let games = dir.join("Games");
         fs::create_dir_all(&games).unwrap();
@@ -396,21 +537,67 @@ mod tests {
             "~/Games".to_string(),
         ];
         for typed in &ok {
-            assert_eq!(typed_folder(typed, home), Ok(games.clone()), "{typed}");
+            let path = typed_path(typed, home, Takes::Folder);
+            assert_eq!(path, Ok(games.clone()), "{typed}");
         }
-        assert_eq!(typed_folder("~", home), Ok(dir.clone()));
+        assert_eq!(typed_path("~", home, Takes::Folder), Ok(dir.clone()));
         for typed in ["", "   ", "Games", "~/Games"] {
             let home = if typed.starts_with('~') { None } else { home };
             assert_eq!(
-                typed_folder(typed, home),
-                Err("Type the folder's full path.".to_string()),
+                typed_path(typed, home, Takes::Folder),
+                Err("Type the full path.".to_string()),
                 "{typed}"
             );
         }
-        let missing = dir.join("Missing");
+    }
+
+    #[test]
+    fn a_typed_path_must_name_what_the_launcher_takes() {
+        let dir = scratch("typed-takes");
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("a.zip"), "").unwrap();
+        // What the launcher takes, the typed name, and the start and the
+        // folder of the refusal.
+        let cases = [
+            (Takes::Folder, "mods", None),
+            (Takes::Folder, "a.zip", Some(("folder", "a.zip"))),
+            (Takes::Folder, "none", Some(("folder", "none"))),
+            (Takes::File, "a.zip", None),
+            (Takes::File, "mods", Some(("file", "mods"))),
+            (Takes::File, "none", Some(("file", "none"))),
+            (Takes::FileOrFolder, "a.zip", None),
+            (Takes::FileOrFolder, "mods", None),
+            (
+                Takes::FileOrFolder,
+                "none",
+                Some(("file or folder", "none")),
+            ),
+            (Takes::NewFile, "new", None),
+            (Takes::NewFile, "mods/new", None),
+            (Takes::NewFile, "a.zip", None),
+            (Takes::NewFile, "none/new", Some(("folder", "none"))),
+        ];
+        let at = |name: &str| dir.join(name);
+        for (takes, name, nothing) in cases {
+            let expected = match nothing {
+                None => Ok(at(name)),
+                Some((what, place)) => {
+                    Err(format!("There is no {what} at {}.", at(place).display()))
+                }
+            };
+            let typed = at(name).display().to_string();
+            assert_eq!(
+                typed_path(&typed, None, takes),
+                expected,
+                "{takes:?} {name}"
+            );
+        }
+        let mods = at("mods").display().to_string();
         assert_eq!(
-            typed_folder(&missing.display().to_string(), home),
-            Err(format!("There is no folder at {}.", missing.display()))
+            typed_path(&mods, None, Takes::NewFile),
+            Err(format!(
+                "{mods} is a folder. Add a name for the file to the path."
+            ))
         );
     }
 

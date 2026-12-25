@@ -131,22 +131,23 @@ pub fn restart(home: &Path, args: &[String]) -> Result<std::process::Child, Stri
         .map_err(|e| format!("could not start the new launcher: {e}"))
 }
 
-/// Downloads `release` into `<home>/.update`, swaps it in, and starts it
-/// with `args`.
+/// Downloads `release` into `<home>/.update` and swaps it in. `start` then
+/// starts it from that folder.
 pub fn update(
     release: &Release,
     downloads: &Path,
     progress: &crate::install::Progress,
-    args: &[String],
+    start: impl FnOnce(&Path) -> Result<std::process::Child, String>,
 ) -> Result<std::process::Child, String> {
     let home = home().ok_or("could not tell where the launcher is")?;
     let staged = home.join(".update");
     if staged.exists() {
         fs::remove_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     }
-    let done = crate::install::fetch_package(release, downloads, &staged, progress)
+    let package = release.package().ok_or(crate::install::NO_PACKAGE)?;
+    let done = crate::install::fetch_package(release, package, downloads, &staged, progress)
         .and_then(|()| swap(&home, &staged))
-        .and_then(|()| restart(&home, args));
+        .and_then(|()| start(&home));
     let _ = fs::remove_dir_all(&staged);
     done
 }

@@ -1,16 +1,13 @@
 //! Running a helper program for a check (`kjk installs`):
 //! without a console window on Windows, and stopped when it takes too long.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// How long a check may take before it is stopped.
-#[cfg(not(test))]
-pub const TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-pub const TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a check may take before it is stopped. The tests wait for this
+/// time to pass, so they use a shorter one.
+pub const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 10 });
 
 /// What `program` printed when it ran with `args` and exited with success.
 /// `None` when it could not start, failed, or ran longer than `TIMEOUT`.
@@ -33,29 +30,7 @@ fn output_with(program: &Path, args: &[&str], env: &[(&str, PathBuf)]) -> Option
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    no_window(&mut command);
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        stdout.read_to_string(&mut text).ok().map(|_| text)
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let text = reader.join().ok().flatten();
-    status.filter(|s| s.success()).and(text)
+    crate::command::text_of(command, TIMEOUT)
 }
 
 /// Starts the program without a console window on Windows.

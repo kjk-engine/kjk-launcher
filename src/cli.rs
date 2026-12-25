@@ -30,6 +30,9 @@ kjk-launcher-cli <command>
   lighting            the new lighting for KOTOR and KOTOR II, as the current version sees it
   lighting download <k1|tsl>  download and install the new lighting for a game
   lighting remove <k1|tsl>    remove the new lighting of a game
+  studio              the installed versions that have kjk Studio, the 3D editor
+  studio install [tag]  install kjk Studio for a version (the current one by default)
+  studio remove [tag]   remove kjk Studio for a version
 ";
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
@@ -41,14 +44,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         "status" | "check" => status(&paths, &config),
         "list" => list(&paths, &config),
         "install" => {
-            let releases = github::fetch(&paths);
-            if let Some(problem) = &releases.problem {
-                eprintln!("note: {problem}; using the last list seen");
-            }
-            let installable = github::installable(&releases.list, true);
+            let releases = releases(&paths);
+            let installable = github::installable(&releases, true);
             let release = match arg {
                 Some(tag) => installable.into_iter().find(|r| r.tag_name == tag),
-                None => github::newest(&github::installable(&releases.list, config.prereleases)),
+                None => github::newest(&github::installable(&releases, config.prereleases)),
             }
             .ok_or("no such release for this computer")?
             .clone();
@@ -61,7 +61,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            let installed = install_with_progress(&paths, &release)?;
+            let installed = {
+                let paths = paths.clone();
+                with_progress(move |progress| install::install(&paths, &release, progress))?
+            };
             config.current = Some(installed.tag.clone());
             config.save(&paths)?;
             println!("installed {} in {}", installed.tag, installed.dir.display());
@@ -172,6 +175,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             config.save(&paths)
         }
         "lighting" => lighting(&paths, &config, arg, args.get(2).map(String::as_str)),
+        "studio" => studio(&paths, &config, arg, args.get(2).map(String::as_str)),
         _ => {
             print!("{HELP}");
             Ok(())
@@ -238,12 +242,9 @@ fn status(paths: &Paths, config: &Config) -> Result<(), String> {
 }
 
 fn list(paths: &Paths, config: &Config) -> Result<(), String> {
-    let releases = github::fetch(paths);
-    if let Some(problem) = &releases.problem {
-        eprintln!("note: {problem}; using the last list seen");
-    }
+    let releases = releases(paths);
     let installed = install::installed(paths);
-    for release in github::installable(&releases.list, config.prereleases) {
+    for release in github::installable(&releases, config.prereleases) {
         let mut marks = Vec::new();
         if release.prerelease {
             marks.push("pre-release");
@@ -273,11 +274,7 @@ fn lighting(
 ) -> Result<(), String> {
     use crate::kjk_report::Game;
     use crate::lighting::{self, Outcome, State, Status};
-    let current = config
-        .current
-        .as_deref()
-        .and_then(|tag| install::find(paths, tag))
-        .ok_or("no version is installed")?;
+    let current = current(paths, config)?;
     let kjk = current.binary();
     let game = || {
         game.and_then(Game::from_key)
@@ -288,11 +285,7 @@ fn lighting(
         if lighting::source().is_some() {
             return Vec::new();
         }
-        let releases = github::fetch(paths);
-        if let Some(problem) = &releases.problem {
-            eprintln!("note: {problem}; using the last list seen");
-        }
-        releases.list
+        releases(paths)
     };
     match verb {
         None | Some("status") => {
@@ -369,22 +362,16 @@ fn lighting(
                     return Ok(());
                 }
             }
-            let progress = Arc::new(Progress::default());
-            let worker = {
-                let (kjk, downloads, progress) =
-                    (kjk.clone(), paths.downloads.clone(), progress.clone());
-                std::thread::spawn(move || lighting::download(&kjk, &offers, &downloads, &progress))
-            };
-            watch(&progress, || worker.is_finished());
-            let outcome = worker
-                .join()
-                .map_err(|_| "the download stopped unexpectedly".to_string())?
-                .map_err(|e| {
-                    format!(
-                        "The new lighting for {} was not installed. {e}",
-                        game.name()
-                    )
-                })?;
+            let downloads = paths.downloads.clone();
+            let outcome = with_progress(move |progress| {
+                lighting::download(&kjk, &offers, &downloads, progress)
+            })
+            .map_err(|e| {
+                format!(
+                    "The new lighting for {} was not installed. {e}",
+                    game.name()
+                )
+            })?;
             match outcome {
                 Outcome::Installed { areas, check } => {
                     println!(
@@ -430,6 +417,82 @@ fn lighting(
     }
 }
 
+/// `studio [install|remove [tag]]`, for the current version without a tag.
+fn studio(
+    paths: &Paths,
+    config: &Config,
+    verb: Option<&str>,
+    tag: Option<&str>,
+) -> Result<(), String> {
+    use crate::studio::{self, Known, Offer};
+    let version = || match tag {
+        Some(tag) => install::find(paths, tag).ok_or_else(|| format!("{tag} is not installed")),
+        None => current(paths, config),
+    };
+    match verb {
+        None | Some("status") => {
+            for version in install::installed(paths) {
+                let words = match studio::find(&version) {
+                    Some(found) => format!("in {}", found.program.display()),
+                    None => "not installed".to_string(),
+                };
+                println!("{}: {words}", version.tag);
+            }
+            Ok(())
+        }
+        Some("install") => {
+            let version = version()?;
+            if let Some(found) = studio::find(&version) {
+                println!(
+                    "kjk Studio for {} is already installed in {}.",
+                    version.tag,
+                    found.program.display()
+                );
+                return Ok(());
+            }
+            let releases = github::fetch(paths);
+            let known = match &releases.problem {
+                Some(_) => Known::Offline,
+                None => Known::Listed,
+            };
+            let release = match Offer::of(&version, &releases.list, config.prereleases, known) {
+                Offer::Download(release) => release.clone(),
+                Offer::None(why) => return Err(why),
+            };
+            let (tag, downloads) = (version.tag.clone(), paths.downloads.clone());
+            with_progress(move |progress| {
+                studio::install(&version, &release, &downloads, progress)
+            })
+            .map_err(|e| format!("kjk Studio was not installed. {e}"))?;
+            println!("kjk Studio for {tag} is installed.");
+            Ok(())
+        }
+        Some("remove") => {
+            let version = version()?;
+            studio::remove(&version)?;
+            println!("kjk Studio for {} is removed.", version.tag);
+            Ok(())
+        }
+        Some(other) => Err(format!("studio {other}? Use install or remove.")),
+    }
+}
+
+/// The version that Play starts.
+fn current(paths: &Paths, config: &Config) -> Result<install::Installed, String> {
+    (config.current.as_deref())
+        .and_then(|tag| install::find(paths, tag))
+        .ok_or_else(|| "no version is installed".into())
+}
+
+/// The releases on GitHub, or those of the last visit with a note.
+fn releases(paths: &Paths) -> Vec<Release> {
+    let releases = github::fetch(paths);
+    if let Some(problem) = &releases.problem {
+        eprintln!("note: {problem}; using the last list seen");
+    }
+    releases.list
+}
+
 /// Prints `progress` on one line until `finished`.
 fn watch(progress: &Progress, finished: impl Fn() -> bool) {
     use std::sync::atomic::Ordering;
@@ -455,14 +518,17 @@ fn watch(progress: &Progress, finished: impl Fn() -> bool) {
     eprintln!();
 }
 
-fn install_with_progress(paths: &Paths, release: &Release) -> Result<install::Installed, String> {
+/// Runs `work` on another thread and prints its progress.
+fn with_progress<T: Send + 'static>(
+    work: impl FnOnce(&Progress) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let progress = Arc::new(Progress::default());
     let worker = {
-        let (paths, release, progress) = (paths.clone(), release.clone(), progress.clone());
-        std::thread::spawn(move || install::install(&paths, &release, &progress))
+        let progress = progress.clone();
+        std::thread::spawn(move || work(&progress))
     };
     watch(&progress, || worker.is_finished());
     worker
         .join()
-        .map_err(|_| "the installer stopped unexpectedly".to_string())?
+        .map_err(|_| "The download stopped unexpectedly.".to_string())?
 }

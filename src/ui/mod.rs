@@ -1,30 +1,61 @@
 //! The launcher's window: the frame, the shared state and the footer. Each
 //! page is in its own file.
 
+mod activity_panel;
+mod add_sheet;
+mod ai;
+mod ask;
+mod create;
+mod create_help;
 mod dialogs;
 mod frame;
+mod games;
 pub mod glyphs;
+mod inspector;
+mod later_start;
 mod lighting;
+mod menu;
+mod mod_service;
+mod mod_tools;
+mod mods;
+mod mods_list;
 pub mod nav;
+#[cfg(test)]
+mod offscreen;
+mod panes;
+mod patch_sheet;
+mod paths;
 mod play;
+mod rows;
 mod settings;
+mod setup_rows;
+mod studio;
+#[cfg(all(test, unix))]
+mod tests;
 mod versions;
 
+use crate::args::{ShowMods, Start};
 use crate::backup::{self, Backup};
 use crate::config::{self, Config, Paths};
 use crate::couch;
 use crate::folders;
 use crate::github::{self, Release, Releases};
 use crate::install::{self, Installed, Moved, Progress};
+use crate::kept::Later;
 use crate::kjk_report::{self, Game, GameStatus, Report};
 use crate::kjk_settings;
 use crate::launch::{self, SteamReason};
+use crate::mod_answers::Said;
 use crate::pad::{PadAction, PadKind, PadPoller, PollerMsg, STALE_EVENT_AGE};
+use crate::running::{self, Begin, Running};
+use crate::service::view::{self as mod_view, HistoryLine};
+use crate::service::{self as mod_link, Client};
 use crate::shot::{self, Shot};
 use crate::size::size;
+use crate::studio::Sizes;
 use crate::theme::{self, Text};
 use crate::versions as release_menu;
-use crate::widgets::{self, Status};
+use crate::widgets::{self, Status, Tip as _};
 use eframe::egui;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
@@ -33,19 +64,26 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-/// Opens the window. `steam` carries the reason when `--play` could not
-/// start kjk at once. `cli_couch` is an explicit `--couch` or `--desktop`
-/// flag from the command line.
-pub fn run(
-    args: Vec<String>,
-    steam: Option<SteamReason>,
-    cli_couch: Option<bool>,
-) -> eframe::Result {
-    let config_couch = config::open_noting()
-        .map(|(_, cfg, _)| cfg.couch_mode)
-        .unwrap_or_default();
+use paths::{folder_buttons, PathFor, TypedPath};
+
+/// Opens the window, or hands `start` to the launcher that runs and returns.
+/// `steam` carries the reason when `--play` could not start kjk at once.
+pub fn run(start: Start, steam: Option<SteamReason>) -> eframe::Result {
+    let opened = config::open_noting();
+    let mut running = None;
+    if let Ok((paths, ..)) = &opened {
+        // Steam counts the time of the launcher that it started itself, and
+        // gives it the controllers, so that one stays. kjk Studio passes the
+        // variables of Steam on, so its request always goes over.
+        let ask = steam.is_none() && (start.mods.is_some() || !couch::under_steam());
+        match running::begin(&paths.root, &start, ask) {
+            Begin::HandedOver => return Ok(()),
+            Begin::Open(this) => running = this,
+        }
+    }
+    let config_couch = (opened.as_ref()).map_or_else(|_| Default::default(), |o| o.1.couch_mode);
     let initial_couch = couch::resolve(
-        cli_couch,
+        start.couch,
         couch::env_override(),
         config_couch,
         couch::auto_couch(),
@@ -68,7 +106,13 @@ pub fn run(
     eframe::run_native(
         "kjk launcher",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, args, steam, cli_couch)))),
+        Box::new(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, opened, start, steam);
+            if let App::Ready(ready) = &mut app {
+                ready.listen(&cc.egui_ctx, running);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -78,30 +122,29 @@ enum InputMode {
     Pad(PadKind),
 }
 
+/// The tabs of the top bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Play,
-    Versions,
+    Mods,
+    Create,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Play, Tab::Versions, Tab::Settings];
+    const ALL: [Tab; 4] = [Tab::Play, Tab::Mods, Tab::Create, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Play => "Play",
-            Tab::Versions => "Versions",
+            Tab::Mods => "Mods",
+            Tab::Create => "Create",
             Tab::Settings => "Settings",
         }
     }
 
     fn index(self) -> usize {
-        match self {
-            Tab::Play => 0,
-            Tab::Versions => 1,
-            Tab::Settings => 2,
-        }
+        Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
     }
 
     fn prev(self) -> Tab {
@@ -112,9 +155,13 @@ impl Tab {
         Tab::ALL[(self.index() + 1).min(Tab::ALL.len() - 1)]
     }
 
-    /// The tab `KJK_LAUNCHER_TAB` names, or Play.
+    /// The tab `KJK_LAUNCHER_TAB` names, or Play. `versions` opens
+    /// Settings, where the Versions page now is.
     fn from_env() -> Tab {
         let named = shot::tab();
+        if named.as_deref() == Some("versions") {
+            return Tab::Settings;
+        }
         Tab::ALL
             .into_iter()
             .find(|tab| named.as_deref() == Some(&tab.name().to_ascii_lowercase()))
@@ -137,8 +184,39 @@ enum Outcome {
         to: PathBuf,
         result: Result<(), String>,
     },
-    /// The launcher's update failed (on success the new launcher runs and
-    /// this one has closed).
+    /// kjk's folder did not move to `to`, because kjk runs.
+    KjkRuns {
+        to: PathBuf,
+    },
+    /// A version was uninstalled, or why it was not.
+    Uninstalled {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// The install of kjk Studio for the version `tag` ended.
+    StudioInstalled {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// The kjk Studio of the version `tag` was removed, or why it was not.
+    StudioRemoved {
+        tag: String,
+        result: Result<(), String>,
+    },
+    /// How many older versions were deleted, and how many stay because one of
+    /// their programs is open.
+    DeletedOlder {
+        deleted: usize,
+        open: usize,
+    },
+    /// The new launcher runs, and this one has to go.
+    SelfUpdated {
+        launcher: std::process::Child,
+        /// Steam counts the time while this launcher runs, so it waits for
+        /// the new one.
+        wait: bool,
+    },
+    /// The launcher's update failed.
     SelfUpdateFailed {
         link: String,
     },
@@ -154,18 +232,63 @@ enum Outcome {
     },
 }
 
+/// What a job does with files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    /// It downloads files, so the player can cancel it.
+    Download,
+    /// It changes files that no other program uses.
+    Files,
+    /// It moves or deletes the files of the mod service's version or of
+    /// kjk's folder, so the service stays stopped until the job ends.
+    KjkFiles,
+}
+
 struct Job {
     title: String,
+    kind: JobKind,
     progress: Arc<Progress>,
-    cancellable: bool,
-    /// The progress counts files and folders, not bytes.
-    items: bool,
     done: mpsc::Receiver<Outcome>,
+}
+
+impl Job {
+    /// What the job does now and how far it is, and the part that is done.
+    fn stage(&self) -> (String, f32) {
+        let (stage, done, total) = self.progress.snapshot();
+        let items = self.progress.items.load(Ordering::Relaxed);
+        if total == 0 {
+            return (format!("{stage}."), 0.0);
+        }
+        let words = if items {
+            format!("{stage}. {done} of {total}.")
+        } else {
+            let percent = (done * 100 / total).min(100);
+            format!("{stage}. {} of {} ({percent}%).", size(done), size(total))
+        };
+        (words, done as f32 / total as f32)
+    }
+
+    /// The button that cancels the job, for as long as the player can.
+    fn cancel_button(&self, ui: &mut egui::Ui) {
+        let locked = self.progress.locked.load(Ordering::Relaxed);
+        if self.kind != JobKind::Download || locked {
+            return;
+        }
+        let button = widgets::compact_button(ui, "Cancel");
+        nav::register(ui, &button, nav::Role::CancelJob, false);
+        if button.clicked() {
+            self.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 enum Confirm {
     Restore(PathBuf),
     Uninstall(String),
+    /// Remove the kjk Studio of this version.
+    RemoveStudio(String),
+    /// Install the kjk Studio of the selected version, which a mod needs.
+    InstallStudio,
     /// Uninstall every version but the selected one.
     DeleteOlder,
     UseOlder(String),
@@ -174,6 +297,12 @@ enum Confirm {
     MoveKjk(PathBuf),
     /// Use this folder, which already has kjk's files, as kjk's folder.
     UseKjk(PathBuf),
+    /// Use the folder `to` for the library, although kjk found no files of
+    /// the mods in the folder `from`.
+    MoveMissingLibrary {
+        from: PathBuf,
+        to: PathBuf,
+    },
 }
 
 /// The game folders as the selected version reports them.
@@ -190,25 +319,21 @@ enum Notice {
     Warn(String),
     Info(String),
     Error(String),
-}
-
-/// What a folder is being chosen for.
-#[derive(Clone, Copy, PartialEq)]
-enum FolderFor {
-    Game(Game),
-    InstallDir,
-    KjkFolder,
-}
-
-impl FolderFor {
-    /// The title of the folder dialog and of the dialog for a typed path.
-    fn title(self) -> String {
-        match self {
-            FolderFor::Game(game) => format!("Choose the {} folder", game.name()),
-            FolderFor::InstallDir => "Choose the folder for kjk's versions".into(),
-            FolderFor::KjkFolder => "Choose the new place for the kjk folder".into(),
-        }
-    }
+    /// The player's own change `made`, the newest revision, with an Undo
+    /// button.
+    Undo {
+        words: String,
+        made: u64,
+    },
+    /// What turning Jedi Academy on or off did to the mods. It goes when
+    /// the list shows another state of Jedi Academy or another profile.
+    Academy {
+        words: String,
+        switch: mod_link::PartSwitch,
+    },
+    /// Why a trial or kjk Studio did not work, with a button that opens the
+    /// folder of the log.
+    Failed(Said),
 }
 
 /// The open dialog that adds a build of the player's own.
@@ -257,19 +382,6 @@ impl AddBuild {
     }
 }
 
-/// The open dialog for a typed folder path.
-struct TypedPath {
-    folder_for: FolderFor,
-    text: String,
-    /// Why the typed path cannot be used.
-    problem: Option<String>,
-}
-
-/// A system folder dialog that closes faster than this opened nothing: no
-/// dialog program is there, as in the Steam Deck's Gaming Mode. Nobody
-/// presses Cancel this fast.
-const NO_DIALOG: Duration = Duration::from_millis(300);
-
 /// A game folder kjk is checking on a background thread.
 struct FolderCheck {
     game: Game,
@@ -292,7 +404,11 @@ struct Ready {
     installed: Vec<Installed>,
     /// The builds the player added by hand.
     own: Vec<Installed>,
-    sizes: HashMap<PathBuf, u64>,
+    /// The sizes of the installed versions, by their folders. The key has the
+    /// folders and `refreshed`.
+    sizes: Later<(Vec<PathBuf>, u64), HashMap<PathBuf, Sizes>>,
+    /// How often the launcher looked at the installed versions.
+    refreshed: u64,
     releases: Vec<Release>,
     backups: Vec<Backup>,
     /// The check in progress: kjk's releases and the launcher's own.
@@ -352,6 +468,56 @@ struct Ready {
     /// The games whose lighting this session tried to refresh with a
     /// second manifest.
     lighting_refreshed: HashSet<&'static str>,
+    /// The link to the mod service of the version selected for Play.
+    service: Client,
+    /// The version whose report the service was last chosen by, and whether
+    /// that version can report its games. A version that cannot is too old
+    /// for the mod service.
+    service_for: Option<(String, bool)>,
+    /// The kjk command for AI tools, or why the launcher could not write it.
+    shim: Option<Result<PathBuf, String>>,
+    /// The kjk folder and the program the command was last pointed at.
+    shim_for: Option<(PathBuf, PathBuf)>,
+    /// The open page of Settings.
+    page: settings::Page,
+    /// The changes others made while the launcher was closed, oldest first,
+    /// until the player reviews them.
+    catch_up: Vec<HistoryLine>,
+    /// Whether this session looked for those changes yet.
+    catch_up_checked: bool,
+    /// The game that Play starts now, on another thread.
+    starting: Option<games::Starting>,
+    /// The end of the game that Play started while the launcher stays open.
+    playing: Option<mpsc::Receiver<()>>,
+    /// What the launcher knows of games that it does not wait for.
+    watch: games::Watch,
+    /// When the launcher last asked whether a game started elsewhere still
+    /// runs.
+    running_checked: Option<std::time::Instant>,
+    /// The Mods tab's list, filter, selection and dialogs.
+    mods: mods_list::ModsView,
+    /// The Create tab's mods, filter and menu.
+    create: create::CreateView,
+    /// Whether the launcher is closing, or hidden until kjk exits. The mod
+    /// service does not start again then.
+    leaving: bool,
+    /// The tab and the Settings page on screen, and a number that changes
+    /// each time the player opens another one.
+    place: (Tab, settings::Page),
+    visit: u64,
+    looked: settings::Looked,
+    studio: studio::StudioView,
+    /// The names of the mods whose folder the player wanted to open and which
+    /// is gone. Another thread looks for the folder and sends the name.
+    gone: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    /// The requests of later starts of the launcher.
+    running: Option<Running>,
+    /// Since when the window tries to get in front of the others.
+    to_front: Option<Instant>,
+    /// Whether the window had the focus on the last frame.
+    had_focus: bool,
+    /// What the file about this launcher in kjk's folder says.
+    noted: Later<(PathBuf, PathBuf, Option<PathBuf>), ()>,
     /// Explicit CLI override for Couch Mode (`--couch` / `--desktop`).
     cli_couch: Option<bool>,
     /// Whether fullscreen 10-foot Couch Mode is currently active.
@@ -375,6 +541,8 @@ struct Ready {
     /// Right-stick scroll delta (points, positive = scroll down) computed for
     /// this frame and applied inside the active ScrollArea.
     pending_scroll_delta: f32,
+    /// As `pending_scroll_delta`, for the list of an open sheet.
+    sheet_scroll_delta: f32,
     /// Double-buffered controller focus ring navigator.
     nav: nav::FocusNav,
     /// True while the version menu popup is open this frame / last frame.
@@ -394,20 +562,25 @@ enum App {
 }
 
 impl App {
-    fn new(
+    /// The launcher with the folders and the settings in `opened`, and the
+    /// words of a problem with its folder. It shows what `start` asks for.
+    fn open(
         ctx: &egui::Context,
-        args: Vec<String>,
+        opened: Result<(Paths, Config, Option<String>), String>,
+        start: Start,
         steam: Option<SteamReason>,
-        cli_couch: Option<bool>,
     ) -> App {
         theme::install(ctx);
         frame::start(ctx);
-        match config::open_noting() {
+        match opened {
             Ok((paths, config, moved)) => {
                 let paths_launcher_cache = paths.launcher_cache_file.clone();
                 install::clean_leftovers(&paths);
+                let page = settings::Page::from_env(&config);
+                let wake_ctx = ctx.clone();
+                let mods = mods_list::ModsView::new(config.mods_inspector.unwrap_or(true));
                 let couch_active = couch::resolve(
-                    cli_couch,
+                    start.couch,
                     couch::env_override(),
                     config.couch_mode,
                     couch::auto_couch(),
@@ -429,7 +602,7 @@ impl App {
                 let prefer_update = steam.as_ref().is_some_and(|r| r.update_offered);
                 let from_steam = steam.is_some();
                 let steam_sentence = steam.map(|r| r.sentence);
-                let pad_poller = if shot.pad_kind().is_some() {
+                let pad_poller = if shot.pad_kind().is_some() || cfg!(test) {
                     None
                 } else {
                     Some(PadPoller::start(ctx.clone()))
@@ -438,7 +611,8 @@ impl App {
                     releases: github::cached(&paths),
                     installed: Vec::new(),
                     own: Vec::new(),
-                    sizes: HashMap::new(),
+                    sizes: Later::default(),
+                    refreshed: 0,
                     backups: Vec::new(),
                     paths,
                     config,
@@ -453,7 +627,7 @@ impl App {
                     confirm: None,
                     notice: None,
                     tab: Tab::from_env(),
-                    args,
+                    args: start.pass,
                     from_steam,
                     mark: theme::Mark::new(),
                     games: Games::Stale,
@@ -473,7 +647,30 @@ impl App {
                     lighting_done: HashMap::new(),
                     lighting_open: HashSet::new(),
                     lighting_refreshed: HashSet::new(),
-                    cli_couch,
+                    service: Client::new(Arc::new(move || wake_ctx.request_repaint())),
+                    service_for: None,
+                    shim: None,
+                    shim_for: None,
+                    page,
+                    place: (Tab::from_env(), page),
+                    visit: 0,
+                    looked: settings::Looked::default(),
+                    studio: studio::StudioView::default(),
+                    gone: mpsc::channel(),
+                    leaving: false,
+                    catch_up: Vec::new(),
+                    catch_up_checked: false,
+                    starting: None,
+                    playing: None,
+                    watch: games::Watch::default(),
+                    running_checked: None,
+                    mods,
+                    create: create::CreateView::default(),
+                    running: None,
+                    to_front: None,
+                    had_focus: false,
+                    noted: Later::default(),
+                    cli_couch: start.couch,
                     couch: couch_active,
                     gamescope,
                     input_mode: initial_mode,
@@ -484,6 +681,7 @@ impl App {
                     pending_pad_actions: Vec::new(),
                     scroll_velocity: 0.0,
                     pending_scroll_delta: 0.0,
+                    sheet_scroll_delta: 0.0,
                     nav: nav::FocusNav::new(prefer_update),
                     version_menu_open: false,
                     was_version_menu_open: false,
@@ -491,16 +689,16 @@ impl App {
                     close_version_menu: false,
                     kjk_running: false,
                 };
-                ready.typed = shot::typed_open().map(|text| TypedPath {
-                    folder_for: FolderFor::KjkFolder,
-                    text,
-                    problem: None,
-                });
+                ready.typed =
+                    shot::typed_open().map(|text| TypedPath::new(PathFor::KjkFolder, text));
                 ready.refresh();
                 ready.notice = steam_sentence
                     .map(Notice::Warn)
                     .or(moved.map(Notice::Error));
                 ready.confirm = shot::move_to().map(Confirm::MoveKjk);
+                if let Some(mods) = start.mods {
+                    ready.ask_for_mods(mods);
+                }
                 if ready.config.check_on_start {
                     ready.check(ctx);
                 }
@@ -519,6 +717,14 @@ impl eframe::App for App {
         }
     }
 
+    /// This also runs while the window is minimized or covered, and no frame
+    /// is drawn. A later start of the launcher must not wait for a frame.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let App::Ready(ready) = self {
+            ready.keep_running(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         match self {
             App::Broken(error) => {
@@ -530,7 +736,28 @@ impl eframe::App for App {
             App::Ready(ready) => ready.update(ui),
         }
     }
+
+    /// The window closed. No helper may stay behind, and no frame is drawn
+    /// any more, so the launcher waits for them here.
+    fn on_exit(&mut self) {
+        if let App::Ready(ready) = self {
+            ready.leave();
+            ready.stop_download();
+            ready.service.shut_down();
+        }
+        // The tests of the window run beside each other in one program.
+        if !cfg!(test) {
+            crate::helper::end_all();
+        }
+    }
 }
+
+/// How long the launcher waits at its end for a download that it stops.
+const DOWNLOAD_ENDS: Duration = Duration::from_secs(2);
+
+/// How long a job that moves or deletes files waits for the helpers. It is
+/// longer than the end of the mod service can take.
+const HELPERS_END: Duration = mod_link::STOPS_IN.saturating_add(Duration::from_secs(2));
 
 /// "Checked for updates 3 minutes ago."
 fn checked_ago(minutes: u64) -> String {
@@ -545,7 +772,7 @@ impl Ready {
     /// Drops an error notice once an action goes ahead, so an old error
     /// does not stay on screen after the player tried again.
     fn clear_error(&mut self) {
-        if matches!(self.notice, Some(Notice::Error(_))) {
+        if matches!(self.notice, Some(Notice::Error(_) | Notice::Failed(_))) {
             self.notice = None;
         }
     }
@@ -572,6 +799,7 @@ impl Ready {
     /// Reads the install folder and backups again, and keeps `current`
     /// pointing at an installed version.
     fn refresh(&mut self) {
+        self.visit += 1;
         self.installed = install::installed(&self.paths);
         self.own = crate::own::installed(&self.paths);
         // A folder unzipped by hand has no date; GitHub's list knows it.
@@ -585,11 +813,8 @@ impl Ready {
                 version.prerelease = release.prerelease;
             }
         }
-        self.sizes = self
-            .installed
-            .iter()
-            .map(|i| (i.dir.clone(), install::dir_size(&i.dir)))
-            .collect();
+        self.studio.refresh(&self.installed);
+        self.refreshed += 1;
         self.backups = backup::list(&self.paths);
         let known = self
             .config
@@ -646,6 +871,70 @@ impl Ready {
         }
     }
 
+    /// Runs `work` on another thread, and shows `title` with its progress
+    /// until it ends. No job starts while another one runs.
+    fn start_job(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        kind: JobKind,
+        work: impl FnOnce(&Arc<Progress>) -> Outcome + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        self.clear_error();
+        let progress = Arc::new(Progress::default());
+        let (tx, done) = mpsc::channel();
+        let worker = progress.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&worker));
+            ctx.request_repaint();
+        });
+        self.job = Some(Job {
+            title,
+            kind,
+            progress,
+            done,
+        });
+    }
+
+    /// Stops the download that runs, so that it deletes its files. The
+    /// launcher ends then.
+    fn stop_download(&mut self) {
+        let Some(job) = self.job.take_if(|job| job.kind == JobKind::Download) else {
+            return;
+        };
+        job.progress.cancel.store(true, Ordering::Relaxed);
+        let _ = job.done.recv_timeout(DOWNLOAD_ENDS);
+    }
+
+    /// As `start_job`, for a job that moves or deletes files of kjk. A
+    /// program that runs keeps its files, so the job first waits for the
+    /// helpers that end now: every one with `stop`, or only those that the
+    /// launcher stopped before.
+    fn start_kjk_files_job(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        stop: bool,
+        work: impl FnOnce(&Arc<Progress>) -> Outcome + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        let (kind, helpers) = if stop {
+            (JobKind::KjkFiles, self.stop_service())
+        } else {
+            (JobKind::Files, self.service.ending().to_vec())
+        };
+        self.start_job(ctx, title, kind, move |progress| {
+            crate::helper::wait_for_all(&helpers, HELPERS_END);
+            work(progress)
+        });
+    }
+
     fn start_install(&mut self, ctx: &egui::Context, release: Release, make_current: bool) {
         if self.job.is_some() {
             return;
@@ -660,48 +949,42 @@ impl Ready {
             self.notice = Some(Notice::Info(text));
             return;
         }
-        self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let paths = self.paths.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
         let title = format!("Installing {name}");
-        std::thread::spawn(move || {
-            let result = install::install(&paths, &release, &worker);
-            let _ = tx.send(Outcome::Installed {
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            Outcome::Installed {
                 make_current,
-                result,
-            });
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title,
-            progress,
-            cancellable: true,
-            items: false,
-            done: rx,
+                result: install::install(&paths, &release, progress),
+            }
         });
     }
 
     fn start_move(&mut self, ctx: &egui::Context, to: PathBuf) {
-        self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let versions = self.installed.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let moved = install::move_installs(&versions, &to, &worker);
-            let _ = tx.send(Outcome::Moved { to, moved });
-            ctx.request_repaint();
+        let title = "Moving installed versions".to_string();
+        self.start_kjk_files_job(ctx, title, true, move |progress| {
+            let moved = install::move_installs(&versions, &to, progress);
+            Outcome::Moved { to, moved }
         });
-        self.job = Some(Job {
-            title: "Moving installed versions".into(),
-            progress,
-            cancellable: false,
-            items: false,
-            done: rx,
+    }
+
+    fn uninstall(&mut self, ctx: &egui::Context, tag: String) {
+        // The service of the selected version runs from its folder.
+        let selected = self.config.current.as_deref() == Some(tag.as_str());
+        let paths = self.paths.clone();
+        let title = format!("Uninstalling {}", release_menu::title(&tag));
+        self.start_kjk_files_job(ctx, title, selected, move |_| {
+            let result = install::uninstall(&paths, &tag);
+            Outcome::Uninstalled { tag, result }
+        });
+    }
+
+    fn delete_older(&mut self, ctx: &egui::Context) {
+        let (paths, config) = (self.paths.clone(), self.config.clone());
+        let title = "Deleting older versions".to_string();
+        self.start_kjk_files_job(ctx, title, false, move |_| {
+            let (deleted, open) = install::delete_older(&paths, &config);
+            Outcome::DeletedOlder { deleted, open }
         });
     }
 
@@ -769,18 +1052,9 @@ impl Ready {
         }
     }
 
-    /// Stops and drops the hardware `gilrs` poller cleanly before spawning kjk.
-    pub(super) fn stop_pad_poller(&mut self) {
-        if let Some(mut poller) = self.pad_poller.take() {
-            poller.stop();
-        }
-        self.scroll_velocity = 0.0;
-        self.pending_pad_actions.clear();
-    }
-
     /// Restarts the hardware `gilrs` poller (e.g. if spawning kjk failed).
     pub(super) fn start_pad_poller(&mut self, ctx: &egui::Context) {
-        if self.pad_poller.is_none() && self.shot.pad_kind().is_none() {
+        if self.pad_poller.is_none() && self.shot.pad_kind().is_none() && !cfg!(test) {
             self.pad_poller = Some(PadPoller::start(ctx.clone()));
         }
     }
@@ -824,7 +1098,7 @@ impl Ready {
             self.nav.reset_column();
         }
 
-        let mut incoming: Vec<(PadKind, PadAction)> = Vec::new();
+        let mut incoming: Vec<PadAction> = Vec::new();
         let mut saw_pad_activity: Option<PadKind> = None;
 
         // 1. Hardware poller events (subject to soft focus gate & stale drop).
@@ -838,7 +1112,7 @@ impl Ready {
                     PollerMsg::Action { at, kind, action } => {
                         if !gate_blocked && now.saturating_duration_since(at) <= STALE_EVENT_AGE {
                             saw_pad_activity = Some(kind);
-                            incoming.push((kind, action));
+                            incoming.push(action);
                         }
                     }
                     PollerMsg::Scroll { at, kind, velocity } => {
@@ -867,22 +1141,35 @@ impl Ready {
             }
             for action in actions {
                 saw_pad_activity = Some(script_kind);
-                incoming.push((script_kind, action));
+                incoming.push(action);
             }
         }
 
         if let Some(kind) = saw_pad_activity {
-            if matches!(self.input_mode, InputMode::Pointer) {
-                // Clear stale hover highlights and tooltips from the resting pointer.
-                raw.events.push(egui::Event::PointerGone);
-            }
-            self.input_mode = InputMode::Pad(kind);
-            self.focus_start = false;
+            self.take_pad_actions(kind, incoming, raw);
         }
+    }
 
-        let modal_open = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
+    /// Switches to the controller `kind`. Its A and B buttons become keys in
+    /// `raw` where egui has to see them. Every other action waits for
+    /// `handle_pad_actions`.
+    fn take_pad_actions(
+        &mut self,
+        kind: PadKind,
+        actions: Vec<PadAction>,
+        raw: &mut egui::RawInput,
+    ) {
+        if matches!(self.input_mode, InputMode::Pointer) {
+            // Clear stale hover highlights and tooltips from the resting pointer.
+            raw.events.push(egui::Event::PointerGone);
+        }
+        self.input_mode = InputMode::Pad(kind);
+        self.focus_start = false;
 
-        for (_kind, action) in incoming {
+        // B closes what Escape closes: a dialog, or a menu of the Mods tab.
+        let modal_open = self.keys_taken();
+
+        for action in actions {
             match action {
                 PadAction::Confirm => {
                     inject_key(raw, egui::Key::Enter);
@@ -897,62 +1184,6 @@ impl Ready {
                     self.pending_pad_actions.push(other);
                 }
             }
-        }
-    }
-
-    /// Asks for a folder in the system's folder dialog. In Couch Mode or when
-    /// `KJK_LAUNCHER_TYPE_PATHS=1` is set (or when the OS dialog closes too
-    /// fast to have opened), opens the launcher's typed-path dialog instead.
-    fn ask_folder(&mut self, folder_for: FolderFor) -> Option<PathBuf> {
-        if !self.couch && !folders::type_paths() {
-            let start = match folder_for {
-                FolderFor::InstallDir => Some(self.paths.versions.clone()),
-                FolderFor::KjkFolder => self
-                    .paths
-                    .kjk_data
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                    .map(std::path::Path::to_path_buf),
-                FolderFor::Game(_) => None,
-            };
-            let mut dialog = rfd::FileDialog::new().set_title(folder_for.title());
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            let opened = std::time::Instant::now();
-            let picked = dialog.pick_folder();
-            self.drain_stale_pad();
-            if picked.is_some() || opened.elapsed() >= NO_DIALOG {
-                return picked;
-            }
-        }
-        self.type_folder(folder_for);
-        None
-    }
-
-    /// Opens the launcher's dialog for a typed folder path.
-    fn type_folder(&mut self, folder_for: FolderFor) {
-        self.typed = Some(TypedPath {
-            folder_for,
-            text: String::new(),
-            problem: None,
-        });
-    }
-
-    /// Goes on with a folder the player picked or typed, with the same
-    /// checks for both.
-    fn folder_chosen(&mut self, ctx: &egui::Context, folder_for: FolderFor, folder: PathBuf) {
-        match folder_for {
-            FolderFor::Game(game) => self.game_folder_chosen(ctx, game, folder),
-            FolderFor::InstallDir => self.install_dir_chosen(folder),
-            FolderFor::KjkFolder => self.kjk_folder_chosen(folder),
-        }
-    }
-
-    /// Asks for a new place for kjk's folder, and asks to move it there.
-    fn pick_kjk_folder(&mut self) {
-        if let Some(to) = self.ask_folder(FolderFor::KjkFolder) {
-            self.kjk_folder_chosen(to);
         }
     }
 
@@ -980,35 +1211,25 @@ impl Ready {
         }
     }
 
-    /// Moves kjk's folder to `to` on a background thread. While kjk runs it
-    /// does not start, and says why.
-    fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) -> Result<(), String> {
-        if launch::kjk_running(&self.paths.versions) {
-            return Err("kjk is still running. Close it, then press Move again.".into());
-        }
+    /// Moves kjk's folder to `to` on another thread. While kjk runs it stays,
+    /// and the question comes back and says why. The mod service keeps files
+    /// of the folder open, so it stops first.
+    fn start_kjk_move(&mut self, ctx: &egui::Context, to: PathBuf) {
         let (Some(from), Some(default)) =
             (self.paths.kjk_data.clone(), config::default_kjk_folder())
         else {
-            return Ok(());
+            return;
         };
-        self.clear_error();
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = folders::move_kjk_folder(&from, &to, &default, &worker);
-            let _ = tx.send(Outcome::KjkMoved { from, to, result });
-            ctx.request_repaint();
+        let versions = self.paths.versions.clone();
+        let title = "Moving the kjk folder".to_string();
+        self.start_kjk_files_job(ctx, title, true, move |progress| {
+            if launch::Programs::now().any_in(&versions) {
+                return Outcome::KjkRuns { to };
+            }
+            progress.items.store(true, Ordering::Relaxed);
+            let result = folders::move_kjk_folder(&from, &to, &default, progress);
+            Outcome::KjkMoved { from, to, result }
         });
-        self.job = Some(Job {
-            title: "Moving the kjk folder".into(),
-            progress,
-            cancellable: false,
-            items: true,
-            done: rx,
-        });
-        Ok(())
     }
 
     /// Makes `to`, which already has kjk's files, kjk's folder. The
@@ -1049,15 +1270,13 @@ impl Ready {
                 if save {
                     self.save();
                 }
+                self.stay_found();
                 self.games = Games::Stale;
+                // The service starts again with the new folder.
+                self.service.want(None);
+                self.mods.folders.forget_move();
             }
             Err(e) => self.notice = Some(Notice::Error(e)),
-        }
-    }
-
-    fn pick_install_dir(&mut self) {
-        if let Some(dir) = self.ask_folder(FolderFor::InstallDir) {
-            self.install_dir_chosen(dir);
         }
     }
 
@@ -1082,9 +1301,11 @@ impl Ready {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, ctx: &egui::Context) {
         self.poll_folder_check();
+        self.folder_gone();
         self.poll_lighting();
+        self.keep_games(ctx);
         if let Some(rx) = &self.checking {
             if let Ok((releases, launcher)) = rx.try_recv() {
                 self.checking = None;
@@ -1116,6 +1337,9 @@ impl Ready {
             outcome @ (Outcome::Lighting { .. } | Outcome::LightingRemoved { .. }) => {
                 self.lighting_finished(outcome);
             }
+            outcome @ (Outcome::StudioInstalled { .. } | Outcome::StudioRemoved { .. }) => {
+                self.studio_finished(outcome);
+            }
             Outcome::KjkMoved { from, to, result } => {
                 // An install folder inside kjk's folder moved with it.
                 if result.is_ok() {
@@ -1133,6 +1357,41 @@ impl Ready {
                     Err(e) => Notice::Error(format!("The kjk folder could not be moved. {e}")),
                 });
                 self.reload_paths(false);
+            }
+            Outcome::KjkRuns { to } => {
+                self.confirm = Some(Confirm::MoveKjk(to));
+                self.confirm_problem = Some(
+                    "kjk or one of its editors is still running. Close it, then press Move again."
+                        .into(),
+                );
+            }
+            Outcome::Uninstalled { tag, result } => {
+                let name = release_menu::title(&tag);
+                self.notice = Some(match result {
+                    Ok(()) => Notice::Info(format!("Uninstalled {name}.")),
+                    Err(e) => Notice::Error(e),
+                });
+            }
+            Outcome::DeletedOlder { deleted, open } => {
+                let mut words = match deleted {
+                    0 => "No version was deleted.".to_string(),
+                    1 => "Deleted 1 older version.".to_string(),
+                    n => format!("Deleted {n} older versions."),
+                };
+                if open > 0 {
+                    words.push_str(
+                        " Some versions stay, because their programs are open. Close kjk, the save editor and kjk Studio, then try again.",
+                    );
+                }
+                self.notice = Some(Notice::Info(words));
+            }
+            Outcome::SelfUpdated { launcher, wait } => {
+                if wait {
+                    self.hide_until_the_end(ctx, launcher);
+                } else {
+                    self.leave();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             Outcome::SelfUpdateFailed { link } => {
                 self.self_update_failed = Some((
@@ -1154,7 +1413,11 @@ impl Ready {
                 self.notice = Some(Notice::Info(text));
             }
             Outcome::Installed { result: Err(e), .. } => {
-                self.notice = Some(Notice::Error(format!("Installing failed. {e}")));
+                self.notice = Some(if e == install::CANCELLED {
+                    Notice::Info("The download was cancelled. Nothing was installed.".into())
+                } else {
+                    Notice::Error(format!("kjk was not installed. {e}"))
+                });
             }
             Outcome::Moved { to, moved } => {
                 let versions = if moved.moved == 1 {
@@ -1184,14 +1447,21 @@ impl Ready {
             || self.asking.is_some()
             || self.folder_check.is_some()
             || self.lighting_asking.is_some()
+            || self.service.settling()
     }
 
     fn update(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         nav::begin_frame(ctx);
         nav::set_show_unfocused_focus(ctx, !self.seen_focus || self.shot.active());
-        self.poll();
+        self.poll(ctx);
         self.update_couch_zoom(ctx);
+        self.keep_service(ctx);
+        self.keep_studio(ctx);
+        if self.place != (self.tab, self.page) {
+            self.place = (self.tab, self.page);
+            self.visit += 1;
+        }
         if let Some(mark) = &mut self.mark {
             mark.refresh(ctx);
         }
@@ -1204,8 +1474,9 @@ impl Ready {
                 )
             })
         });
+        self.mods.popup_open = egui::Popup::is_any_open(ctx) && !self.was_version_menu_open;
         // An open dialog takes the focus instead.
-        let dialog = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
+        let dialog = self.dialog_over();
         if pressed || dialog {
             self.focus_start = false;
         }
@@ -1213,8 +1484,10 @@ impl Ready {
         // Dispatch queued high-level gamepad actions before drawing panels.
         self.handle_pad_actions(ctx, dialog);
 
-        // Compute smooth right-stick vertical scroll delta for this frame.
-        self.pending_scroll_delta = if !dialog && self.scroll_velocity.abs() > 1.0 {
+        // Compute smooth right-stick vertical scroll delta for this frame. The
+        // stick scrolls an open sheet, and never the page behind it.
+        let scrolls = !dialog || self.patch_scrolls();
+        let delta = if scrolls && self.scroll_velocity.abs() > 1.0 {
             let dt = if self.shot.pad_kind().is_some() {
                 crate::pad::emulate::FRAME_MS as f32 / 1000.0
             } else {
@@ -1225,6 +1498,10 @@ impl Ready {
         } else {
             0.0
         };
+        (self.pending_scroll_delta, self.sheet_scroll_delta) = match dialog {
+            true => (0.0, delta),
+            false => (delta, 0.0),
+        };
 
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1232,12 +1509,22 @@ impl Ready {
             // The footer counts the minutes since the last check.
             ctx.request_repaint_after(Duration::from_secs(30));
         }
+        // A service that has not said hello is given up at a set time.
+        if let Some(wait) = self.service.next_check() {
+            ctx.request_repaint_after(wait);
+        }
 
+        // The bars and the list of Mods reach the window's edges, and so does
+        // the scroll bar of Create.
+        let margin = match self.tab {
+            Tab::Mods | Tab::Create => 0,
+            Tab::Play | Tab::Settings => theme::SPACE_8 as i8,
+        };
         self.version_menu_open = false;
 
         let page = egui::Frame::new()
             .fill(theme::GROUND)
-            .inner_margin(egui::Margin::same(theme::SPACE_8 as i8));
+            .inner_margin(egui::Margin::same(margin));
         let bar = egui::Frame::new()
             .fill(theme::GROUND)
             .inner_margin(egui::Margin::symmetric(
@@ -1275,14 +1562,16 @@ impl Ready {
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     self.status_line(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.couch && widgets::compact_button(ui, "Exit").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                    widgets::at_end(ui, egui::Align::Center, |ui| {
+                        self.launcher_line(ui, ctx);
                         if self.couch {
                             ui.add_space(theme::SPACE_3);
+                            let exit = widgets::compact_button(ui, "Exit");
+                            nav::register(ui, &exit, nav::Role::Exit, false);
+                            if exit.clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
                         }
-                        self.launcher_line(ui, ctx);
                     });
                 });
             });
@@ -1299,34 +1588,20 @@ impl Ready {
                 .show(ui, |ui| self.notice_line(ui));
         }
 
-        egui::CentralPanel::default().frame(page).show(ui, |ui| {
-            // The Play page scrolls by itself: its release notes can scroll
-            // inside their panel.
-            if self.tab == Tab::Play {
-                self.play_tab(ui, ctx);
-                return;
-            }
-            let mut page = egui::ScrollArea::vertical()
-                .id_salt(match self.tab {
-                    Tab::Versions => "versions_scroll",
-                    Tab::Settings => "settings_scroll",
-                    Tab::Play => "play_scroll",
-                })
-                .auto_shrink([false, false]);
-            if let Some(offset) = shot::scroll() {
-                page = page.vertical_scroll_offset(offset);
-            }
-            let scroll_delta = self.pending_scroll_delta;
-            page.show(ui, |ui| {
-                nav::apply_scroll(ui, scroll_delta);
-                match self.tab {
-                    Tab::Versions => self.versions_tab(ui, ctx),
-                    _ => self.settings_tab(ui, ctx),
-                }
+        egui::CentralPanel::default()
+            .frame(page)
+            .show(ui, |ui| match self.tab {
+                // The Play page scrolls by itself: its release notes can scroll
+                // inside their panel. Settings scrolls only its open page.
+                Tab::Play => self.play_tab(ui, ctx),
+                Tab::Settings => self.settings_tab(ui, ctx),
+                Tab::Mods => self.mods_tab(ui, ctx),
+                Tab::Create => self.create_tab(ui, ctx),
             });
-        });
 
+        self.drop_files(ctx);
         self.confirm_window(ctx);
+        self.mods_dialogs(ctx);
         self.typed_window(ctx);
         self.add_build_window(ctx);
         frame::edges(ctx, self.couch);
@@ -1337,7 +1612,7 @@ impl Ready {
             couch::open_steam_keyboard();
         }
 
-        let busy = self.busy();
+        let busy = self.busy() || self.mods.wait_flash;
         self.shot.frame(ctx, busy);
     }
 
@@ -1362,7 +1637,8 @@ impl Ready {
     /// Dispatches high-level controller actions queued during `raw_input_hook`.
     fn handle_pad_actions(&mut self, ctx: &egui::Context, dialog: bool) {
         let actions = std::mem::take(&mut self.pending_pad_actions);
-        let overlay = dialog || self.was_version_menu_open;
+        self.mods.menu_of = None;
+        let overlay = self.keys_taken() || self.was_version_menu_open;
         for action in actions {
             match action {
                 PadAction::PrevTab if !overlay => {
@@ -1384,22 +1660,27 @@ impl Ready {
                         ctx.request_repaint();
                     }
                 }
-                PadAction::VersionMenu
-                    if !dialog && self.tab == Tab::Play && self.current().is_some() =>
-                {
-                    self.toggle_version_menu = true;
-                }
-                PadAction::Keyboard => {
-                    let focused = ctx.memory(|m| m.focused());
-                    if focused.is_some_and(|id| self.nav.is_text_edit(id)) {
+                PadAction::ActionY => match self.tab {
+                    Tab::Play if !dialog && self.current().is_some() => {
+                        self.toggle_version_menu = true;
+                    }
+                    Tab::Mods => self.switch_selected(ctx),
+                    _ => {}
+                },
+                PadAction::Keyboard => match self.nav.focused(ctx) {
+                    Some(entry) if entry.is_text_edit => {
                         couch::open_steam_keyboard();
                     }
-                }
+                    Some(entry) if entry.has_menu && !overlay => {
+                        self.mods.menu_of = Some(entry.id);
+                    }
+                    _ => {}
+                },
                 PadAction::Back if !overlay => {
                     if self.tab == Tab::Play && self.show_details {
                         self.show_details = false;
                         self.nav.want_landing = true;
-                    } else if self.tab != Tab::Play {
+                    } else if self.tab != Tab::Play && !self.close_topmost(ctx) {
                         self.open_tab(Tab::Play);
                     }
                     // On Play with nothing open, B is intentionally a no-op so
@@ -1413,26 +1694,31 @@ impl Ready {
     /// Contextual bottom controller hint bar.
     fn controller_hint_bar(&self, ui: &mut egui::Ui) {
         let kind = self.active_pad_kind();
-        let dialog = self.confirm.is_some() || self.typed.is_some() || self.adding.is_some();
-        let text_dialog = self.typed.is_some() || self.adding.is_some();
         let size = egui::vec2(ui.available_width(), theme::HINT_ROW);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, layout, |ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_4;
-            if text_dialog {
+            if self.dialog_over() {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
                 glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
-                glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
-                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
-            } else if dialog {
-                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Confirm");
-                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Cancel");
-                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                if self.nav.has_text_edit() {
+                    glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
+                    glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Move");
+                } else {
+                    glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
+                }
+                if self.patch_scrolls() {
+                    glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+                }
             } else if self.version_menu_open || self.was_version_menu_open {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
                 glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
                 glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
+            } else if self.keys_taken() {
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Close");
+                glyphs::hint(ui, kind, glyphs::Glyph::Dpad, "Choose");
             } else if self.tab == Tab::Play {
                 glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
                 if self.current().is_some() {
@@ -1444,8 +1730,25 @@ impl Ready {
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
             } else {
-                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, "Select");
-                glyphs::hint(ui, kind, glyphs::Glyph::Back, "Play");
+                let focused = self.nav.focused(ui.ctx());
+                let my_mod = focused.is_some_and(|entry| self.is_my_mod(entry.id));
+                let press = if my_mod { "Menu" } else { "Select" };
+                glyphs::hint(ui, kind, glyphs::Glyph::Confirm, press);
+                if let Some((names, on)) = self.pad_switch(ui.ctx()) {
+                    let words = mods_list::switch_words(names.len(), on);
+                    glyphs::hint(ui, kind, glyphs::Glyph::ActionY, &words);
+                }
+                match focused {
+                    Some(entry) if entry.is_text_edit => {
+                        glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Keyboard");
+                    }
+                    Some(entry) if entry.has_menu && !my_mod => {
+                        glyphs::hint(ui, kind, glyphs::Glyph::ActionX, "Menu");
+                    }
+                    _ => {}
+                }
+                let back = (self.topmost(ui.ctx())).map_or("Play", |top| top.hint());
+                glyphs::hint(ui, kind, glyphs::Glyph::Back, back);
                 glyphs::tab_hint(ui, kind, "Tabs");
                 glyphs::hint(ui, kind, glyphs::Glyph::RightStick, "Scroll");
             }
@@ -1502,6 +1805,7 @@ impl Ready {
             let response = ui
                 .interact(rect, ui.scope_id().with(tab.name()), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            widgets::name(&response, tab.name());
             widgets::focus_outline_unregistered(ui, &response);
             if open {
                 underline = Some(rect.x_range());
@@ -1544,13 +1848,13 @@ impl Ready {
     fn launcher_line(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let version = env!("CARGO_PKG_VERSION");
         if let Some((sentence, link)) = &self.self_update_failed {
+            widgets::status(ui, Status::Error, sentence);
             if !self.gamescope
                 && !link.is_empty()
                 && widgets::text_button(ui, "Release page").clicked()
             {
                 ctx.open_url(egui::OpenUrl::new_tab(link));
             }
-            widgets::status(ui, Status::Error, sentence);
             return;
         }
         let offer = crate::selfupdate::offer(
@@ -1559,68 +1863,58 @@ impl Ready {
         )
         .cloned();
         let Some(offer) = offer else {
+            // Only a check that worked can say that no newer launcher exists.
+            let checked = self.checked_at.is_some() && self.problem.is_none();
+            let end = if checked { " is up to date." } else { "" };
             ui.label(widgets::text(
-                format!("Launcher {version} is up to date."),
+                format!("Launcher {version}{end}"),
                 Text::Label,
                 theme::INK_MUTED,
             ));
             return;
         };
-        let update = ui.add_enabled_ui(self.job.is_none(), |ui| {
-            widgets::compact_button(ui, "Update launcher")
-        });
-        if update.inner.clicked() {
-            self.start_self_update(ctx, offer.clone());
-        }
         let tag = offer.tag_name.trim_start_matches('v');
         ui.label(widgets::text(
             format!("Launcher {tag} is available."),
             Text::Label,
             theme::INK,
         ));
+        let update = ui.add_enabled_ui(self.job.is_none(), |ui| {
+            widgets::compact_button(ui, "Update launcher")
+        });
+        if update.inner.clicked() {
+            self.start_self_update(ctx, offer.clone());
+        }
     }
 
     /// Downloads the new launcher, swaps it in and starts it with the same
     /// arguments, then closes this window (or waits under Steam). A failure
     /// leaves this launcher running.
     fn start_self_update(&mut self, ctx: &egui::Context, release: Release) {
-        let progress = Arc::new(Progress::default());
-        let (tx, rx) = mpsc::channel();
         let downloads = self.paths.downloads.clone();
-        let worker = progress.clone();
-        let ctx = ctx.clone();
         let forward_args: Vec<String> = std::env::args().skip(1).collect();
-        let stay_alive = self.from_steam || couch::under_steam();
+        let wait = self.stays_for_steam();
         let title = format!(
             "Updating the launcher to {}",
             release_menu::number(&release.tag_name)
         );
-        std::thread::spawn(move || {
-            match crate::selfupdate::update(&release, &downloads, &worker, &forward_args) {
-                Ok(mut child) => {
-                    if stay_alive {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
-                        std::process::exit(code);
-                    } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+        // The new launcher starts while this one still runs, and must open.
+        let close = self.running.as_ref().map(Running::closer);
+        let close = move |closed| close.iter().for_each(|close| close(closed));
+        self.start_job(ctx, title, JobKind::Download, move |progress| {
+            let start = |home: &std::path::Path| {
+                close(true);
+                crate::selfupdate::restart(home, &forward_args)
+            };
+            match crate::selfupdate::update(&release, &downloads, progress, start) {
+                Ok(launcher) => Outcome::SelfUpdated { launcher, wait },
                 Err(e) => {
+                    close(false);
                     eprintln!("launcher update: {e}");
-                    let link = release.html_url.clone();
-                    let _ = tx.send(Outcome::SelfUpdateFailed { link });
+                    let link = release.html_url;
+                    Outcome::SelfUpdateFailed { link }
                 }
             }
-            ctx.request_repaint();
-        });
-        self.job = Some(Job {
-            title,
-            progress,
-            cancellable: true,
-            items: false,
-            done: rx,
         });
     }
 
@@ -1640,15 +1934,33 @@ impl Ready {
 
     /// The notice on its own line above the footer, with Dismiss.
     fn notice_line(&mut self, ui: &mut egui::Ui) {
-        let (status, words) = match &self.notice {
-            Some(Notice::Info(text)) => (Status::Ok, text.clone()),
-            Some(Notice::Warn(text)) => (Status::Warn, text.clone()),
-            Some(Notice::Error(text)) => (Status::Error, text.clone()),
+        let (status, words, action) = match &self.notice {
+            Some(Notice::Info(text)) => (Status::Ok, text.clone(), None),
+            Some(Notice::Warn(text)) => (Status::Warn, text.clone(), None),
+            Some(Notice::Error(text)) => (Status::Error, text.clone(), None),
+            Some(Notice::Undo { words, .. }) => (Status::Ok, words.clone(), Some("Undo")),
+            Some(Notice::Academy { words, .. }) => (Status::Ok, words.clone(), None),
+            Some(Notice::Failed(said)) => {
+                // A file manager cannot open in Steam Deck Game Mode.
+                let show = said.show.as_ref().filter(|_| !self.gamescope);
+                let button = show.map(|show| show.button);
+                (Status::Error, said.words.clone(), button)
+            }
             None => return,
         };
         ui.add_space(theme::SPACE_3);
-        if widgets::notice(ui, status, &words) {
+        let click = widgets::notice(ui, status, &words, action);
+        if click.dismissed {
             self.notice = None;
+        }
+        if let Some(Notice::Failed(Said { show, .. })) = &self.notice {
+            if let Some(show) = show.as_ref().filter(|_| click.action) {
+                launch::open_folder(&show.folder);
+            }
+        }
+        if let Some(Notice::Undo { made, .. }) = self.notice.as_ref().filter(|_| click.action) {
+            // The undo goes once the launcher has the history with the change.
+            self.mods.undo_made = Some(*made);
         }
         ui.add_space(theme::SPACE_3);
     }
@@ -1657,41 +1969,16 @@ impl Ready {
     /// line and, for a download, a Cancel button.
     fn progress(&mut self, ui: &mut egui::Ui) {
         let Some(job) = &self.job else { return };
-        let (stage, done, total) = job.progress.snapshot();
-        let items = job.items || job.progress.items.load(Ordering::Relaxed);
-        let cancellable = job.cancellable && !job.progress.locked.load(Ordering::Relaxed);
-        let fraction = if total > 0 {
-            done as f32 / total as f32
-        } else {
-            0.0
-        };
-        let mut cancel = false;
+        let (stage, fraction) = job.stage();
         widgets::row(
             ui,
             |ui| {
                 ui.label(widgets::text(&job.title, Text::Heading, theme::INK));
-                let amount = if total == 0 {
-                    format!("{stage}.")
-                } else if items {
-                    format!("{stage}. {done} of {total}.")
-                } else {
-                    let percent = (done * 100 / total).min(100);
-                    format!("{stage}. {} of {} ({percent}%).", size(done), size(total))
-                };
-                widgets::muted(ui, amount);
+                widgets::muted(ui, stage);
             },
-            |ui| {
-                if cancellable {
-                    let resp = widgets::compact_button(ui, "Cancel");
-                    nav::register(ui, &resp, nav::Role::CancelJob, false);
-                    cancel = resp.clicked();
-                }
-            },
+            |ui| job.cancel_button(ui),
         );
         widgets::progress(ui, fraction);
-        if cancel {
-            job.progress.cancel.store(true, Ordering::Relaxed);
-        }
         ui.add_space(theme::SPACE_6);
     }
 
@@ -1699,8 +1986,8 @@ impl Ready {
     fn install_folder(&mut self, ui: &mut egui::Ui) {
         let folder = self.paths.versions.display().to_string();
         let idle = self.job.is_none();
-        let couch = self.couch;
-        let (mut pick, mut typed) = (false, false);
+        let typed = self.types_paths();
+        let mut asked = None;
         widgets::row(
             ui,
             |ui| {
@@ -1708,15 +1995,21 @@ impl Ready {
                 widgets::wrapped_mono(ui, &folder, theme::INK_MUTED);
             },
             |ui| {
-                (pick, typed) = folder_buttons(ui, "Change", idle, couch);
+                asked = folder_buttons(ui, "Change", idle, typed).inner;
             },
         );
-        if pick {
-            self.pick_install_dir();
+        if let Some(ask) = asked {
+            self.ask_folder(ui.ctx(), PathFor::InstallDir, ask);
         }
-        if typed {
-            self.type_folder(FolderFor::InstallDir);
-        }
+    }
+}
+
+/// A page that scrolls, down as far as `KJK_LAUNCHER_SCROLL` asks.
+fn scroll_area() -> egui::ScrollArea {
+    let page = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    match shot::scroll() {
+        Some(offset) => page.vertical_scroll_offset(offset),
+        None => page,
     }
 }
 
@@ -1731,19 +2024,4 @@ fn inject_key(raw: &mut egui::RawInput, key: egui::Key) {
             modifiers: egui::Modifiers::NONE,
         });
     }
-}
-
-/// A button that opens the system's folder dialog and, on Linux outside Couch
-/// Mode, a "Type a path" text button beside it. In Couch Mode the main button
-/// already opens the typed-path dialog directly. Call it in a right-to-left
-/// layout.
-fn folder_buttons(ui: &mut egui::Ui, label: &str, enabled: bool, couch: bool) -> (bool, bool) {
-    ui.add_enabled_ui(enabled, |ui| {
-        let pick = widgets::compact_button(ui, label).clicked();
-        let typed = !couch
-            && cfg!(target_os = "linux")
-            && widgets::text_button(ui, "Type a path").clicked();
-        (pick, typed)
-    })
-    .inner
 }

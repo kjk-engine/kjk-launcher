@@ -5,6 +5,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
 };
+use std::num::NonZeroUsize;
 
 pub const GROUND: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
 pub const SURFACE: Color32 = Color32::from_rgb(0x1a, 0x1b, 0x1a);
@@ -21,6 +22,41 @@ pub const WARN: Color32 = Color32::from_rgb(0xf2, 0xad, 0x4d);
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x73, 0x6b);
 /// The shade over the page while a dialog is open.
 pub const SCRIM: Color32 = Color32::from_black_alpha(140);
+/// AI blue. It marks an AI's presence, an AI's waiting plans and the names
+/// of AIs, and nothing else. Nothing decorative uses it.
+pub const AI: Color32 = Color32::from_rgb(0x8f, 0xb8, 0xff);
+/// `AI` at 12% over `GROUND`, worked out ahead so that it is opaque: the
+/// fill of the cards about an AI's work and the tint of rows an AI changed.
+pub const AI_WASH: Color32 = Color32::from_rgb(0x21, 0x26, 0x2e);
+/// The tint of a row that an AI changed a moment ago: `AI` at 18% over
+/// `GROUND`.
+pub const AI_FLASH: Color32 = over_ground(AI, 180);
+/// The tint of a row that someone other than an AI changed a moment ago,
+/// such as kjk Studio.
+pub const FLASH: Color32 = over_ground(INK, 80);
+/// The light wash of a mod that the selected mod replaces files of: `OK`
+/// at 6.5% over `GROUND`.
+pub const EARLIER_WASH: Color32 = over_ground(OK, 65);
+/// The light wash of a mod that replaces files of the selected mod: `WARN`
+/// at 6.5% over `GROUND`.
+pub const LATER_WASH: Color32 = over_ground(WARN, 65);
+/// The fills of the chips on mod rows: the status colour at 14% over the
+/// row.
+pub const WARN_CHIP: Color32 = over_ground(WARN, 140);
+pub const ERROR_CHIP: Color32 = over_ground(ERROR, 140);
+
+/// `color` at `permille` thousandths of full strength over `GROUND`,
+/// worked out ahead so that the result is opaque.
+pub const fn over_ground(color: Color32, permille: u32) -> Color32 {
+    const fn mix(top: u8, ground: u8, permille: u32) -> u8 {
+        ((top as u32 * permille + ground as u32 * (1000 - permille) + 500) / 1000) as u8
+    }
+    Color32::from_rgb(
+        mix(color.r(), GROUND.r(), permille),
+        mix(color.g(), GROUND.g(), permille),
+        mix(color.b(), GROUND.b(), permille),
+    )
+}
 
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
@@ -59,6 +95,8 @@ pub const ROW: f32 = 32.0;
 pub const LIST_ROW: f32 = 36.0;
 /// The height of a compact button and a number field.
 pub const COMPACT: f32 = 24.0;
+/// The height of a line with a segmented control on it.
+pub const SEGMENTED: f32 = 26.0;
 /// A number field's smallest width.
 pub const NUMBER_WIDTH: f32 = 40.0;
 /// The room a row keeps free for its controls at the right end.
@@ -67,6 +105,61 @@ pub const ROW_CONTROLS: f32 = 240.0;
 pub const COLUMN_MAX: f32 = 300.0;
 /// The height of the footer's line.
 pub const FOOTER_ROW: f32 = 32.0;
+/// The width of the list of pages on the left of Settings.
+pub const SETTINGS_NAV: f32 = 160.0;
+/// The height of a game's line under Mods on the Play page.
+pub const GAME_LINE: f32 = 44.0;
+/// The height of a pill, such as a game's profile on the Play page.
+pub const PILL: f32 = 28.0;
+/// A pill's room at each side of its words.
+pub const PILL_PAD: f32 = 10.0;
+/// The width of a game's name on its line on the Play page.
+pub const GAME_NAME: f32 = 68.0;
+
+/// The height of every row of the Mods list: a mod, a group's header and
+/// the folded Game setup row. `LIST_ROW` stays for Settings.
+pub const MOD_ROW: f32 = 28.0;
+/// The height of the Mods header, with the game switch and the profile.
+pub const MODS_HEADER: f32 = 40.0;
+/// The height of the filter strip under the Mods header.
+pub const FILTER_STRIP: f32 = 32.0;
+/// The height of the alert bar above the list, which has `SPACE_1` above it.
+pub const ALERT_BAR: f32 = 28.0;
+/// The width of the priority number at the start of a mod row.
+pub const MOD_NUMBER: f32 = 22.0;
+/// The side of the check box of a mod row.
+pub const MOD_CHECK: f32 = 16.0;
+/// The side of the pin button of a mod row.
+pub const MOD_PIN: f32 = 20.0;
+/// How strong a check box is painted that has no effect now, such as the
+/// one of a mod that waits for Jedi Academy.
+pub const DIMMED: f32 = 0.4;
+/// The width of the drag handle at the end of a mod row.
+pub const MOD_HANDLE: f32 = 8.0;
+/// The width of the search field of the Mods tab.
+pub const SEARCH_WIDTH: f32 = 210.0;
+/// Below this window width, the health status of the Mods header shows
+/// only its dot and its counts.
+pub const MODS_NARROW: f32 = 880.0;
+/// The size of a switch, and of the knob inside it.
+pub const SWITCH: egui::Vec2 = egui::vec2(34.0, 20.0);
+pub const SWITCH_KNOB: f32 = 16.0;
+/// The room between a switch and its words.
+pub const SWITCH_GAP: f32 = 10.0;
+/// The size of the painted signs on mod rows: the fold chevron, the pin
+/// and the lock.
+pub const SIGN: f32 = 8.0;
+/// The width of the left bar of a row that conflicts with the selected mod
+/// or that changed a moment ago.
+pub const ROW_BAR: f32 = 2.0;
+/// How big each dot of the button for the menu of a row is.
+pub const MORE_DOT: f32 = 1.25;
+/// The row of kjk Studio on the Create page: the room around its words, and
+/// the height and the side of its drawing.
+pub const TOOL_PAD: egui::Margin = egui::Margin::symmetric(16, 10);
+pub const TOOL: f32 = 34.0;
+/// The space around the line of controls in a bar.
+pub const BAR_PAD: egui::Margin = egui::Margin::symmetric(14, 10);
 /// The height of the controller hint bar under the footer.
 pub const HINT_ROW: f32 = 28.0;
 /// Face button badge diameter and painter stroke width for PlayStation shapes.
@@ -94,6 +187,10 @@ pub const RESIZE_EDGE: f32 = 6.0;
 /// The window's size when it opens, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [960.0, 600.0];
 pub const WINDOW_MIN: [f32; 2] = [800.0, 520.0];
+
+/// The signs that the launcher writes as text. Geist and egui's own fonts
+/// lack chevrons and check marks, so the launcher paints those.
+pub const TEXT_SIGNS: &str = "‹›×▲▼·…";
 
 /// The text styles of the design system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +266,10 @@ pub fn font(text: Text) -> FontId {
 /// Sets the fonts, the colors and the spacing of the whole window.
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
+    // A frame is drawn again when something new changes the width of the
+    // controls at the end of a line. An answer of the mod service can come
+    // during that second drawing, and then the frame needs a third one.
+    ctx.options_mut(|options| options.max_passes = const { NonZeroUsize::new(3).unwrap() });
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, font(Text::Title)),
@@ -379,5 +480,36 @@ mod tests {
             assert_eq!(font(text).size, size, "{text:?}");
         }
         assert_eq!(font(Text::Mono).family, FontFamily::Monospace);
+    }
+
+    /// The signs the launcher writes as text must be in its fonts, or the
+    /// window shows empty boxes in their place.
+    #[test]
+    fn the_fonts_have_every_sign_the_launcher_writes() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        for text in [Text::Body, Text::Label, Text::Mono, Text::Heading] {
+            let id = font(text);
+            for sign in TEXT_SIGNS.chars() {
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&id, sign)),
+                    "{sign} in {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ai_wash_is_ai_at_twelve_percent_over_the_ground() {
+        let blend = |ai: u8, ground: u8| (0.12 * ai as f32 + 0.88 * ground as f32).round() as u8;
+        let expected = Color32::from_rgb(
+            blend(AI.r(), GROUND.r()),
+            blend(AI.g(), GROUND.g()),
+            blend(AI.b(), GROUND.b()),
+        );
+        assert_eq!(AI_WASH, expected);
+        assert_eq!(over_ground(AI, 120), AI_WASH);
     }
 }

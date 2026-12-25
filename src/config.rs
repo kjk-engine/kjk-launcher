@@ -1,6 +1,7 @@
 //! Where things live, and the launcher's settings (`launcher.json`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,26 @@ pub struct Config {
     pub launched: Vec<String>,
     /// Skip kjk's startup splash screen (`KJK_NO_SPLASH=1`).
     pub skip_splash: bool,
+    /// Play leaves the window open instead of closing it.
+    pub keep_open_after_play: bool,
+    /// The newest revision of each profile that the player has seen in the
+    /// launcher, by the profile's slug. Changes after it that someone other
+    /// than the player made show on Play as changes made while the
+    /// launcher was closed.
+    pub last_seen_rev: BTreeMap<String, u64>,
+    /// The Settings page the player opened last, such as `saves`.
+    pub settings_page: Option<String>,
+    /// The game that the Mods tab shows, `k1` or `tsl`.
+    pub mods_game: Option<String>,
+    /// The groups the player folded in the Mods list, by the profile's
+    /// slug. The mods that follow a group and belong to none fold under
+    /// the empty name.
+    pub mods_folded: BTreeMap<String, BTreeSet<String>>,
+    /// The games whose card about the Override folder the player answered on
+    /// Mods, `k1` or `tsl`.
+    pub override_answered: BTreeSet<String>,
+    /// Whether the player left the Mods inspector open. It starts open.
+    pub mods_inspector: Option<bool>,
     /// The player dismissed the notice that kjk did not find Jedi Academy.
     pub ja_notice_dismissed: bool,
     /// Fullscreen 10-foot Couch / Big Picture mode (`auto`, `on`, `off`).
@@ -54,6 +75,13 @@ impl Default for Config {
             keep_backups: 10,
             launched: Vec::new(),
             skip_splash: false,
+            keep_open_after_play: false,
+            last_seen_rev: BTreeMap::new(),
+            settings_page: None,
+            mods_game: None,
+            mods_folded: BTreeMap::new(),
+            override_answered: BTreeSet::new(),
+            mods_inspector: None,
             ja_notice_dismissed: false,
             couch_mode: crate::couch::CouchMode::Auto,
         }
@@ -285,6 +313,15 @@ pub fn kjk_folder_moved() -> bool {
     var("KJK_HOME").is_none() && default_kjk_folder().is_some_and(|dir| moved_to(&dir).is_some())
 }
 
+/// The variable that names another folder for the player's own mods.
+pub const PROJECTS: &str = "KJK_STUDIO_PROJECTS";
+
+/// The folder of the player's own mods for the kjk folder `kjk`, as kjk
+/// finds it.
+pub fn projects(kjk: &Path) -> PathBuf {
+    var(PROJECTS).map_or_else(|| kjk.join("studio").join("projects"), PathBuf::from)
+}
+
 /// The variables every start of kjk gets while its folder is moved, so a
 /// kjk that does not read `moved-to.txt` finds its folder too: `KJK_HOME`,
 /// `KJK_SAVES` and `KJK_SETTINGS`, each unless the player set it already.
@@ -386,5 +423,17 @@ mod tests {
         assert_eq!(config.current.as_deref(), Some("v0.19.0"));
         let again = serde_json::to_string(&config).unwrap();
         assert!(!again.contains("background"));
+    }
+
+    #[test]
+    fn a_config_of_0_7_0_has_no_answer_about_override_folders() {
+        let old = r#"{"current":"v0.26.0","mods_game":"tsl","mods_folded":{"restored":["Fixes"]}}"#;
+        let mut config: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(config.mods_game.as_deref(), Some("tsl"));
+        assert!(config.override_answered.is_empty());
+        config.override_answered.insert("tsl".into());
+        let again = serde_json::to_string(&config).unwrap();
+        let again: Config = serde_json::from_str(&again).unwrap();
+        assert_eq!(again.override_answered, config.override_answered);
     }
 }
