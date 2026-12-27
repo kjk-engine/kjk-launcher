@@ -408,8 +408,11 @@ fn a_service_that_cannot_list_the_mods_says_why() {
 fn the_menu_of_a_row_fits_the_place_of_the_mod() {
     // The items of a menu follow the reason why kjk cannot read a mod.
     for (name, items) in [
-        ("Red Saber", &["Try", "Open folder", "Show in Mods"][..]),
-        ("Old Cantina", &["Try", "Open folder", ADD_TO_RESTORED]),
+        (
+            "Red Saber",
+            &["Playtest", "Open folder", "Show in Mods"][..],
+        ),
+        ("Old Cantina", &["Playtest", "Open folder", ADD_TO_RESTORED]),
         // kjk cannot find KOTOR II here.
         ("Faster Force", &["Open folder", ADD_TO_DEFAULT]),
         ("Duel Hall", &["Open folder"]),
@@ -439,7 +442,7 @@ fn enter_a_and_x_open_the_menu_of_the_row_with_the_focus() {
         assert!(row.is_some(), "{name}");
         open(&mut window);
         let items = window.menu_items();
-        let all = ["Try", "Open folder", "Show in Mods"];
+        let all = ["Playtest", "Open folder", "Show in Mods"];
         assert_eq!(items, all, "{name}");
         window.key(egui::Key::Escape);
         let focus = window.harness.ctx.memory(|m| m.focused());
@@ -457,7 +460,7 @@ fn a_click_on_a_row_opens_no_menu() {
 #[test]
 fn the_last_button_of_a_row_opens_and_closes_its_menu() {
     let mut window = Window::my_mods("row-more", every_kind());
-    let saber = ["Try", "Open folder", "Show in Mods"];
+    let saber = ["Playtest", "Open folder", "Show in Mods"];
     for (button, items) in [
         ("More @4", &["Open folder"][..]),
         // The button of another row closes the first menu and opens its own.
@@ -823,7 +826,7 @@ fn the_rows_line_up_and_long_words_cover_nothing() {
                 for pair in words.windows(2) {
                     assert!(pair[0].1.right() < pair[1].1.left(), "{width}: {pair:?}");
                 }
-                let found = words.iter().find(|(words, _)| words == "Try");
+                let found = words.iter().find(|(words, _)| words == "Playtest");
                 found
                     .unwrap_or_else(|| panic!("{width}: {words:?}"))
                     .1

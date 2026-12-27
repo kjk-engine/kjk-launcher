@@ -14,7 +14,7 @@ const AT_ONCE: Duration = Duration::from_millis(400);
 const STARTS: [(Tab, &str); 3] = [
     (Tab::Play, "Play"),
     (Tab::Mods, "Play KOTOR"),
-    (Tab::Create, "Try"),
+    (Tab::Create, "Playtest"),
 ];
 
 impl Window {
@@ -192,7 +192,7 @@ fn a_game_that_the_launcher_did_not_see_yet_stops_every_start() {
 #[test]
 fn a_trial_without_its_game_does_not_block_play_for_good() {
     let mut window = Window::with_games("games-lost", "lost");
-    window.start_with(Tab::Create, "Try");
+    window.start_with(Tab::Create, "Playtest");
     window.wait_until("the trial", |window| !window.trials().is_empty());
     assert!(window.ready().game_running());
     let words = "Trying \"First Mod\" did not work. kjk took too long, so the launcher stopped it.";
@@ -203,7 +203,7 @@ fn a_trial_without_its_game_does_not_block_play_for_good() {
 #[test]
 fn a_long_trial_goes_on_while_its_game_is_open() {
     let mut window = Window::with_games("games-long", "hang");
-    window.start_with(Tab::Create, "Try");
+    window.start_with(Tab::Create, "Playtest");
     let game = window.game_of_trial();
     run_for(&mut window.harness, Duration::from_secs(6));
     assert!(runs(&game));

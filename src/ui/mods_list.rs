@@ -1529,6 +1529,7 @@ impl Ready {
     /// Whether a dialog is open over the window.
     pub(super) fn dialog_over(&self) -> bool {
         self.mods.dialog_open()
+            || self.create.playtest.is_some()
             || self.confirm.is_some()
             || self.typed.is_some()
             || self.adding.is_some()

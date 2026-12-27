@@ -243,18 +243,18 @@ fn a_row_has_open_studio_for_a_mod_that_kjk_studio_can_show() {
         // There is no button that cannot work.
         (without(), &more, &folder),
     ] {
-        // kjk cannot find KOTOR here, so `Try` does not work.
+        // kjk cannot find KOTOR here, so `Playtest` does not work.
         for (name, buttons, items) in [
             ("Old Cantina", area, area_menu),
             ("Lost Droid", area, area_menu),
             ("Faster Force", &more, &folder),
         ] {
             let on_row = window.buttons_of(name);
-            let on_row: Vec<_> = on_row.iter().filter(|words| *words != "Try").collect();
+            let on_row: Vec<_> = on_row.iter().filter(|words| *words != "Playtest").collect();
             assert_eq!(on_row, buttons, "{name}");
             window.right_click(name);
             let shown = window.menu_items();
-            let shown: Vec<_> = shown.iter().filter(|words| *words != "Try").collect();
+            let shown: Vec<_> = shown.iter().filter(|words| *words != "Playtest").collect();
             assert_eq!(shown[..items.len()], *items, "{name}");
             window.key(egui::Key::Escape);
         }

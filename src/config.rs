@@ -1,5 +1,6 @@
 //! Where things live, and the launcher's settings (`launcher.json`).
 
+use crate::my_mods::Playtest;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -58,6 +59,9 @@ pub struct Config {
     pub mods_inspector: Option<bool>,
     /// The player dismissed the notice that kjk did not find Jedi Academy.
     pub ja_notice_dismissed: bool,
+    /// What the player chose in the last playtest of each of their mods, by
+    /// the mod's ID.
+    pub playtests: BTreeMap<String, Playtest>,
     /// Fullscreen 10-foot Couch / Big Picture mode (`auto`, `on`, `off`).
     pub couch_mode: crate::couch::CouchMode,
 }
@@ -83,6 +87,7 @@ impl Default for Config {
             override_answered: BTreeSet::new(),
             mods_inspector: None,
             ja_notice_dismissed: false,
+            playtests: BTreeMap::new(),
             couch_mode: crate::couch::CouchMode::Auto,
         }
     }
