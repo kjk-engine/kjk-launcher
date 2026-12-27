@@ -5,6 +5,7 @@ use crate::config::{Config, Paths};
 use crate::folders::{comparable, inside};
 use crate::install::{self, Installed};
 use crate::kjk_report;
+use crate::my_mods::Playtest;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -234,11 +235,24 @@ fn reshade_beside(launcher_dir: &Path) -> Vec<(&'static str, PathBuf)> {
 }
 
 /// The command of `version` that starts the game with the mod in `folder`. It
-/// prints one JSON object when it ends.
-pub fn try_command(version: &Installed, folder: &Path, env: &[(&'static str, PathBuf)]) -> Command {
+/// prints one JSON object when it ends. `how` has the player's choices, which
+/// an older kjk does not know.
+pub fn try_command(
+    version: &Installed,
+    folder: &Path,
+    how: Option<Playtest>,
+    env: &[(&'static str, PathBuf)],
+) -> Command {
     let mut command = Command::new(version.binary());
+    command.args(["mod", "try", "--window", "--json", "--actor", "You"]);
+    if let Some(Playtest { start, alone }) = how {
+        command.args(["--start", start.key()]);
+        if !alone {
+            command.arg("--in-profile");
+        }
+    }
     command
-        .args(["mod", "try", "--window", "--json", "--actor", "You", "--"])
+        .arg("--")
         .arg(folder)
         .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(&version.dir);
@@ -487,6 +501,7 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::helper::{Kind, Program};
+    use crate::my_mods::Start;
     use std::sync::Mutex;
 
     /// The folders that the launcher opened during the tests.
@@ -707,9 +722,21 @@ pub(crate) mod tests {
             adopted: false,
             program: None,
         };
-        let command = try_command(&version, Path::new("-odd"), &[]);
-        let args: Vec<&OsStr> = command.get_args().collect();
-        assert_eq!(args[args.len() - 2..], ["--", "-odd"]);
+        let playtest = |start, alone| Some(Playtest { start, alone });
+        for (how, words) in [
+            // An older kjk knows no choices.
+            (None, &[][..]),
+            (
+                playtest(Start::NewGame, false),
+                &["--start", "new-game", "--in-profile"],
+            ),
+            (playtest(Start::TestArea, true), &["--start", "test-area"]),
+        ] {
+            let command = try_command(&version, Path::new("-odd"), how, &[]);
+            let args: Vec<&OsStr> = command.get_args().collect();
+            let same = ["mod", "try", "--window", "--json", "--actor", "You"];
+            assert_eq!(args, [&same, words, &["--", "-odd"]].concat());
+        }
     }
 
     #[test]

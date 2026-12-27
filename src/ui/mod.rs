@@ -26,6 +26,7 @@ mod panes;
 mod patch_sheet;
 mod paths;
 mod play;
+mod playtest;
 mod rows;
 mod settings;
 mod setup_rows;

@@ -127,7 +127,7 @@ fn a_controller_reaches_every_control_from_the_top_to_the_bottom() {
         ("kinds", every_kind(), false, "broken-one"),
         ("twelve", twelve, false, "Mod 5"),
         // Steam Deck Game Mode has no guides below the mods, and the fourth
-        // mod has no `Try` that works.
+        // mod has no `Playtest` that works.
         ("four", four, true, "broken-one"),
     ] {
         let mut window = Window::my_mods(&format!("reach-{name}"), mods);
@@ -181,7 +181,7 @@ fn a_controller_and_the_tab_key_reach_each_of_many_mods() {
         let rows = reached.iter().map(|(name, _)| name);
         let rows: Vec<&String> = rows.filter(|name| names.contains(name)).collect();
         assert_eq!(rows, names.iter().collect::<Vec<_>>(), "{way}");
-        for button in ["Try", "More"] {
+        for button in ["Playtest", "More"] {
             let of = reached.iter().filter(|(name, _)| name == button);
             assert_eq!(of.count(), names.len(), "{way}: {button}");
         }
@@ -213,7 +213,7 @@ fn the_tab_key_reaches_every_control_and_reads_each_line_from_the_left() {
         reached.iter().all(|(name, _)| !name.is_empty()),
         "{reached:#?}"
     );
-    let tried = reached.iter().filter(|(name, _)| name == "Try");
+    let tried = reached.iter().filter(|(name, _)| name == "Playtest");
     let of: Vec<&str> = tried.map(|(_, about)| about.as_str()).collect();
     assert_eq!(of, ["Red Saber", "Old Cantina"]);
     let mut all: Vec<Named> = all.into_iter().map(|(control, _)| control).collect();
@@ -290,7 +290,7 @@ fn the_hint_bar_fits_the_control_with_the_focus() {
     window.settle();
     for (control, press, menu) in [
         ("Red Saber", "Menu", false),
-        ("Try", "Select", true),
+        ("Playtest", "Select", true),
         ("All", "Select", false),
     ] {
         focus_on(&mut window, control);

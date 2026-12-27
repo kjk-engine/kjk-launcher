@@ -112,9 +112,18 @@ Create says so and shows how to switch to a newer one.
 - Each mod has one row with its name, its game, and the profiles that have it.
   The filter at the top shows the mods for one game. A mod for Jedi Academy
   shows under All.
-- `Try` starts the game with that mod, and the launcher stays open. The trial
-  does not change your saves. When it fails, the launcher says why and can open
-  the folder with the game's log.
+- `Playtest` starts the game with that mod, and the launcher stays open. A window
+  asks two things first, and it remembers your answers for each mod.
+  - `Start from` has `New game` and `Test area`. `New game` opens the main menu
+    of the game. `Test area` is a small area with an enemy, where your character
+    has the item or the Force power of the mod. `Test area` is selected first
+    for a mod with items or Force powers, and `New game` for every other mod.
+  - `Mods` chooses between the mods of your active profile together with this
+    mod, and only this mod with the mods that it needs.
+  - Playtests have saves of their own, so your real saves stay as they are. When
+    a playtest fails, the launcher says why and can open the folder with the
+    game's log.
+  - A version of kjk without these choices starts the game at once.
 - `Open in kjk Studio` on a row opens that mod in kjk Studio. A row has this
   button when kjk Studio can show the mod.
 - The button with three dots at the end of a row opens the menu of the mod. A

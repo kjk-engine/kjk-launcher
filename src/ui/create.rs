@@ -46,6 +46,8 @@ pub(super) struct CreateView {
     /// The folder of the mod whose row had the focus last. The launcher draws
     /// this row also when it is not on the screen.
     focus: Option<PathBuf>,
+    /// The open window with the choices of a playtest.
+    pub(super) playtest: Option<playtest::Ask>,
     /// The mod that the player tries in the game now.
     pub(super) trial: Option<Trial>,
 }
@@ -66,7 +68,7 @@ struct Seen {
 /// What the player can do with a mod, from its row or its menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
-    Try,
+    Playtest,
     OpenStudio,
     OpenFolder,
     ShowInMods,
@@ -203,6 +205,7 @@ impl Ready {
                     }
                 });
         });
+        self.playtest_dialog(ctx);
     }
 
     /// The selected kjk has a mod service, which cannot list the player's
@@ -384,7 +387,7 @@ impl Ready {
             })
             .collect();
         let starts = widgets::columns(ui, &cells);
-        let try_it = space.max - theme::COMPACT - widgets::ghost_width(ui, TRY);
+        let try_it = space.max - theme::COMPACT - widgets::ghost_width(ui, PLAYTEST);
         let studio = if self.can_have_studio() && mods.iter().any(|one| one.studio) {
             try_it - widgets::ghost_width(ui, studio::OPEN_IN_STUDIO)
         } else {
@@ -471,11 +474,11 @@ impl Ready {
 
     /// What the player can do with a mod and its files, and why something does
     /// not work now. The menu has all of it, and the row has a button for
-    /// `Open in kjk Studio` and for `Try`. A mod has the first one when kjk
+    /// `Open in kjk Studio` and for `Playtest`. A mod has the first one when kjk
     /// Studio can show it. Steam Deck Game Mode has no place for the windows of
     /// kjk Studio and of a folder.
     fn tools_of(&self, one: &MyMod) -> Vec<(Act, &'static str, Option<String>)> {
-        let mut tools = vec![(Act::Try, TRY, self.cannot_try(one))];
+        let mut tools = vec![(Act::Playtest, PLAYTEST, self.cannot_try(one))];
         if one.studio && self.can_have_studio() {
             let cannot = self.cannot_open_studio();
             tools.push((Act::OpenStudio, studio::OPEN_IN_STUDIO, cannot));
@@ -490,7 +493,7 @@ impl Ready {
     /// goes to the row of the mod then.
     fn stops_its_control(&self, act: Act) -> bool {
         match act {
-            Act::Try => true,
+            Act::Playtest => true,
             // Without kjk Studio a question opens, and the button still works.
             Act::OpenStudio => self.has_studio(),
             _ => false,
@@ -513,7 +516,7 @@ impl Ready {
 
     fn my_mod_act(&mut self, ctx: &egui::Context, one: &MyMod, act: Act) {
         match act {
-            Act::Try => self.try_mod(ctx, one),
+            Act::Playtest => self.ask_playtest(ctx, one),
             Act::OpenStudio => self.open_studio(ctx, Some((&one.folder, one.name()))),
             Act::OpenFolder => self.open_mod_folder(ctx, &one.folder, one.name()),
             Act::ShowInMods => {
@@ -593,7 +596,7 @@ fn how_to_make(studio: bool, stopped: Option<&str>) -> String {
     }
 }
 
-fn mod_id(one: &MyMod) -> egui::Id {
+pub(super) fn mod_id(one: &MyMod) -> egui::Id {
     egui::Id::unique("my mod").with(&one.folder)
 }
 
@@ -685,9 +688,9 @@ impl Page<'_> {
     /// reader.
     fn buttons(&self, ui: &mut egui::Ui, one: &MyMod) -> Option<RowEvent> {
         let mut event = None;
-        // `Try` is in one column, also when a row has no other button.
+        // `Playtest` is in one column, also when a row has no other button.
         let tools = self.ready.tools_of(one);
-        for wanted in [Act::OpenStudio, Act::Try] {
+        for wanted in [Act::OpenStudio, Act::Playtest] {
             let Some((act, words, cannot)) = tools.iter().find(|(act, ..)| *act == wanted) else {
                 ui.add_space(self.columns.try_it - self.columns.studio);
                 continue;
@@ -754,7 +757,7 @@ impl Page<'_> {
     }
 }
 
-const TRY: &str = "Try";
+const PLAYTEST: &str = "Playtest";
 
 /// The line on the row of a folder that kjk cannot read.
 const CANNOT_READ: &str = "kjk cannot read this mod";

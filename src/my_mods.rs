@@ -11,7 +11,7 @@ use crate::folders::comparable;
 use crate::kjk_report::Game;
 use crate::service::names::{one_line, quoted};
 use crate::service::view::and_list;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,49 @@ pub struct MyMod {
     /// Whether kjk Studio can show the mod with something useful in it. An
     /// older kjk always says no.
     pub studio: bool,
+    /// Where a playtest of the mod can start, the best place first. The list
+    /// of an older kjk is empty.
+    starts: Vec<Start>,
     untrusted_metadata: Written,
+}
+
+/// A place where a playtest starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Start {
+    TestArea,
+    /// Also a place that only a newer kjk or launcher knows.
+    #[default]
+    #[serde(other)]
+    NewGame,
+}
+
+impl Start {
+    /// The word that kjk has for the place.
+    pub fn key(self) -> &'static str {
+        match self {
+            Start::NewGame => "new-game",
+            Start::TestArea => "test-area",
+        }
+    }
+
+    /// The words for the player.
+    pub fn name(self) -> &'static str {
+        match self {
+            Start::NewGame => "New game",
+            Start::TestArea => "Test area",
+        }
+    }
+}
+
+/// What the player chose for a playtest of a mod.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playtest {
+    pub start: Start,
+    /// Whether the game has only the mod and the mods that it needs. It has
+    /// the mods of the active profile too otherwise.
+    pub alone: bool,
 }
 
 /// What the mod's author wrote, and why kjk cannot read the mod.
@@ -87,6 +129,22 @@ impl MyMod {
     /// The mod's name, or its ID when it has no name.
     pub fn name(&self) -> &str {
         (self.untrusted_metadata.name.as_deref()).unwrap_or(&self.id)
+    }
+
+    /// Whether a playtest of the mod can start at `start`.
+    pub fn can_start(&self, start: Start) -> bool {
+        self.starts.contains(&start)
+    }
+
+    /// What a playtest of the mod starts with, after the player chose `last`
+    /// in the one before. `None` means that kjk has no choices for it.
+    pub fn playtest(&self, last: Option<Playtest>) -> Option<Playtest> {
+        let start = *self.starts.first()?;
+        let last = last.filter(|last| self.can_start(last.start));
+        Some(last.unwrap_or(Playtest {
+            start,
+            alone: false,
+        }))
     }
 
     /// Why kjk cannot read the mod, as a sentence, or `None` for a mod that

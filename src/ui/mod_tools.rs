@@ -1,11 +1,11 @@
-//! `Try` on Create. kjk starts the game in a process of its own, and the
+//! `Playtest` on Create. kjk starts the game in a process of its own, and the
 //! launcher stays open. `crate::mod_answers` writes what the launcher says
 //! afterwards.
 
 use super::*;
 use crate::command::Running;
 use crate::mod_answers;
-use crate::my_mods::MyMod;
+use crate::my_mods::{MyMod, Playtest};
 
 /// The mod that the player tries in the game.
 pub(super) struct Trial {
@@ -30,13 +30,15 @@ impl Ready {
         }
     }
 
-    /// Starts the game with the mod. The launcher stays open.
-    pub(super) fn try_mod(&mut self, ctx: &egui::Context, one: &MyMod) {
+    /// Starts the game with the mod, as the player chose in the window of
+    /// `ui::playtest`. An older kjk has no such choices. The launcher stays
+    /// open.
+    pub(super) fn try_mod(&mut self, ctx: &egui::Context, one: &MyMod, how: Option<Playtest>) {
         let Some(version) = self.current().filter(|_| self.cannot_try(one).is_none()) else {
             return;
         };
         let env = launch::play_env(&self.config);
-        let command = launch::try_command(version, &one.folder, &env);
+        let command = launch::try_command(version, &one.folder, how, &env);
         let way = self.make_way_for_a_game();
         self.clear_error();
         self.watch.again();
@@ -53,14 +55,14 @@ impl Ready {
         });
     }
 
-    /// Why `Try` does not work for the mod now.
+    /// Why `Playtest` does not work for the mod now.
     pub(super) fn cannot_try(&self, one: &MyMod) -> Option<String> {
         if one.error().is_some() {
             return Some(UNREADABLE.into());
         }
         let game = one.game.as_deref().and_then(Game::from_key);
         let Some(game) = game.filter(|game| *game != Game::Ja) else {
-            return Some("You can try only mods for KOTOR and KOTOR II here.".into());
+            return Some("You can playtest only mods for KOTOR and KOTOR II here.".into());
         };
         if self.game_running() {
             Some("kjk is already running.".into())
