@@ -87,8 +87,8 @@ changes an AI or the command line makes, so the window shows them at once.
   not become the active one.
 - When the service stops, the launcher starts it again, up to 3 times within
   a minute. After that, Mods offers "Restart mod service" and "Copy report".
-- No release of kjk has the mod service yet. With such a version, Mods says
-  that the mod manager needs a newer kjk.
+- kjk 0.26.0 is the first version with the mod service. With an older version,
+  Mods says that the mod manager needs a newer kjk.
 
 The AI page of Settings sets what AIs may do with the mods (Allow, Ask first
 or Off) and has Pause AI. With Off, and while AI is paused, an AI can only read
@@ -408,7 +408,7 @@ Point these variables at scratch folders before a test run:
 | `KJK_LAUNCHER_SELF_PRERELEASE=1` | The launcher offers its own pre-releases as updates. |
 
 `tests/stub_kjk.sh` stands in for kjk's `installs` command in the tests. It
-refuses `mod serve` as every released kjk does. `tests/stub_serve.sh` stands in
+refuses `mod serve` as kjk before 0.26.0 does. `tests/stub_serve.sh` stands in
 for `kjk mod serve` in the tests of the service client.
 
 Set `KJK_LAUNCHER_GITHUB_TOKEN` if you reach GitHub's limit for anonymous
